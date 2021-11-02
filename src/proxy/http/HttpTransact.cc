@@ -1860,10 +1860,10 @@ HttpTransact::HandleApiErrorJump(State *s)
   s->source = Source_t::INTERNAL;
 
   /**
-    The API indicated an error. Lets use a >=400 error from the state (if one's set) or fallback to a
+    The API indicated an error. Lets use a >=300 error from the state (if one's set) or fallback to a
     generic HTTP/1.X 500 INKApi Error
   **/
-  if (s->http_return_code != HTTPStatus::NONE && s->http_return_code >= HTTPStatus::BAD_REQUEST) {
+  if (s->http_return_code != HTTPStatus::NONE && s->http_return_code >= HTTPStatus::MULTIPLE_CHOICES) {
     const char *reason = http_hdr_reason_lookup(s->http_return_code);
     build_response(s, &s->hdr_info.client_response, s->client_info.http_version, s->http_return_code, reason ? reason : "Error");
   } else {
