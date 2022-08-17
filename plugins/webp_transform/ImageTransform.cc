@@ -31,7 +31,6 @@
 #include "tscpp/api/PluginInit.h"
 #include "tscpp/api/GlobalPlugin.h"
 #include "tscpp/api/TransformationPlugin.h"
-#include "tscpp/api/Logger.h"
 #include "tscpp/api/Stat.h"
 
 #if defined(__GNUC__)
@@ -418,7 +417,7 @@ public:
         content_length_usable = fully_parsed;
       }
 
-      std::string accept         = transaction.getServerRequest().getHeaders().values("Accept");
+      std::string accept         = transaction.getClientRequest().getHeaders().values("Accept");
       bool        webp_supported = accept.find("image/webp") != std::string::npos;
       Dbg(webp_dbg_ctl, "Accept: %s webp_suppported: %d", accept.c_str(), webp_supported);
 
