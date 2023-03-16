@@ -63,3 +63,7 @@
 #
 # Example 3: Large media with higher cutoff (shares remaining RAM pool)
 #  volume=3 scheme=http size=40% ram_cache_cutoff=1M
+volume=1 scheme=http size=25%
+volume=2 scheme=http size=25%
+volume=3 scheme=http size=25%
+volume=4 scheme=http size=25%
