@@ -88,7 +88,7 @@ class EscalateTest:
         self._server_origin.Streams.All += Testers.ExcludesExpression(
             'uuid: GET_down_origin', "Verify the origin server did not receive the down origin request.")
         self._server_origin.Streams.All += Testers.ExcludesExpression(
-            'x-escalate-redirect', "Verify the origin server should never receive the x-escalate-redirect header.")
+            'X-Escalate-Redirect', "Verify the origin server should never receive the X-Escalate-Redirect header.")
 
         self._server_failover.Streams.All += Testers.ContainsExpression(
             'uuid: GET_failed', "Verify the failover server received the failed GET request.")
@@ -109,10 +109,10 @@ class EscalateTest:
 
         if disable_redirect_header:
             self._server_failover.Streams.All += Testers.ExcludesExpression(
-                'x-escalate-redirect', "Verify the failover server did not receive the x-escalate-redirect header.")
+                'X-Escalate-Redirect', "Verify the failover server did not receive the X-Escalate-Redirect header.")
         else:
             self._server_failover.Streams.All += Testers.ContainsExpression(
-                'x-escalate-redirect: 1', "Verify the failover server received the x-escalate-redirect header.")
+                'X-Escalate-Redirect: 1', "Verify the failover server received the X-Escalate-Redirect header.")
 
     def _setup_ts(self, tr: 'Process', disable_redirect_header: bool) -> None:
         '''Set up Traffic Server.

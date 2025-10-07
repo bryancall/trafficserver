@@ -39,7 +39,7 @@
 // Constants and some declarations
 
 const char PLUGIN_NAME[]     = "escalate";
-const char REDIRECT_HEADER[] = "x-escalate-redirect";
+const char REDIRECT_HEADER[] = "X-Escalate-Redirect";
 
 static DbgCtl dbg_ctl{PLUGIN_NAME};
 
@@ -211,7 +211,7 @@ EscalateResponse(TSCont cont, TSEvent event, void *edata)
   if (url_str) {
     TSHttpTxnRedirectUrlSet(txn, url_str, url_len); // Transfers ownership
 
-    // Add our x-escalate-redirect header marker if it doesn't already exist and the option is enabled.
+    // Add our X-Escalate-Redirect header marker if it doesn't already exist and the option is enabled.
     if (es->add_redirect_header) {
       TSMBuffer bufp;
       TSMLoc    hdr_loc, field_loc;
@@ -224,14 +224,14 @@ EscalateResponse(TSCont cont, TSEvent event, void *edata)
               TSMimeHdrFieldAppend(bufp, hdr_loc, field_loc);
             }
             TSHandleMLocRelease(bufp, hdr_loc, field_loc);
-            Dbg(dbg_ctl, "Added x-escalate-redirect header to the client request.");
+            Dbg(dbg_ctl, "Added X-Escalate-Redirect header to the client request.");
           }
         } else {
-          Dbg(dbg_ctl, "x-escalate-redirect header already exists, not adding.");
+          Dbg(dbg_ctl, "X-Escalate-Redirect header already exists, not adding.");
         }
         TSHandleMLocRelease(bufp, TS_NULL_MLOC, hdr_loc);
       } else {
-        TSError("[%s] Failed to get client request header to add x-escalate-redirect header", PLUGIN_NAME);
+        TSError("[%s] Failed to get client request header to add X-Escalate-Redirect header", PLUGIN_NAME);
       }
     }
   }
