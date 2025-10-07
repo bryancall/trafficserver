@@ -23,6 +23,7 @@
  */
 
 #include "ja3_utils.h"
+#include "jaws.h"
 
 #include <getopt.h>
 #include <netinet/in.h>
@@ -51,6 +52,7 @@
 namespace
 {
 constexpr std::string_view JA3_VIA_HEADER{"x-ja3-via"};
+constexpr std::string_view JAWS_VIA_HEADER{"x-jaws-via"};
 constexpr int              ja3_hash_included_byte_count{16};
 static_assert(ja3_hash_included_byte_count <= MD5_DIGEST_LENGTH);
 
@@ -64,6 +66,7 @@ static TSTextLogObject pluginlog                      = nullptr;
 static int             ja3_idx                        = -1;
 static int             global_raw_enabled             = 0;
 static int             global_log_enabled             = 0;
+static int             global_jaws_enabled            = 0;
 static int             global_modify_incoming_enabled = 0;
 static int             global_preserve_enabled        = 0;
 
@@ -90,6 +93,7 @@ struct ja3_data {
 struct ja3_remap_info {
   int    raw_enabled      = false;
   int    log_enabled      = false;
+  int    jaws_enabled     = false;
   int    preserve_enabled = false;
   TSCont handler          = nullptr;
 
@@ -258,6 +262,7 @@ modify_ja3_headers(TSCont contp, TSHttpTxn txnp, ja3_data const *ja3_vconn_data)
   ja3_remap_info *remap_info    = static_cast<ja3_remap_info *>(TSContDataGet(contp));
   bool            raw_flag      = remap_info ? remap_info->raw_enabled : global_raw_enabled;
   bool            log_flag      = remap_info ? remap_info->log_enabled : global_log_enabled;
+  bool            jaws_flag     = remap_info ? remap_info->jaws_enabled : global_jaws_enabled;
   bool            preserve_flag = remap_info ? remap_info->preserve_enabled : global_preserve_enabled;
   Dbg(dbg_ctl, "Found ja3 string.");
 
@@ -270,39 +275,40 @@ modify_ja3_headers(TSCont contp, TSHttpTxn txnp, ja3_data const *ja3_vconn_data)
     TSAssert(TS_SUCCESS == TSHttpTxnServerReqGet(txnp, &bufp, &hdr_loc));
   }
 
-  // When preserve is enabled, check if ANY JA3 header exists. If so, skip
-  // adding ALL JA3 headers to avoid mismatched fingerprint data when requests
-  // traverse multiple proxies.
-  bool const ja3_header_exists = header_exists(bufp, hdr_loc, JA3_VIA_HEADER.data(), static_cast<int>(JA3_VIA_HEADER.length())) ||
-                                 header_exists(bufp, hdr_loc, "x-ja3-sig", 9) || header_exists(bufp, hdr_loc, "x-ja3-raw", 9);
-  bool const skip_ja3_headers = preserve_flag && ja3_header_exists;
-
-  if (!skip_ja3_headers) {
-    TSMgmtString proxy_name = nullptr;
-    if (TS_SUCCESS != TSMgmtStringGet("proxy.config.proxy_name", &proxy_name)) {
-      TSError("[%s] Failed to get proxy name for %s, set 'proxy.config.proxy_name' in records.config", PLUGIN_NAME,
-              JA3_VIA_HEADER.data());
-      proxy_name = TSstrdup("unknown");
-    }
-    append_to_field(bufp, hdr_loc, JA3_VIA_HEADER.data(), static_cast<int>(JA3_VIA_HEADER.length()), proxy_name,
-                    static_cast<int>(std::strlen(proxy_name)), false);
-
-    // Add JA3 md5 fingerprints.
-    append_to_field(bufp, hdr_loc, "x-ja3-sig", 9, ja3_vconn_data->md5_string, 32, false);
-
-    // If raw string is configured, add JA3 raw string to header as well.
-    if (raw_flag) {
-      append_to_field(bufp, hdr_loc, "x-ja3-raw", 9, ja3_vconn_data->ja3_string.data(), ja3_vconn_data->ja3_string.size(), false);
-    }
-    TSfree(proxy_name);
+  TSMgmtString proxy_name = nullptr;
+  if (TS_SUCCESS != TSMgmtStringGet("proxy.config.proxy_name", &proxy_name)) {
+    TSError("[%s] Failed to get proxy name for %s, set 'proxy.config.proxy_name' in records.config", PLUGIN_NAME,
+            JA3_VIA_HEADER.data());
+    proxy_name = TSstrdup("unknown");
   }
+  append_to_field(bufp, hdr_loc, JA3_VIA_HEADER.data(), static_cast<int>(JA3_VIA_HEADER.length()), proxy_name,
+                  static_cast<int>(std::strlen(proxy_name)), preserve_flag);
+
+  // Add JA3 md5 fingerprints
+  append_to_field(bufp, hdr_loc, "X-JA3-Sig", 9, ja3_vconn_data->md5_string, 32, preserve_flag);
+
+  // If raw string is configured, added JA3 raw string to header as well
+  if (raw_flag) {
+    append_to_field(bufp, hdr_loc, "x-JA3-RAW", 9, ja3_vconn_data->ja3_string.data(), ja3_vconn_data->ja3_string.size(),
+                    preserve_flag);
+  }
+
+  // Compute and add JAWS header.
+  std::string const JAWS_score = JAWS::score(ja3_vconn_data->ja3_string.data());
+  Dbg(dbg_ctl, "JAWS score: %s", JAWS_score.data());
+  if (jaws_flag) {
+    append_to_field(bufp, hdr_loc, JAWS_VIA_HEADER.data(), static_cast<int>(JAWS_VIA_HEADER.length()), proxy_name,
+                    static_cast<int>(std::strlen(proxy_name)), preserve_flag);
+    append_to_field(bufp, hdr_loc, "x-jaws", 6, JAWS_score.data(), JAWS_score.size(), preserve_flag);
+  }
+  TSfree(proxy_name);
   TSHandleMLocRelease(bufp, TS_NULL_MLOC, hdr_loc);
 
   // Write to logfile
   if (log_flag) {
-    TSTextLogObjectWrite(pluginlog, "Client IP: %s\tJA3: %.*s\tMD5: %.*s", ja3_vconn_data->ip_addr,
+    TSTextLogObjectWrite(pluginlog, "Client IP: %s\tJA3: %.*s\tMD5: %.*s\tJAWS: %.*s", ja3_vconn_data->ip_addr,
                          static_cast<int>(ja3_vconn_data->ja3_string.size()), ja3_vconn_data->ja3_string.data(), 32,
-                         ja3_vconn_data->md5_string);
+                         ja3_vconn_data->md5_string, static_cast<int>(JAWS_score.size()), JAWS_score.data());
   }
 }
 
@@ -337,11 +343,12 @@ req_hdr_ja3_handler(TSCont contp, TSEvent event, void *edata)
 }
 
 static bool
-read_config_option(int argc, const char *argv[], int &raw, int &log, int &modify_incoming, int &preserve)
+read_config_option(int argc, const char *argv[], int &raw, int &log, int &jaws, int &modify_incoming, int &preserve)
 {
   const struct option longopts[] = {
     {"ja3raw",          no_argument, &raw,             1},
     {"ja3log",          no_argument, &log,             1},
+    {"jaws",            no_argument, &jaws,            1},
     {"modify-incoming", no_argument, &modify_incoming, 1},
     {"preserve",        no_argument, &preserve,        1},
     {nullptr,           0,           nullptr,          0}
@@ -363,6 +370,7 @@ read_config_option(int argc, const char *argv[], int &raw, int &log, int &modify
 
   Dbg(dbg_ctl, "ja3 raw is %s", (raw == 1) ? "enabled" : "disabled");
   Dbg(dbg_ctl, "ja3 logging is %s", (log == 1) ? "enabled" : "disabled");
+  Dbg(dbg_ctl, "ja3 JAWS is %s", (jaws == 1) ? "enabled" : "disabled");
   Dbg(dbg_ctl, "ja3 modify-incoming is %s", (modify_incoming == 1) ? "enabled" : "disabled");
   Dbg(dbg_ctl, "ja3 preserve is %s", (preserve == 1) ? "enabled" : "disabled");
   return true;
@@ -380,7 +388,7 @@ TSPluginInit(int argc, const char *argv[])
   info.support_email = "dev@trafficserver.apache.org";
 
   // Options
-  if (!read_config_option(argc, argv, global_raw_enabled, global_log_enabled, global_modify_incoming_enabled,
+  if (!read_config_option(argc, argv, global_raw_enabled, global_log_enabled, global_jaws_enabled, global_modify_incoming_enabled,
                           global_preserve_enabled)) {
     return;
   }
@@ -433,7 +441,7 @@ TSRemapNewInstance(int argc, char *argv[], void **ih, char * /* errbuf ATS_UNUSE
   // Parse parameters
   int discard_modify_incoming = -1; // Not used for remap.
   if (!read_config_option(argc - 1, const_cast<const char **>(argv + 1), remap_info->raw_enabled, remap_info->log_enabled,
-                          discard_modify_incoming, remap_info->preserve_enabled)) {
+                          remap_info->jaws_enabled, discard_modify_incoming, remap_info->preserve_enabled)) {
     Dbg(dbg_ctl, "Bad arguments");
     return TS_ERROR;
   }

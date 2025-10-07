@@ -15,14 +15,14 @@
 #
 #######################
 
-add_atsplugin(ja3_fingerprint ja3_fingerprint.cc ja3_utils.cc)
+add_atsplugin(ja3_fingerprint ja3_fingerprint.cc ja3_utils.cc jaws.cc)
 
 target_link_libraries(ja3_fingerprint PRIVATE OpenSSL::SSL)
 verify_global_plugin(ja3_fingerprint)
 verify_remap_plugin(ja3_fingerprint)
 
 if(BUILD_TESTING)
-  add_executable(test_ja3_fingerprint ja3_utils.cc test_utils.cc)
+  add_executable(test_ja3_fingerprint jaws.cc ja3_utils.cc test_utils.cc test_jaws.cc)
   target_link_libraries(test_ja3_fingerprint PRIVATE Catch2::Catch2WithMain)
   add_catch2_test(NAME test_ja3_fingerprint COMMAND test_ja3_fingerprint)
 endif()

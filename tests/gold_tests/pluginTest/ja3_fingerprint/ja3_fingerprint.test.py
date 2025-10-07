@@ -81,9 +81,13 @@ class JA3FingerprintTest:
         self._server.Streams.All += Testers.ContainsExpression("https-request", "Verify the HTTPS request was received.")
         self._server.Streams.All += Testers.ContainsExpression("http2-request", "Verify the HTTP/2 request was received.")
         if not self._test_remap:
-            # The first request has no existing JA3 headers, so headers are added.
+            # Verify --preserve worked.
             self._server.Streams.All += Testers.ContainsExpression(
                 "x-ja3-raw: .*,", "Verify the new raw header was added.", reflags=re.IGNORECASE)
+            self._server.Streams.All += Testers.ContainsExpression(
+                "x-ja3-raw: first-signature", "Verify the already-existing raw header was preserved.", reflags=re.IGNORECASE)
+            self._server.Streams.All += Testers.ExcludesExpression(
+                "x-ja3-raw: first-signature;", "Verify no extra values were added due to preserve.", reflags=re.IGNORECASE)
             self._server.Streams.All += Testers.ContainsExpression("x-ja3-via: test.proxy.com", "The x-ja3-via string was added.")
             # The second request has existing JA3 headers. With --preserve,
             # no new JA3 headers are added (including x-ja3-sig). The replay
@@ -107,7 +111,7 @@ class JA3FingerprintTest:
                 f'map https://http2.server.com https://http2.backend.com:{server_port} '
                 '@plugin=ja3_fingerprint.so @pparam=--ja3log')
         else:
-            arguments = '--ja3log --ja3raw --preserve'
+            arguments = '--ja3log --ja3raw --jaws --preserve'
             if self._modify_incoming:
                 arguments += ' --modify-incoming'
             self._ts.Disk.plugin_config.AddLine(f'ja3_fingerprint.so {arguments}')
@@ -189,12 +193,17 @@ class JA3FingerprintTest:
         p = tr.Processes.Default
         p.Command = f'grep --after-context=20 "Proxy\'s Request after hooks" {traffic_out}'
 
-        if self._modify_incoming:
-            p.Streams.All += "modify-incoming-proxy.gold"
-        elif self._test_remap:
-            p.Streams.All += "modify-sent-proxy-remap.gold"
+        if self._test_remap:
+            if self._modify_incoming:
+                p.Streams.All += "modify-incoming-remap-proxy.gold"
+            else:
+                p.Streams.All += "modify-sent-remap-proxy.gold"
         else:
-            p.Streams.All += "modify-sent-proxy-global.gold"
+            # Uses --preserve, so casing is different.
+            if self._modify_incoming:
+                p.Streams.All += "modify-incoming-global-proxy.gold"
+            else:
+                p.Streams.All += "modify-sent-global-proxy.gold"
 
 
 JA3FingerprintTest(test_remap=False, modify_incoming=False)

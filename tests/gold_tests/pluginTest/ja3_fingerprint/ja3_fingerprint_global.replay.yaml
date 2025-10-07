@@ -41,8 +41,10 @@ sessions:
         fields:
         - [ X-Request, { value: 'https-request', as: equal } ]
         - [ x-ja3-via, { value: 'test.proxy.com', as: equal } ]
+        - [ x-jaws-via, { value: 'test.proxy.com', as: equal } ]
         - [ X-JA3-Sig, { as: present } ]
         - [ X-JA3-Raw, { as: present } ]
+        - [ x-jaws, { as: present } ]
 
     server-response:
       status: 200
@@ -77,6 +79,8 @@ sessions:
         - [ x-request, http2-request ]
         - [ x-ja3-raw, first-signature ]
         - [ x-ja3-via, first-via ]
+        - [ x-jaws, first-signature ]
+        - [ x-jaws-via, first-via ]
       content:
         size: 399
 
@@ -86,8 +90,10 @@ sessions:
         fields:
         - [ x-request, { value: 'http2-request', as: equal } ]
         - [ x-ja3-via, { value: 'first-via', as: equal } ]
-        - [ x-ja3-raw, { value: 'first-signature', as: equal } ]
-        - [ x-ja3-sig, { as: absent } ]
+        - [ x-jaws-via, { value: 'first-via', as: equal } ]
+        - [ X-JA3-Sig, { as: present } ]
+        - [ X-JA3-Raw, { as: present } ]
+        - [ x-jaws, { as: present } ]
 
     server-response:
       headers:
