@@ -31,9 +31,11 @@ sni:
   http2: true
   http2_buffer_water_mark: 256
   http2_initial_window_size_in: 256
+  http2_max_concurrent_streams_in: 50
 - fqdn: "*.bar.com"
   http2: true
   http2_buffer_water_mark: 256
+  http2_max_concurrent_streams_in: 200
 - fqdn: foo.bar.com
   http2: false
 
