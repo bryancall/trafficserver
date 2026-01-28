@@ -415,8 +415,8 @@ append_JA4_headers(TSCont /* cont ATS_UNUSED */, TSHttpTxn txnp, std::string con
   TSHandleMLocRelease(bufp, TS_NULL_MLOC, hdr_loc);
 }
 
-// This function will append value to the last occurrence of field. If none exists, it will
-// create a field and append to the headers
+// This function will append value to the last occurrence of field. If none
+// exists, it will create a field and append to the headers.
 void
 append_to_field(TSMBuffer bufp, TSMLoc hdr_loc, const char *field, int field_len, const char *value, int value_len)
 {
