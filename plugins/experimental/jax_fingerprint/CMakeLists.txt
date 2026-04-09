@@ -32,10 +32,6 @@ add_atsplugin(
   ja4h/ja4h.cc
   ja4h/datasource.cc
   ja4_common/utils.cc
-  jaws/jaws_method.cc
-  jaws/jaws.cc
-  jawsv2/jawsv2_method.cc
-  jawsv2/jawsv2.cc
 )
 target_link_libraries(jax_fingerprint PRIVATE OpenSSL::Crypto OpenSSL::SSL)
 target_include_directories(jax_fingerprint BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -54,10 +50,6 @@ if(BUILD_TESTING)
     ja4h/ja4h.cc
     ja4h/datasource.cc
     ja4_common/utils.cc
-    jaws/test_jaws.cc
-    jaws/jaws.cc
-    jawsv2/test_jawsv2.cc
-    jawsv2/jawsv2.cc
   )
   target_link_libraries(test_jax PRIVATE Catch2::Catch2WithMain OpenSSL::Crypto OpenSSL::SSL)
   target_include_directories(test_jax BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

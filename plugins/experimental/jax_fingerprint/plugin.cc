@@ -30,8 +30,6 @@
 #include "ja4/method.h"
 #include "ja4h/method.h"
 #include "ja3/method.h"
-#include "jaws/jaws_method.h"
-#include "jawsv2/jawsv2_method.h"
 
 #include <ts/apidefs.h>
 #include <ts/ts.h>
@@ -60,15 +58,14 @@ static bool
 read_config_option(int argc, char const *argv[], PluginConfig &config)
 {
   const struct option longopts[] = {
-    {"standalone",           no_argument,       nullptr, 's'},
-    {"method",               required_argument, nullptr, 'M'},
-    {"mode",                 required_argument, nullptr, 'm'},
-    {"header",               required_argument, nullptr, 'h'},
-    {"via-header",           required_argument, nullptr, 'v'},
-    {"log-filename",         required_argument, nullptr, 'f'},
-    {"servernames",          required_argument, nullptr, 'S'},
-    {"jaws-grease-tracking", no_argument,       nullptr, 'G'},
-    {nullptr,                0,                 nullptr, 0  }
+    {"standalone",   no_argument,       nullptr, 's'},
+    {"method",       required_argument, nullptr, 'M'},
+    {"mode",         required_argument, nullptr, 'm'},
+    {"header",       required_argument, nullptr, 'h'},
+    {"via-header",   required_argument, nullptr, 'v'},
+    {"log-filename", required_argument, nullptr, 'f'},
+    {"servernames",  required_argument, nullptr, 'S'},
+    {nullptr,        0,                 nullptr, 0  }
   };
 
   optind = 0;
@@ -85,10 +82,6 @@ read_config_option(int argc, char const *argv[], PluginConfig &config)
         config.method = ja4h::method;
       } else if (strcmp("JA3", optarg) == 0) {
         config.method = ja3::method;
-      } else if (strcmp("JAWS", optarg) == 0) {
-        config.method = jaws_method::method;
-      } else if (strcmp("JAWSV2", optarg) == 0) {
-        config.method = jawsv2_method::method;
       } else {
         Dbg(dbg_ctl, "Unexpected method: %s", optarg);
         return false;
@@ -118,9 +111,6 @@ read_config_option(int argc, char const *argv[], PluginConfig &config)
     case 's':
       config.standalone = true;
       break;
-    case 'G':
-      config.jaws_grease_tracking = true;
-      break;
     case 'S':
       for (std::string_view input(optarg, strlen(optarg)); !input.empty();) {
         auto pos = input.find(',');
@@ -140,10 +130,6 @@ read_config_option(int argc, char const *argv[], PluginConfig &config)
   if (config.method.name == "uninitialized") {
     TSError("[%s] Method must be specified", PLUGIN_NAME);
     return false;
-  }
-
-  if (config.method.name == "JAWSV2") {
-    jawsv2_method::set_grease_tracking(config.jaws_grease_tracking);
   }
 
   Dbg(dbg_ctl, "JAx method is %s", config.method.name.data());
@@ -296,8 +282,7 @@ handle_http_txn_close(void *edata, PluginConfig &config)
 {
   TSHttpTxn txnp = static_cast<TSHttpTxn>(edata);
 
-  delete get_user_arg(txnp, config);
-  set_user_arg(txnp, config, nullptr);
+  cleanup_user_arg(txnp, config);
 
   TSHttpTxnReenable(txnp, TS_EVENT_HTTP_CONTINUE);
   return TS_SUCCESS;
@@ -308,8 +293,7 @@ handle_vconn_close(void *edata, PluginConfig &config)
 {
   TSVConn vconn = static_cast<TSVConn>(edata);
 
-  delete get_user_arg(vconn, config);
-  set_user_arg(vconn, config, nullptr);
+  cleanup_user_arg(vconn, config);
 
   TSVConnReenable(vconn);
   return TS_SUCCESS;
