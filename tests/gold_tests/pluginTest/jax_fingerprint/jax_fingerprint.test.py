@@ -87,7 +87,7 @@ class JaxFingerprintTest:
         self._http2 = http2
         self._servernames = servernames
         # HTTP/2 always runs over TLS (h2 requires TLS).
-        self._needs_tls = method in ('JA3', 'JA4') or http2
+        self._needs_tls = method in ('JA3', 'JA4', 'JAWS', 'JAWSV2') or http2
         self._replay_file = self._choose_replay_file()
 
         tr = Test.AddTestRun(name)
@@ -182,13 +182,7 @@ class JaxFingerprintTest:
         JaxFingerprintTest._ts_counter += 1
 
         self._ts.addDefaultSSLFiles()
-        self._ts.Disk.ssl_multicert_yaml.AddLines(
-            """
-ssl_multicert:
-  - dest_ip: "*"
-    ssl_cert_name: server.pem
-    ssl_key_name: server.key
-""".split("\n"))
+        self._ts.Disk.ssl_multicert_config.AddLine('dest_ip=* ssl_cert_name=server.pem ssl_key_name=server.key')
 
         if self._needs_tls:
             server_port = self._server.Variables.https_port
@@ -337,3 +331,19 @@ JaxFingerprintTest('Global JA4 servernames', 'JA4', 'global', servernames='jax.s
 # Remap plugin sets headers on both routes, but only the SNI-allowed
 # connection has a vconn context, so only that request gets headers.
 JaxFingerprintTest('Hybrid JA4 servernames', 'JA4', 'hybrid', servernames='jax.server.test')
+
+# --- JAWS v1 (CONNECTION_BASED, TLS) ----------------------------------------
+
+# All TLS requests receive a JAWS v1 fingerprint header (overwrite mode).
+JaxFingerprintTest('Global JAWS overwrite', 'JAWS', 'global')
+
+# Global plugin captures TLS client hellos; remap plugin reads shared context.
+JaxFingerprintTest('Hybrid JAWS', 'JAWS', 'hybrid')
+
+# --- JAWS v2 (CONNECTION_BASED, TLS) ----------------------------------------
+
+# All TLS requests receive a JAWS v2 fingerprint header (overwrite mode).
+JaxFingerprintTest('Global JAWSV2 overwrite', 'JAWSV2', 'global')
+
+# Global plugin captures TLS client hellos; remap plugin reads shared context.
+JaxFingerprintTest('Hybrid JAWSV2', 'JAWSV2', 'hybrid')
