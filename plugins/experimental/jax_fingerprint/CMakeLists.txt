@@ -22,8 +22,15 @@ add_atsplugin(
   userarg.cc
   header.cc
   log.cc
+  common/client_hello_summary.cc
   ja3/method.cc
   ja3/utils.cc
+  ja3/ja3_raw.cc
+  ja3_raw/method.cc
+  ja3_raw_grease/method.cc
+  ja3_v2/method.cc
+  ja3_raw_v2/method.cc
+  ja3_raw_grease_v2/method.cc
   ja4/method.cc
   ja4/ja4.cc
   ja4/datasource.cc
@@ -32,6 +39,10 @@ add_atsplugin(
   ja4h/ja4h.cc
   ja4h/datasource.cc
   common/utils.cc
+  jaws/method.cc
+  jaws/jaws.cc
+  jawsv2/method.cc
+  jawsv2/jawsv2.cc
 )
 target_link_libraries(jax_fingerprint PRIVATE OpenSSL::Crypto OpenSSL::SSL)
 target_include_directories(jax_fingerprint BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -42,6 +53,9 @@ if(BUILD_TESTING)
   add_executable(
     test_jax
     ja3/test.cc
+    ja3/ja3_raw_test.cc
+    ja3/ja3_raw.cc
+    common/client_hello_summary_test.cc
     ja3/utils.cc
     ja4/test.cc
     ja4/ja4.cc
@@ -50,6 +64,10 @@ if(BUILD_TESTING)
     ja4h/ja4h.cc
     ja4h/datasource.cc
     common/utils.cc
+    jaws/test.cc
+    jaws/jaws.cc
+    jawsv2/test.cc
+    jawsv2/jawsv2.cc
   )
   target_link_libraries(test_jax PRIVATE Catch2::Catch2WithMain OpenSSL::Crypto OpenSSL::SSL)
   target_include_directories(test_jax BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

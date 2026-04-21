@@ -87,7 +87,8 @@ class JaxFingerprintTest:
         self._http2 = http2
         self._servernames = servernames
         # HTTP/2 always runs over TLS (h2 requires TLS).
-        self._needs_tls = method in ('JA3', 'JA4') or http2
+        self._needs_tls = method in (
+            'JA3', 'JA3_RAW', 'JA3_RAW_GREASE', 'JA3_V2', 'JA3_RAW_V2', 'JA3_RAW_GREASE_V2', 'JA4', 'JAWS', 'JAWSV2') or http2
         self._replay_file = self._choose_replay_file()
 
         tr = Test.AddTestRun(name)
@@ -332,17 +333,52 @@ JaxFingerprintTest('Global JA4 servernames', 'JA4', 'global', servernames='jax.s
 # connection has a vconn context, so only that request gets headers.
 JaxFingerprintTest('Hybrid JA4 servernames', 'JA4', 'hybrid', servernames='jax.server.test')
 
+# --- JAWS v1 (CONNECTION_BASED, TLS) ----------------------------------------
+
+# All TLS requests receive a JAWS v1 fingerprint header (overwrite mode).
+JaxFingerprintTest('Global JAWS overwrite', 'JAWS', 'global')
+
+# Global plugin captures TLS client hellos; remap plugin reads shared context.
+JaxFingerprintTest('Hybrid JAWS', 'JAWS', 'hybrid')
+
+# --- JAWS v2 (CONNECTION_BASED, TLS) ----------------------------------------
+
+# All TLS requests receive a JAWS v2 fingerprint header (overwrite mode).
+JaxFingerprintTest('Global JAWSV2 overwrite', 'JAWSV2', 'global')
+
+# Global plugin captures TLS client hellos; remap plugin reads shared context.
+JaxFingerprintTest('Hybrid JAWSV2', 'JAWSV2', 'hybrid')
+
+# --- JA3_RAW (CONNECTION_BASED, TLS) -----------------------------------------
+
+# All TLS requests receive a raw JA3 string (GREASE-stripped) as the header.
+JaxFingerprintTest('Global JA3_RAW overwrite', 'JA3_RAW', 'global')
+
+# --- JA3_RAW_GREASE (CONNECTION_BASED, TLS) ----------------------------------
+
+# All TLS requests receive a raw JA3 string with GREASE values preserved.
+JaxFingerprintTest('Global JA3_RAW_GREASE overwrite', 'JA3_RAW_GREASE', 'global')
+
+# --- JA3_V2 family (CONNECTION_BASED, TLS) -----------------------------------
+
+# v2 variants emit the negotiated TLS version (from the supported_versions
+# extension) instead of the legacy ClientHello version, so TLS 1.3 clients
+# appear as 772 rather than 771.
+JaxFingerprintTest('Global JA3_V2 overwrite', 'JA3_V2', 'global')
+JaxFingerprintTest('Global JA3_RAW_V2 overwrite', 'JA3_RAW_V2', 'global')
+JaxFingerprintTest('Global JA3_RAW_GREASE_V2 overwrite', 'JA3_RAW_GREASE_V2', 'global')
+
 # ======================================================================
-# All Methods Test - Verify shared context map works with multiple methods
+# All Methods Test - Production-like configuration
 # ======================================================================
 
 
 class AllMethodsTest:
-    '''Test multiple fingerprint methods loaded simultaneously.
+    '''Test all fingerprint methods loaded simultaneously.
 
-    When multiple jax_fingerprint instances are loaded, they share user arg
-    slots via a ContextMap. This test verifies that all methods produce
-    fingerprints when sharing the SSL_CLIENT_HELLO_HOOK.
+    This reproduces the production plugin.config pattern where all 7
+    jax_fingerprint instances run together. Verifies that all methods
+    produce fingerprints when sharing the SSL_CLIENT_HELLO_HOOK.
     '''
 
     _dns_counter: int = 0
@@ -351,7 +387,7 @@ class AllMethodsTest:
     _client_counter: int = 0
 
     def __init__(self, name: str) -> None:
-        '''Configure test with multiple methods loaded.'''
+        '''Configure test with all methods loaded.'''
         self._name = name
         self._replay_file = 'jax_fingerprint_all_methods.replay.yaml'
 
@@ -373,13 +409,14 @@ class AllMethodsTest:
         self._server = tr.AddVerifierServerProcess(name, self._replay_file)
         AllMethodsTest._server_counter += 1
 
-        # Verify all headers were forwarded to the origin.
-        for header in ['x-ja3', 'x-ja4', 'x-ja4h']:
+        # Verify all 10 headers were forwarded to the origin.
+        for header in ['x-ja3', 'x-ja3-raw', 'x-ja3-raw-grease', 'x-ja3-v2', 'x-ja3-raw-v2', 'x-ja3-raw-grease-v2', 'x-jaws',
+                       'x-jaws-v2', 'x-ja4', 'x-ja4h']:
             self._server.Streams.All += Testers.ContainsExpression(
                 rf'{header}:', f'Verify {header} header was forwarded.', reflags=re.IGNORECASE)
 
     def _configure_trafficserver(self) -> None:
-        '''Configure Traffic Server with multiple methods.'''
+        '''Configure Traffic Server with all 7 methods.'''
         name = f'ts_all{AllMethodsTest._ts_counter}'
         self._ts = Test.MakeATSProcess(name, enable_cache=False, enable_tls=True)
         AllMethodsTest._ts_counter += 1
@@ -401,10 +438,17 @@ class AllMethodsTest:
                 'proxy.config.diags.debug.tags': 'jax_fingerprint',
             })
 
-        # Load multiple methods - all share the same user arg slot via ContextMap.
+        # Load all 10 methods - mirrors production plugin.config
         self._ts.Disk.plugin_config.AddLines(
             [
                 'jax_fingerprint.so --method JA3 --header x-ja3 --standalone',
+                'jax_fingerprint.so --method JA3_RAW --header x-ja3-raw --standalone',
+                'jax_fingerprint.so --method JA3_RAW_GREASE --header x-ja3-raw-grease --standalone',
+                'jax_fingerprint.so --method JA3_V2 --header x-ja3-v2 --standalone',
+                'jax_fingerprint.so --method JA3_RAW_V2 --header x-ja3-raw-v2 --standalone',
+                'jax_fingerprint.so --method JA3_RAW_GREASE_V2 --header x-ja3-raw-grease-v2 --standalone',
+                'jax_fingerprint.so --method JAWS --header x-jaws --standalone',
+                'jax_fingerprint.so --method JAWSV2 --header x-jaws-v2 --jaws-grease-tracking --standalone',
                 'jax_fingerprint.so --method JA4 --header x-ja4 --standalone',
                 'jax_fingerprint.so --method JA4H --header x-ja4h --standalone',
             ])
@@ -450,5 +494,7 @@ class AllMethodsTest:
 
 # --- All Methods Test --------------------------------------------------------
 
-# Multiple methods loaded simultaneously, verifying shared context map works.
-AllMethodsTest('Multiple methods loaded simultaneously')
+# Production-like config: all 7 methods loaded simultaneously.
+# This verifies that JAWSV2, JA4, and all other methods work correctly
+# when multiple jax_fingerprint instances share the SSL_CLIENT_HELLO_HOOK.
+AllMethodsTest('All methods loaded simultaneously')

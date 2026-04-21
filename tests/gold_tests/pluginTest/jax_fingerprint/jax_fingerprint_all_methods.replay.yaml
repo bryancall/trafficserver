@@ -48,6 +48,13 @@ sessions:
       headers:
         fields:
         - [ x-ja3, { as: present } ]
+        - [ x-ja3-raw, { as: present } ]
+        - [ x-ja3-raw-grease, { as: present } ]
+        - [ x-ja3-v2, { as: present } ]
+        - [ x-ja3-raw-v2, { as: present } ]
+        - [ x-ja3-raw-grease-v2, { as: present } ]
+        - [ x-jaws, { as: present } ]
+        - [ x-jaws-v2, { as: present } ]
         - [ x-ja4, { as: present } ]
         - [ x-ja4h, { as: present } ]
 
