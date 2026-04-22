@@ -57,9 +57,48 @@ To use the plugin in a hybrid setup (both global and remap plugin), configure it
 This option enables you to use the plugin as either a global plugin, or a remap plugin. In other
 words, the option needs to be specified if you do not use the hybrid setup.
 
-.. option:: --method <JA4|JA4H|JA3>
+.. option:: --method <JA3|JA3_RAW|JA3_RAW_GREASE|JA3_V2|JA3_RAW_V2|JA3_RAW_GREASE_V2|JA4|JA4H|JAWS|JAWSV2>
 
-Fingerprinting method (e.g. JA4, JA3, etc.) to use. This option must be specified.
+Fingerprinting method to use. This option must be specified. The available
+methods are:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Method
+     - Description
+   * - ``JA3``
+     - Standard MD5-hashed JA3 fingerprint.
+   * - ``JA3_RAW``
+     - Raw JA3 string (GREASE values stripped per the JA3 spec).
+   * - ``JA3_RAW_GREASE``
+     - Raw JA3 string with GREASE values preserved.
+   * - ``JA3_V2``
+     - MD5-hashed JA3 fingerprint, but with the TLS version sourced from the
+       ``supported_versions`` extension (RFC 8446) instead of the ClientHello
+       ``legacy_version`` field. TLS 1.3 clients appear as ``772`` instead of
+       ``771``, producing a different hash than ``JA3`` for TLS 1.3 clients.
+   * - ``JA3_RAW_V2``
+     - Raw JA3 string using the negotiated TLS version, GREASE stripped.
+   * - ``JA3_RAW_GREASE_V2``
+     - Raw JA3 string using the negotiated TLS version, GREASE preserved.
+   * - ``JA4``
+     - JA4 fingerprint (TLS ClientHello-based).
+   * - ``JA4H``
+     - JA4H fingerprint (HTTP request-based).
+   * - ``JAWS``
+     - JAWS v1 score derived from the raw JA3 string.
+   * - ``JAWSV2``
+     - JAWS v2 fingerprint (compact bitfield format that includes the
+       negotiated TLS version, EC point formats, and per-section GREASE
+       tracking).
+
+The ``_V2`` variants of the JA3 family exist for backward compatibility: the
+non-v2 methods continue to emit the legacy ClientHello version (``771`` for
+TLS 1.3 clients per RFC 8446 §4.1.2) so that downstream consumers of those
+fingerprints are not impacted. New deployments that want the negotiated TLS
+version reflected in the fingerprint should use the ``_V2`` variants.
 
 .. option:: --mode <overwrite|keep|append>
 

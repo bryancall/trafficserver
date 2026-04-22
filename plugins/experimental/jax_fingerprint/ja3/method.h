@@ -24,7 +24,7 @@
 
 #include <method.h>
 
-namespace ja4h_method
+namespace ja3
 {
 
 extern struct Method method;

@@ -17,16 +17,42 @@
   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
   See the License for the specific language governing permissions and
   limitations under the License.
-
  */
 
-#pragma once
+#include "ts/ts.h"
 
-#include <method.h>
+#include <plugin.h>
+#include <context.h>
+#include "method.h"
+#include "ja4.h"
+#include "datasource.h"
+#include "tls_client_hello_summary.h"
 
-namespace ja4_method
+namespace ja4
 {
 
-extern struct Method method;
+void
+on_client_hello(JAxContext *ctx, TSVConn vconn, PluginConfig const &)
+{
+  char          fingerprint[ja4::FINGERPRINT_LENGTH];
+  TSClientHello ch = TSVConnClientHelloGet(vconn);
 
+  if (!ch) {
+    Dbg(dbg_ctl, "Could not get TSClientHello object.");
+  } else {
+    TLSClientHelloSummary datasource{ja4::Datasource::Protocol::TLS, ch};
+
+    generate_fingerprint(fingerprint, datasource);
+
+    ctx->set_fingerprint({fingerprint, ja4::FINGERPRINT_LENGTH});
+  }
 }
+
+struct Method method = {
+  "JA4",
+  Method::Type::CONNECTION_BASED,
+  on_client_hello,
+  nullptr,
+};
+
+} // namespace ja4

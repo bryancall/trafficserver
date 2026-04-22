@@ -27,9 +27,17 @@
 #include "header.h"
 #include "log.h"
 
-#include "ja4/ja4_method.h"
-#include "ja4h/ja4h_method.h"
-#include "ja3/ja3_method.h"
+#include "common/client_hello_summary.h"
+#include "ja4/method.h"
+#include "ja4h/method.h"
+#include "ja3/method.h"
+#include "ja3_raw/method.h"
+#include "ja3_raw_grease/method.h"
+#include "ja3_v2/method.h"
+#include "ja3_raw_v2/method.h"
+#include "ja3_raw_grease_v2/method.h"
+#include "jaws/method.h"
+#include "jawsv2/method.h"
 
 #include <ts/apidefs.h>
 #include <ts/ts.h>
@@ -58,14 +66,15 @@ static bool
 read_config_option(int argc, char const *argv[], PluginConfig &config)
 {
   const struct option longopts[] = {
-    {"standalone",   no_argument,       nullptr, 's'},
-    {"method",       required_argument, nullptr, 'M'}, // JA4, JA4H, or JA3
-    {"mode",         required_argument, nullptr, 'm'}, // overwrite, keep, or append
-    {"header",       required_argument, nullptr, 'h'},
-    {"via-header",   required_argument, nullptr, 'v'},
-    {"log-filename", required_argument, nullptr, 'f'},
-    {"servernames",  required_argument, nullptr, 'S'},
-    {nullptr,        0,                 nullptr, 0  }
+    {"standalone",           no_argument,       nullptr, 's'},
+    {"method",               required_argument, nullptr, 'M'},
+    {"mode",                 required_argument, nullptr, 'm'},
+    {"header",               required_argument, nullptr, 'h'},
+    {"via-header",           required_argument, nullptr, 'v'},
+    {"log-filename",         required_argument, nullptr, 'f'},
+    {"servernames",          required_argument, nullptr, 'S'},
+    {"jaws-grease-tracking", no_argument,       nullptr, 'G'},
+    {nullptr,                0,                 nullptr, 0  }
   };
 
   optind = 0;
@@ -77,11 +86,25 @@ read_config_option(int argc, char const *argv[], PluginConfig &config)
       break;
     case 'M':
       if (strcmp("JA4", optarg) == 0) {
-        config.method = ja4_method::method;
+        config.method = ja4::method;
       } else if (strcmp("JA4H", optarg) == 0) {
-        config.method = ja4h_method::method;
+        config.method = ja4h::method;
       } else if (strcmp("JA3", optarg) == 0) {
-        config.method = ja3_method::method;
+        config.method = ja3::method;
+      } else if (strcmp("JA3_RAW", optarg) == 0) {
+        config.method = ja3_raw::method;
+      } else if (strcmp("JA3_RAW_GREASE", optarg) == 0) {
+        config.method = ja3_raw_grease::method;
+      } else if (strcmp("JA3_V2", optarg) == 0) {
+        config.method = ja3_v2::method;
+      } else if (strcmp("JA3_RAW_V2", optarg) == 0) {
+        config.method = ja3_raw_v2::method;
+      } else if (strcmp("JA3_RAW_GREASE_V2", optarg) == 0) {
+        config.method = ja3_raw_grease_v2::method;
+      } else if (strcmp("JAWS", optarg) == 0) {
+        config.method = jaws::method;
+      } else if (strcmp("JAWSV2", optarg) == 0) {
+        config.method = jawsv2::method;
       } else {
         Dbg(dbg_ctl, "Unexpected method: %s", optarg);
         return false;
@@ -110,6 +133,9 @@ read_config_option(int argc, char const *argv[], PluginConfig &config)
       break;
     case 's':
       config.standalone = true;
+      break;
+    case 'G':
+      config.jaws_grease_tracking = true;
       break;
     case 'S':
       for (std::string_view input(optarg, strlen(optarg)); !input.empty();) {
@@ -223,7 +249,7 @@ handle_client_hello(void *edata, PluginConfig &config)
   }
 
   if (config.method.on_client_hello) {
-    config.method.on_client_hello(ctx, vconn);
+    config.method.on_client_hello(ctx, vconn, config);
   }
 
   TSVConnReenable(vconn);
@@ -282,8 +308,7 @@ handle_http_txn_close(void *edata, PluginConfig &config)
 {
   TSHttpTxn txnp = static_cast<TSHttpTxn>(edata);
 
-  delete get_user_arg(txnp, config);
-  set_user_arg(txnp, config, nullptr);
+  cleanup_user_arg(txnp, config);
 
   TSHttpTxnReenable(txnp, TS_EVENT_HTTP_CONTINUE);
   return TS_SUCCESS;
@@ -294,8 +319,8 @@ handle_vconn_close(void *edata, PluginConfig &config)
 {
   TSVConn vconn = static_cast<TSVConn>(edata);
 
-  delete get_user_arg(vconn, config);
-  set_user_arg(vconn, config, nullptr);
+  cleanup_user_arg(vconn, config);
+  ja3::clear_cached_client_hello_summary(vconn);
 
   TSVConnReenable(vconn);
   return TS_SUCCESS;
