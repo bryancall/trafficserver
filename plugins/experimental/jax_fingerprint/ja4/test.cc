@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -175,7 +176,7 @@ SHA256_12(std::string_view in)
   SHA256(reinterpret_cast<const uint8_t *>(in.data()), in.size(), hash);
 
   static char out[12];
-  for (int i = 0; i < 6; ++i) {
+  for (std::size_t i = 0; i < 6; ++i) {
     uint8_t h      = hash[i] >> 4;
     uint8_t l      = hash[i] & 0x0F;
     out[i * 2]     = h <= 9 ? '0' + h : 'a' + h - 10;

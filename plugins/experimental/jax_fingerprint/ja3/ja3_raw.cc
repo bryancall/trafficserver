@@ -108,7 +108,7 @@ ja3::md5_hash_raw(std::string_view raw)
   MD5(reinterpret_cast<unsigned char const *>(raw.data()), raw.size(), digest);
 
   char hex[hex_buffer_length];
-  for (int i = 0; i < MD5_DIGEST_LENGTH; ++i) {
+  for (std::size_t i = 0; i < MD5_DIGEST_LENGTH; ++i) {
     std::snprintf(&hex[i * 2], sizeof(hex) - (i * 2), "%02x", static_cast<unsigned int>(digest[i]));
   }
   return {hex};

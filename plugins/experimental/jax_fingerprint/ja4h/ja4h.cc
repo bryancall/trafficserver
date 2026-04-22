@@ -25,6 +25,7 @@
 #include <openssl/sha.h>
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 
 static void
 generate_ja4h_a(char *out, Datasource &datasource)
@@ -79,7 +80,7 @@ generate_ja4h_b(char *out, Datasource &datasource)
 
   datasource.get_headers_hash(hash);
 
-  for (int i = 0; i < 6; ++i) {
+  for (std::size_t i = 0; i < 6; ++i) {
     unsigned int h = hash[i] >> 4;
     unsigned int l = hash[i] & 0x0F;
     out[i * 2]     = h <= 9 ? ('0' + h) : ('a' + h - 10);
