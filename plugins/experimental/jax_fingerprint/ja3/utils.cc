@@ -109,4 +109,34 @@ encode_integer_buffer(int const *buf, int const len)
   return result;
 }
 
+std::string
+encode_word_buffer_all(unsigned char const *buf, int const len)
+{
+  std::string result;
+  auto        it{buf};
+  if (it < (buf + len)) {
+    result.append(std::to_string(from_big_endian(it[0], it[1])));
+    it += 2;
+    for (; it < buf + len; it += 2) {
+      result.push_back('-');
+      result.append(std::to_string(from_big_endian(it[0], it[1])));
+    }
+  }
+  return result;
+}
+
+std::string
+encode_integer_buffer_all(int const *buf, int const len)
+{
+  std::string result;
+  if (len > 0) {
+    result.append(std::to_string(buf[0]));
+    std::for_each(buf + 1, buf + len, [&result](int const i) {
+      result.push_back('-');
+      result.append(std::to_string(i));
+    });
+  }
+  return result;
+}
+
 } // end namespace ja3

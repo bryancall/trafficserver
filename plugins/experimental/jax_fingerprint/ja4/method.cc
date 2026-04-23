@@ -32,7 +32,7 @@ namespace ja4
 {
 
 void
-on_client_hello(JAxContext *ctx, TSVConn vconn)
+on_client_hello(JAxContext *ctx, TSVConn vconn, PluginConfig const &)
 {
   char          fingerprint[ja4::FINGERPRINT_LENGTH];
   TSClientHello ch = TSVConnClientHelloGet(vconn);

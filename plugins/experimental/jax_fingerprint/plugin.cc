@@ -27,6 +27,8 @@
 #include "header.h"
 #include "log.h"
 
+#include "common/client_hello_summary.h"
+
 #ifdef ENABLE_JAX_METHOD_JA4
 #include "ja4/method.h"
 #endif
@@ -35,6 +37,27 @@
 #endif
 #ifdef ENABLE_JAX_METHOD_JA3
 #include "ja3/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW
+#include "ja3_raw/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW_GREASE
+#include "ja3_raw_grease/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_V2
+#include "ja3_v2/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW_V2
+#include "ja3_raw_v2/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW_GREASE_V2
+#include "ja3_raw_grease_v2/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JAWS
+#include "jaws/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JAWSV2
+#include "jawsv2/method.h"
 #endif
 
 #include <ts/apidefs.h>
@@ -67,6 +90,27 @@ constexpr Method const *METHODS[] = {
 #ifdef ENABLE_JAX_METHOD_JA3
   &ja3::method,
 #endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW
+  &ja3_raw::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW_GREASE
+  &ja3_raw_grease::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_V2
+  &ja3_v2::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW_V2
+  &ja3_raw_v2::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW_GREASE_V2
+  &ja3_raw_grease_v2::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JAWS
+  &jaws::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JAWSV2
+  &jawsv2::method,
+#endif
 };
 } // namespace
 
@@ -74,15 +118,16 @@ static bool
 read_config_option(int argc, char const *argv[], PluginConfig &config)
 {
   const struct option longopts[] = {
-    {"standalone",   no_argument,       nullptr, 's'},
-    {"method",       required_argument, nullptr, 'M'}, // JA4, JA4H, or JA3
-    {"mode",         required_argument, nullptr, 'm'}, // overwrite, keep, or append
-    {"header",       required_argument, nullptr, 'h'},
-    {"via-header",   required_argument, nullptr, 'v'},
-    {"log-filename", required_argument, nullptr, 'f'},
-    {"log-field",    required_argument, nullptr, 'l'},
-    {"servernames",  required_argument, nullptr, 'S'},
-    {nullptr,        0,                 nullptr, 0  }
+    {"standalone",           no_argument,       nullptr, 's'},
+    {"method",               required_argument, nullptr, 'M'},
+    {"mode",                 required_argument, nullptr, 'm'}, // overwrite, keep, or append
+    {"header",               required_argument, nullptr, 'h'},
+    {"via-header",           required_argument, nullptr, 'v'},
+    {"log-filename",         required_argument, nullptr, 'f'},
+    {"log-field",            required_argument, nullptr, 'l'},
+    {"servernames",          required_argument, nullptr, 'S'},
+    {"jaws-grease-tracking", no_argument,       nullptr, 'G'},
+    {nullptr,                0,                 nullptr, 0  }
   };
 
   optind = 0;
@@ -129,6 +174,9 @@ read_config_option(int argc, char const *argv[], PluginConfig &config)
       break;
     case 's':
       config.standalone = true;
+      break;
+    case 'G':
+      config.jaws_grease_tracking = true;
       break;
     case 'S':
       for (std::string_view input(optarg, strlen(optarg)); !input.empty();) {
@@ -245,7 +293,7 @@ handle_client_hello(void *edata, PluginConfig &config)
   }
 
   if (config.method.on_client_hello) {
-    config.method.on_client_hello(ctx, vconn);
+    config.method.on_client_hello(ctx, vconn, config);
   }
 
   TSVConnReenable(vconn);
@@ -316,6 +364,7 @@ handle_vconn_close(void *edata, PluginConfig &config)
   TSVConn vconn = static_cast<TSVConn>(edata);
 
   cleanup_user_arg(vconn, config);
+  ja3::clear_cached_client_hello_summary(vconn);
 
   TSVConnReenable(vconn);
   return TS_SUCCESS;

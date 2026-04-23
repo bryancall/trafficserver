@@ -70,4 +70,26 @@ std::string encode_word_buffer(unsigned char const *buf, int const len);
  */
 std::string encode_integer_buffer(int const *buf, int const len);
 
+/** Encode a buffer of big-endian 16bit values, preserving GREASE.
+ *
+ * Same as @c encode_word_buffer but GREASE values are included in the
+ * output instead of being filtered.
+ *
+ * @param[in] buf Big-endian SSL buffer of 16bit values.
+ * @param[in] len Byte length of the buffer.
+ * @return The dash-separated decimal representation including GREASE values.
+ */
+std::string encode_word_buffer_all(unsigned char const *buf, int const len);
+
+/** Encode a buffer of integers, preserving GREASE.
+ *
+ * Same as @c encode_integer_buffer but GREASE values are included in
+ * the output instead of being filtered.
+ *
+ * @param[in] buf Buffer of integer extension IDs.
+ * @param[in] len Number of values in the buffer.
+ * @return The dash-separated decimal representation including GREASE values.
+ */
+std::string encode_integer_buffer_all(int const *buf, int const len);
+
 } // end namespace ja3

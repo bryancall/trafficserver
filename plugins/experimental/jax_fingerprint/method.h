@@ -27,8 +27,10 @@
 #include "context.h"
 #include <string_view>
 
+struct PluginConfig;
+
 /** @brief Handler invoked on TLS ClientHello for connection-based fingerprinting. */
-using ClientHelloHandler = void (*)(JAxContext *, TSVConn);
+using ClientHelloHandler = void (*)(JAxContext *, TSVConn, PluginConfig const &);
 
 /** @brief Handler invoked on HTTP request read for request-based fingerprinting. */
 using RequestReadHandler = void (*)(JAxContext *, TSHttpTxn);

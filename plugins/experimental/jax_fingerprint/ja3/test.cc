@@ -149,3 +149,49 @@ TEST_CASE("ja3 integer buffer encoding")
     CHECK("5-8-256" == got);
   }
 }
+
+TEST_CASE("ja3 word buffer all encoding (GREASE preserved)")
+{
+  unsigned char const buf[]{0x0, 0x5, 0x0a, 0x0a, 0x0, 0x8, 0xda, 0xda, 0x1, 0x0};
+
+  SECTION("empty buffer")
+  {
+    auto got{ja3::encode_word_buffer_all(nullptr, 0)};
+    CHECK("" == got);
+  }
+
+  SECTION("1 value")
+  {
+    auto got{ja3::encode_word_buffer_all(buf, 2)};
+    CHECK("5" == got);
+  }
+
+  SECTION("5 values including GREASE values - all preserved")
+  {
+    auto got{ja3::encode_word_buffer_all(buf, 10)};
+    CHECK("5-2570-8-56026-256" == got);
+  }
+}
+
+TEST_CASE("ja3 integer buffer all encoding (GREASE preserved)")
+{
+  int const buf[]{5, 2570, 8, 56026, 256};
+
+  SECTION("empty buffer")
+  {
+    auto got{ja3::encode_integer_buffer_all(nullptr, 0)};
+    CHECK("" == got);
+  }
+
+  SECTION("1 value")
+  {
+    auto got{ja3::encode_integer_buffer_all(buf, 1)};
+    CHECK("5" == got);
+  }
+
+  SECTION("5 values including GREASE values - all preserved")
+  {
+    auto got{ja3::encode_integer_buffer_all(buf, 5)};
+    CHECK("5-2570-8-56026-256" == got);
+  }
+}
