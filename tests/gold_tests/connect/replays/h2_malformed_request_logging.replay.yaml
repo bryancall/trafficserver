@@ -21,9 +21,12 @@ meta:
 
 sessions:
   - protocol:
-      stack: http2
-      tls:
+      - name: http
+        version: 2
+      - name: tls
         sni: www.example.com
+      - name: tcp
+      - name: ip
     transactions:
       - client-request:
           headers:
@@ -54,9 +57,12 @@ sessions:
           content:
             verify: { value: "response_to_valid_get", as: contains }
   - protocol:
-      stack: http2
-      tls:
+      - name: http
+        version: 2
+      - name: tls
         sni: www.example.com
+      - name: tcp
+      - name: ip
     transactions:
       - client-request:
           frames:
