@@ -47,7 +47,7 @@ TEST_CASE("HdrTestHttpParse", "[proxy][hdrtest]")
     int            expected_result;
     int            expected_bytes_consumed;
   };
-  static const std::array<Test, 26> tests = {
+  static const std::array<Test, 31> tests = {
     {
      {"GET /index.html HTTP/1.0\r\n", PARSE_RESULT_DONE, 26},
      {"GET /index.html HTTP/1.0\r\n\r\n***BODY****", PARSE_RESULT_DONE, 28},
@@ -70,6 +70,11 @@ TEST_CASE("HdrTestHttpParse", "[proxy][hdrtest]")
      {"GET /index.html HTTP/1.0\r\n", PARSE_RESULT_DONE, 26},
      {"GET /index.html hTTP/1.0\r\n", PARSE_RESULT_ERROR, 26},
      {"POST /index.html HTTP/1.0\r\nContent-Length: 0\r\n\r\n", PARSE_RESULT_DONE, 48},
+     {"POST /index.html HTTP/1.0\r\nContent-Length: 2147483648\r\n\r\n", PARSE_RESULT_DONE, 57},
+     {"POST /index.html HTTP/1.0\r\nContent-Length: 9223372036854775807\r\n\r\n", PARSE_RESULT_DONE, 66},
+     {"POST /index.html HTTP/1.0\r\nContent-Length: 9223372036854775808\r\n\r\n", PARSE_RESULT_ERROR, 66},
+     {"POST /index.html HTTP/1.0\r\nContent-Length: 99999999999999999999\r\n\r\n", PARSE_RESULT_ERROR, 67},
+     {"POST /index.html HTTP/1.0\r\nContent-Length: -1\r\n\r\n", PARSE_RESULT_ERROR, 49},
      {"POST /index.html HTTP/1.0\r\nContent-Length: \r\n\r\n", PARSE_RESULT_ERROR, 47},
      {"POST /index.html HTTP/1.0\r\nContent-Length:\r\n\r\n", PARSE_RESULT_ERROR, 46},
      {"CONNECT foo.example HTTP/1.1\r\n", PARSE_RESULT_DONE, 30},
