@@ -144,8 +144,8 @@ TEST_CASE("MIMEScanner obs-fold single buffer", "[proxy][mimescanner_obsfold]")
   auto input  = swoc::TextView{buf};
   auto result = scanner.get(input, output, shares_input, false, MIMEScanner::ScanType::FIELD);
 
-  REQUIRE(result == ParseResult::OK);
-  REQUIRE(output == "Foo: bar   baz\r\n"sv);
+  REQUIRE(result == PARSE_RESULT_OK);
+  REQUIRE(output == swoc::TextView{"Foo: bar   baz\r\n"});
 }
 
 TEST_CASE("MIMEScanner obs-fold CR/LF split across fragments", "[proxy][mimescanner_obsfold]")
@@ -160,16 +160,16 @@ TEST_CASE("MIMEScanner obs-fold CR/LF split across fragments", "[proxy][mimescan
   char first[] = "Foo: bar\r";
   auto input   = swoc::TextView{first};
   auto result  = scanner.get(input, output, shares_input, false, MIMEScanner::ScanType::FIELD);
-  REQUIRE(result == ParseResult::CONT);
+  REQUIRE(result == PARSE_RESULT_CONT);
 
   char second[] = "\n baz\r\n";
   input         = swoc::TextView{second};
   shares_input  = true;
   result        = scanner.get(input, output, shares_input, false, MIMEScanner::ScanType::FIELD);
 
-  REQUIRE(result == ParseResult::OK);
+  REQUIRE(result == PARSE_RESULT_OK);
   REQUIRE(shares_input == false);
-  REQUIRE(output == "Foo: bar   baz\r\n"sv);
+  REQUIRE(output == swoc::TextView{"Foo: bar   baz\r\n"});
 }
 
 namespace
