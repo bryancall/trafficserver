@@ -126,7 +126,7 @@ TEST_CASE("HPACK low level APIs", "[hpack]")
 
       HpackIndexingTable                            indexing_table(4096);
       std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-      headers->create(HTTPType::REQUEST);
+      headers->create(HTTP_TYPE_REQUEST);
       MIMEField       *field = mime_field_create(headers->m_heap, headers->m_http->m_fields_impl);
       MIMEFieldWrapper header(field, headers->m_heap, headers->m_http->m_fields_impl);
 
@@ -292,7 +292,7 @@ TEST_CASE("HPACK low level APIs", "[hpack]")
 
         HpackIndexingTable                            indexing_table(4096);
         std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-        headers->create(HTTPType::REQUEST);
+        headers->create(HTTP_TYPE_REQUEST);
         MIMEField       *field = mime_field_create(headers->m_heap, headers->m_http->m_fields_impl);
         MIMEFieldWrapper header(field, headers->m_heap, headers->m_http->m_fields_impl);
 
