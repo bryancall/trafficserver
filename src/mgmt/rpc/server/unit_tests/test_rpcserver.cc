@@ -27,12 +27,14 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <unistd.h>
 #include <stdio.h>
 
 #include <thread>
 #include <future>
 #include <chrono>
 #include <fstream>
+#include <string>
 
 #include "swoc/swoc_file.h"
 
@@ -71,12 +73,25 @@ add_method_handler(const std::string &name, Func &&call)
 
 namespace
 {
-const std::string sockPath{"tests/var/jsonrpc20_test.sock"};
-const std::string lockPath{"tests/var/jsonrpc20_test.lock"};
+std::string
+make_test_path(const char *suffix)
+{
+  return std::string{"/tmp/trafficserver_jsonrpc20_test_"} + std::to_string(getpid()) + suffix;
+}
+
+const std::string sockPath{make_test_path(".sock")};
+const std::string lockPath{make_test_path(".lock")};
 constexpr int     default_backlog{5};
 constexpr int     default_maxRetriesOnTransientErrors{64};
 constexpr size_t  default_incoming_req_max_size{32000 * 3};
 DbgCtl            dbg_ctl{"rpc.test.client"};
+
+void
+cleanup_rpc_test_files()
+{
+  unlink(sockPath.c_str());
+  unlink(lockPath.c_str());
+}
 
 } // end anonymous namespace
 
@@ -88,6 +103,7 @@ struct RPCServerTestListener : Catch::EventListenerBase {
   void
   testRunStarting(Catch::TestRunInfo const & /* testRunInfo ATS_UNUSED */) override
   {
+    cleanup_rpc_test_files();
     Layout::create();
     init_diags("rpc", nullptr);
     RecProcessInit();
@@ -122,7 +138,9 @@ struct RPCServerTestListener : Catch::EventListenerBase {
   {
     if (jsonrpcServer) {
       delete jsonrpcServer; // will stop the thread
+      jsonrpcServer = nullptr;
     }
+    cleanup_rpc_test_files();
   }
 
 private:
