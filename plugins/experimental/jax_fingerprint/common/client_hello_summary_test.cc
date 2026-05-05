@@ -55,6 +55,69 @@ TEST_CASE("supported_versions parsing")
   }
 }
 
+TEST_CASE("supported_versions list parsing")
+{
+  SECTION("Preserves wire order including duplicates and reports no GREASE")
+  {
+    unsigned char const        buf[]{0x04, 0x03, 0x04, 0x03, 0x03};
+    std::vector<std::uint16_t> versions;
+    bool                       saw_grease = false;
+
+    ja3::parse_supported_versions(buf, sizeof(buf), versions, saw_grease);
+
+    CHECK(std::vector<std::uint16_t>{0x0304, 0x0303} == versions);
+    CHECK_FALSE(saw_grease);
+  }
+
+  SECTION("Tracks GREASE while preserving it in the parsed list")
+  {
+    unsigned char const        buf[]{0x06, 0xDA, 0xDA, 0x03, 0x04, 0x03, 0x03};
+    std::vector<std::uint16_t> versions;
+    bool                       saw_grease = false;
+
+    ja3::parse_supported_versions(buf, sizeof(buf), versions, saw_grease);
+
+    CHECK(std::vector<std::uint16_t>{0xDADA, 0x0304, 0x0303} == versions);
+    CHECK(saw_grease);
+  }
+
+  SECTION("Clamps a declared length exceeding the buffer to available bytes")
+  {
+    unsigned char const        buf[]{0x06, 0x03, 0x04, 0x03, 0x03};
+    std::vector<std::uint16_t> versions;
+    bool                       saw_grease = false;
+
+    ja3::parse_supported_versions(buf, sizeof(buf), versions, saw_grease);
+
+    CHECK(std::vector<std::uint16_t>{0x0304, 0x0303} == versions);
+    CHECK_FALSE(saw_grease);
+  }
+
+  SECTION("Drops a trailing odd byte instead of misaligning the parse")
+  {
+    unsigned char const        buf[]{0x03, 0x03, 0x04, 0x03};
+    std::vector<std::uint16_t> versions;
+    bool                       saw_grease = false;
+
+    ja3::parse_supported_versions(buf, sizeof(buf), versions, saw_grease);
+
+    CHECK(std::vector<std::uint16_t>{0x0304} == versions);
+    CHECK_FALSE(saw_grease);
+  }
+
+  SECTION("Empty body is tolerated and produces no versions")
+  {
+    unsigned char const        buf[]{0x00};
+    std::vector<std::uint16_t> versions;
+    bool                       saw_grease = false;
+
+    ja3::parse_supported_versions(buf, sizeof(buf), versions, saw_grease);
+
+    CHECK(versions.empty());
+    CHECK_FALSE(saw_grease);
+  }
+}
+
 TEST_CASE("supported_groups parsing")
 {
   SECTION("Honors the declared vector length")

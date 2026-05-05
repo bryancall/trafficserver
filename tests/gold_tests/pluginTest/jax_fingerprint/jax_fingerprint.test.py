@@ -401,9 +401,8 @@ JaxFingerprintTest('Global JA3_RAW_GREASE overwrite', 'JA3_RAW_GREASE', 'global'
 
 # --- JA3_V2 family (CONNECTION_BASED, TLS) -----------------------------------
 
-# v2 variants emit the negotiated TLS version (from the supported_versions
-# extension) instead of the legacy ClientHello version, so TLS 1.3 clients
-# appear as 772 rather than 771.
+# JA3_V2 emits a single effective TLS version. The raw v2 variants emit a
+# list-form leading field containing legacy_version followed by supported_versions.
 JaxFingerprintTest('Global JA3_V2 overwrite', 'JA3_V2', 'global')
 JaxFingerprintTest('Global JA3_RAW_V2 overwrite', 'JA3_RAW_V2', 'global')
 JaxFingerprintTest('Global JA3_RAW_GREASE_V2 overwrite', 'JA3_RAW_GREASE_V2', 'global')

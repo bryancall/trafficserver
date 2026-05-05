@@ -29,9 +29,10 @@
  * @brief Namespace for the JAWS v2 fingerprinting method.
  *
  * This method is CONNECTION_BASED: it fires on the TLS ClientHello via the
- * @c on_client_hello callback.  It extracts cipher suites, extensions,
- * curves, and point formats directly from the ClientHello buffers and
- * encodes them as a JAWS v2 fingerprint with frequency-optimized bitfields.
+ * @c on_client_hello callback.  It extracts versions, cipher suites,
+ * extensions, curves, and point formats from the
+ * parsed ClientHello summary and encodes them as a JAWS v2 fingerprint with
+ * frequency-optimized bitfields.
  */
 namespace jawsv2
 {

@@ -28,6 +28,7 @@
 #include <bitset>
 #include <cstddef>
 #include <string>
+#include <unordered_set>
 
 namespace
 {
@@ -75,6 +76,42 @@ encode_section_16(uint16_t const *values, size_t count, std::array<uint16_t, N> 
   return result;
 }
 
+// Encode the JAWS v2 anchored version section per spec section 2.3.  The version
+// section uniquely uses set semantics: the legacy_version <-> supported_versions
+// overlap on 0x0303 is structural, not signal, so deduping it before counting
+// avoids inflating the count without information gain.
+std::string
+encode_version_section(uint16_t legacy_version, uint16_t const *supported_versions, std::size_t supported_versions_count,
+                       bool track_grease)
+{
+  std::bitset<jawsv2::VERSION_ANCHORS_V2.size()> bitfield;
+  std::unordered_set<uint16_t>                   seen;
+  bool                                           saw_grease = false;
+
+  auto const add_version = [&](uint16_t version) {
+    if (jawsv2::is_grease(version)) {
+      saw_grease = true;
+      return;
+    }
+    if (seen.insert(version).second) {
+      bitfield.set(find_anchor_position(jawsv2::VERSION_ANCHORS_V2, version));
+    }
+  };
+
+  add_version(legacy_version);
+  for (std::size_t i = 0; i < supported_versions_count; ++i) {
+    add_version(supported_versions[i]);
+  }
+
+  std::string result = std::to_string(seen.size());
+  if (saw_grease && track_grease) {
+    result.push_back('g');
+  }
+  result.push_back('-');
+  result.append(JAWS::hex::hexify_bitset(bitfield));
+  return result;
+}
+
 // Encode the EC point formats section (8-bit values, no GREASE possible).
 std::string
 encode_point_format_section(uint8_t const *values, size_t count)
@@ -101,14 +138,15 @@ encode_point_format_section(uint8_t const *values, size_t count)
 } // anonymous namespace
 
 std::string
-jawsv2::fingerprint(uint16_t tls_version, uint16_t const *ciphers, size_t cipher_count, uint16_t const *extensions,
-                    size_t extension_count, uint16_t const *curves, size_t curve_count, uint8_t const *point_formats,
-                    size_t point_format_count, bool track_grease)
+jawsv2::fingerprint(uint16_t legacy_version, uint16_t const *supported_versions, size_t supported_versions_count,
+                    uint16_t const *ciphers, size_t cipher_count, uint16_t const *extensions, size_t extension_count,
+                    uint16_t const *curves, size_t curve_count, uint8_t const *point_formats, size_t point_format_count,
+                    bool track_grease)
 {
   std::string result;
   result.reserve(96);
   result.append("j2:");
-  result.append(std::to_string(tls_version));
+  result.append(encode_version_section(legacy_version, supported_versions, supported_versions_count, track_grease));
   result.push_back('|');
   result.append(encode_section_16(ciphers, cipher_count, CIPHER_ANCHORS_V2, track_grease));
   result.push_back('|');

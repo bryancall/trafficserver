@@ -75,6 +75,46 @@ get_effective_tls_version(unsigned char const *buf, std::size_t buflen, std::uin
 }
 
 /**
+ * @brief Parse supported_versions values from an extension body.
+ *
+ * Wire format per RFC 8446 section 4.2.1: a one-byte length prefix followed by
+ * a list of two-byte TLS version codepoints.  GREASE values are preserved
+ * in @p versions so callers that need wire-faithful output (for example
+ * @c ja3_raw_v2's leading field) can render them.  Callers that need a
+ * deduplicated, GREASE-stripped union with @c legacy_version (for example
+ * the JAWS v2 anchored version section) filter on @p saw_grease and the
+ * GREASE predicate themselves.
+ *
+ * @param[in] buf Pointer to the extension body bytes.
+ * @param[in] buflen Number of bytes available in @p buf.
+ * @param[out] versions Destination vector for parsed TLS version values.
+ * @param[out] saw_grease Set to true when one or more parsed values are GREASE.
+ * @return None.
+ */
+inline void
+parse_supported_versions(unsigned char const *buf, std::size_t buflen, std::vector<std::uint16_t> &versions, bool &saw_grease)
+{
+  if (buf == nullptr || buflen < 1) {
+    return;
+  }
+
+  std::size_t versions_len = buf[0];
+  if (buflen < versions_len + 1) {
+    versions_len = buflen - 1;
+  }
+  if ((versions_len % 2) != 0) {
+    --versions_len;
+  }
+
+  versions.reserve(versions.size() + (versions_len / 2));
+  for (std::size_t i = 0; i + 1 < versions_len; i += 2) {
+    std::uint16_t const version  = (static_cast<std::uint16_t>(buf[1 + i]) << 8) | buf[1 + i + 1];
+    saw_grease                  |= ja3::is_grease(version);
+    versions.push_back(version);
+  }
+}
+
+/**
  * @brief Parse supported_groups values from an extension body.
  *
  * @param[in] buf Pointer to the extension body bytes.

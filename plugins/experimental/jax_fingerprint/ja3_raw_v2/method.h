@@ -2,10 +2,10 @@
  *
  * JA3_RAW_V2 method for the jax_fingerprint plugin.
  *
- * Emits the raw JA3 string (GREASE-stripped) without MD5 hashing, but
- * uses the negotiated TLS version (from the supported_versions extension,
- * RFC 8446) instead of the ClientHello legacy_version field. TLS 1.3
- * clients therefore appear as 772 instead of 771.
+ * Emits the v2-flavored raw JA3 string (GREASE-stripped) without MD5
+ * hashing. The leading field is a dash-separated list containing the
+ * ClientHello legacy_version followed by supported_versions entries in
+ * wire order.
  *
  * @section license License
  *
