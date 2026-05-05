@@ -105,6 +105,111 @@ TEST_CASE("ja3::md5_hash_raw produces a 32-character lowercase hex digest")
   }
 }
 
+TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versions")
+{
+  SECTION("TLS 1.3 client emits legacy-supported-supported wire order")
+  {
+    ja3::ClientHelloSummary summary;
+    summary.legacy_version     = 0x0303;
+    summary.supported_versions = {0x0304, 0x0303};
+    summary.ciphers            = {0x1301, 0x1302};
+    summary.extensions         = {0x0000, 0x002B};
+    summary.curves             = {0x001D, 0x0017};
+    summary.point_formats      = {0x00};
+
+    auto raw = ja3::build_raw_v2(summary, false);
+    CHECK(raw == "771-772-771,4865-4866,0-43,29-23,0");
+  }
+
+  SECTION("Legacy TLS 1.2 client (no supported_versions) emits legacy_version alone")
+  {
+    ja3::ClientHelloSummary summary;
+    summary.legacy_version = 0x0303;
+    summary.ciphers        = {0x002F};
+    summary.extensions     = {0x0000};
+    summary.curves         = {0x0017};
+    summary.point_formats  = {0x00};
+
+    auto raw = ja3::build_raw_v2(summary, false);
+    CHECK(raw == "771,47,0,23,0");
+  }
+
+  SECTION("Probing client with unregistered codepoint preserves both values")
+  {
+    ja3::ClientHelloSummary summary;
+    summary.legacy_version     = 0x0303;
+    summary.supported_versions = {0x7E02, 0x0304};
+    summary.ciphers            = {0x002F};
+    summary.extensions         = {0x002B};
+    summary.curves             = {0x0017};
+    summary.point_formats      = {0x00};
+
+    // 0x7E02 is the production probing codepoint that motivated v2.6-draft;
+    // the list-form leading field keeps it visible alongside 0x0304.
+    auto raw = ja3::build_raw_v2(summary, false);
+    CHECK(raw == "771-32258-772,47,43,23,0");
+  }
+
+  SECTION("preserve_grease=false strips GREASE from the version list but keeps legacy_version")
+  {
+    ja3::ClientHelloSummary summary;
+    summary.legacy_version     = 0x0303;
+    summary.supported_versions = {0xDADA, 0x0304, 0x0303};
+    summary.ciphers            = {0x0A0A, 0x1301};
+    summary.extensions         = {0x0A0A, 0x002B};
+    summary.curves             = {0x0A0A, 0x001D};
+    summary.point_formats      = {0x00};
+
+    auto raw = ja3::build_raw_v2(summary, false);
+    CHECK(raw == "771-772-771,4865,43,29,0");
+  }
+
+  SECTION("preserve_grease=true preserves GREASE everywhere including the version list")
+  {
+    ja3::ClientHelloSummary summary;
+    summary.legacy_version     = 0x0303;
+    summary.supported_versions = {0xDADA, 0x0304, 0x0303};
+    summary.ciphers            = {0x0A0A, 0x1301};
+    summary.extensions         = {0x0A0A, 0x002B};
+    summary.curves             = {0x0A0A, 0x001D};
+    summary.point_formats      = {0x00};
+
+    auto raw = ja3::build_raw_v2(summary, true);
+    CHECK(raw == "771-56026-772-771,2570-4865,2570-43,2570-29,0");
+  }
+
+  SECTION("All-GREASE supported_versions reduces to legacy_version in the leading field")
+  {
+    ja3::ClientHelloSummary summary;
+    summary.legacy_version     = 0x0303;
+    summary.supported_versions = {0xDADA, 0xEAEA};
+    summary.ciphers            = {0x002F};
+    summary.extensions         = {0x002B};
+    summary.curves             = {0x0017};
+    summary.point_formats      = {0x00};
+
+    auto raw = ja3::build_raw_v2(summary, false);
+    CHECK(raw == "771,47,43,23,0");
+  }
+}
+
+TEST_CASE("ja3::build_raw_v2 leaves the legacy ja3::build_raw unchanged")
+{
+  ja3::ClientHelloSummary summary;
+  summary.legacy_version     = 0x0303;
+  summary.supported_versions = {0x0304, 0x0303};
+  summary.ciphers            = {0x1301};
+  summary.extensions         = {0x002B};
+  summary.curves             = {0x001D};
+  summary.point_formats      = {0x00};
+
+  // The canonical JA3 contract emits legacy_version as a single integer for
+  // every TLS 1.3 client.  Confirm v2 work didn't accidentally alter the
+  // legacy builder, which would break X-JA3-Sig interoperability with every
+  // public JA3 dataset.
+  CHECK(ja3::build_raw(summary.legacy_version, summary, false) == "771,4865,43,29,0");
+}
+
 TEST_CASE("ja3::md5_hash_raw differs when only the version differs")
 {
   ja3::ClientHelloSummary summary;

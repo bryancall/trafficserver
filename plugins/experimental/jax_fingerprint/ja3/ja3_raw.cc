@@ -32,6 +32,51 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <vector>
+
+namespace
+{
+
+// Render a list of u16 values as JA3's "-"-separated decimal field, with
+// optional GREASE filtering.  The body is identical for every JA3 field
+// (ciphers, extensions, curves, and the v2 version list); inlining it here
+// keeps build_raw and build_raw_v2 from re-implementing the same loop four
+// times each.
+void
+append_dash_list(std::string &out, std::vector<std::uint16_t> const &values, bool preserve_grease)
+{
+  if (values.empty()) {
+    return;
+  }
+  bool first = true;
+  for (auto value : values) {
+    if (!preserve_grease && ja3::is_grease(value)) {
+      continue;
+    }
+    if (!first) {
+      out.push_back('-');
+    }
+    first = false;
+    out.append(std::to_string(value));
+  }
+}
+
+void
+append_ja3_body(std::string &raw, ja3::ClientHelloSummary const &summary, bool preserve_grease)
+{
+  append_dash_list(raw, summary.ciphers, preserve_grease);
+  raw.push_back(',');
+  append_dash_list(raw, summary.extensions, preserve_grease);
+  raw.push_back(',');
+  append_dash_list(raw, summary.curves, preserve_grease);
+  raw.push_back(',');
+
+  if (!summary.point_formats.empty()) {
+    raw.append(ja3::encode_byte_buffer(summary.point_formats.data(), static_cast<int>(summary.point_formats.size())));
+  }
+}
+
+} // anonymous namespace
 
 std::string
 ja3::build_raw(std::uint16_t tls_version, ClientHelloSummary const &summary, bool preserve_grease)
@@ -40,62 +85,29 @@ ja3::build_raw(std::uint16_t tls_version, ClientHelloSummary const &summary, boo
   raw.reserve(256);
   raw.append(std::to_string(tls_version));
   raw.push_back(',');
+  append_ja3_body(raw, summary, preserve_grease);
+  return raw;
+}
 
-  if (!summary.ciphers.empty()) {
-    std::string encoded;
-    bool        first = true;
-    for (auto value : summary.ciphers) {
-      if (!preserve_grease && ja3::is_grease(value)) {
-        continue;
-      }
-      if (!first) {
-        encoded.push_back('-');
-      }
-      first = false;
-      encoded.append(std::to_string(value));
+std::string
+ja3::build_raw_v2(ClientHelloSummary const &summary, bool preserve_grease)
+{
+  std::string raw;
+  raw.reserve(256);
+
+  // legacy_version always leads the list and is never GREASE per RFC 8446
+  // section 4.1.2; emit it unconditionally so a downstream consumer can recover it
+  // even when supported_versions is absent or all-GREASE.
+  raw.append(std::to_string(summary.legacy_version));
+  for (auto version : summary.supported_versions) {
+    if (!preserve_grease && ja3::is_grease(version)) {
+      continue;
     }
-    raw.append(encoded);
+    raw.push_back('-');
+    raw.append(std::to_string(version));
   }
   raw.push_back(',');
-
-  if (!summary.extensions.empty()) {
-    std::string encoded;
-    bool        first = true;
-    for (auto value : summary.extensions) {
-      if (!preserve_grease && ja3::is_grease(value)) {
-        continue;
-      }
-      if (!first) {
-        encoded.push_back('-');
-      }
-      first = false;
-      encoded.append(std::to_string(value));
-    }
-    raw.append(encoded);
-  }
-  raw.push_back(',');
-
-  if (!summary.curves.empty()) {
-    std::string encoded;
-    bool        first = true;
-    for (auto value : summary.curves) {
-      if (!preserve_grease && ja3::is_grease(value)) {
-        continue;
-      }
-      if (!first) {
-        encoded.push_back('-');
-      }
-      first = false;
-      encoded.append(std::to_string(value));
-    }
-    raw.append(encoded);
-  }
-  raw.push_back(',');
-
-  if (!summary.point_formats.empty()) {
-    raw.append(ja3::encode_byte_buffer(summary.point_formats.data(), static_cast<int>(summary.point_formats.size())));
-  }
-
+  append_ja3_body(raw, summary, preserve_grease);
   return raw;
 }
 

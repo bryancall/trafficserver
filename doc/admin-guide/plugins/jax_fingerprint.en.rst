@@ -80,9 +80,12 @@ methods are:
        ``legacy_version`` field. TLS 1.3 clients appear as ``772`` instead of
        ``771``, producing a different hash than ``JA3`` for TLS 1.3 clients.
    * - ``JA3_RAW_V2``
-     - Raw JA3 string using the negotiated TLS version, GREASE stripped.
+     - Raw v2 JA3 string with a ``-``-separated leading TLS version list:
+       the ClientHello ``legacy_version`` followed by the
+       ``supported_versions`` extension values, GREASE stripped.
    * - ``JA3_RAW_GREASE_V2``
-     - Raw JA3 string using the negotiated TLS version, GREASE preserved.
+     - Raw v2 JA3 string with the same leading TLS version list as
+       ``JA3_RAW_V2``, but with GREASE values preserved.
    * - ``JA4``
      - JA4 fingerprint (TLS ClientHello-based).
    * - ``JA4H``
@@ -91,14 +94,14 @@ methods are:
      - JAWS v1 score derived from the raw JA3 string.
    * - ``JAWSV2``
      - JAWS v2 fingerprint (compact bitfield format that includes the
-       negotiated TLS version, EC point formats, and per-section GREASE
-       tracking).
+       TLS version offer set as an anchored bitfield, EC point formats, and
+       per-section GREASE tracking).
 
 The ``_V2`` variants of the JA3 family exist for backward compatibility: the
 non-v2 methods continue to emit the legacy ClientHello version (``771`` for
 TLS 1.3 clients per RFC 8446 §4.1.2) so that downstream consumers of those
-fingerprints are not impacted. New deployments that want the negotiated TLS
-version reflected in the fingerprint should use the ``_V2`` variants.
+fingerprints are not impacted. New deployments that want version-aware
+fingerprints should use the ``_V2`` variants.
 
 .. option:: --mode <overwrite|keep|append>
 

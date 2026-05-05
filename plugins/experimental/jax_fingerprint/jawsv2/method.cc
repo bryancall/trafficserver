@@ -41,9 +41,10 @@ namespace
 std::string
 get_fingerprint(ja3::ClientHelloSummary const &summary, bool track_grease)
 {
-  return jawsv2::fingerprint(summary.effective_tls_version, summary.ciphers.data(), summary.ciphers.size(),
-                             summary.extensions.data(), summary.extensions.size(), summary.curves.data(), summary.curves.size(),
-                             summary.point_formats.data(), summary.point_formats.size(), track_grease);
+  return jawsv2::fingerprint(summary.legacy_version, summary.supported_versions.data(), summary.supported_versions.size(),
+                             summary.ciphers.data(), summary.ciphers.size(), summary.extensions.data(), summary.extensions.size(),
+                             summary.curves.data(), summary.curves.size(), summary.point_formats.data(),
+                             summary.point_formats.size(), track_grease);
 }
 
 } // anonymous namespace

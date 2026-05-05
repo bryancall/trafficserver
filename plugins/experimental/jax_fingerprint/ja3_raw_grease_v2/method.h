@@ -2,10 +2,9 @@
  *
  * JA3_RAW_GREASE_V2 method for the jax_fingerprint plugin.
  *
- * Emits the raw JA3 string with GREASE values preserved, but uses the
- * negotiated TLS version (from the supported_versions extension, RFC
- * 8446) instead of the ClientHello legacy_version field. TLS 1.3 clients
- * therefore appear as 772 instead of 771.
+ * Emits the v2-flavored raw JA3 string with GREASE values preserved. The
+ * leading field is a dash-separated list containing the ClientHello
+ * legacy_version followed by supported_versions entries in wire order.
  *
  * @section license License
  *

@@ -44,7 +44,13 @@ namespace ja3
 struct ClientHelloSummary {
   /** Legacy version from the ClientHello header. */
   std::uint16_t legacy_version = 0;
-  /** Effective version derived from supported_versions or legacy_version. */
+  /** Effective version derived from supported_versions or legacy_version.
+   *
+   * Retained for log-field consumers that want a single integer for "what
+   * was negotiated".  The JAWS v2 @c version_part bitfield and the
+   * @c ja3_raw_v2 leading field both prefer @ref supported_versions
+   * directly because @ref effective_tls_version drops every value other
+   * than the highest non-GREASE entry. */
   std::uint16_t effective_tls_version = 0;
   /** Cipher suites exactly as sent in the ClientHello. */
   std::vector<std::uint16_t> ciphers;
@@ -54,12 +60,21 @@ struct ClientHelloSummary {
   std::vector<std::uint16_t> curves;
   /** EC point formats from the ec_point_formats extension. */
   std::vector<std::uint8_t> point_formats;
+  /** Versions from the supported_versions extension, wire order preserved.
+   *
+   * Empty when the extension was absent (e.g. legacy TLS 1.2-only client).
+   * GREASE values are preserved in the list so wire-faithful consumers can
+   * render them; @ref supported_versions_have_grease tracks their presence
+   * for callers that need a cheap presence check. */
+  std::vector<std::uint16_t> supported_versions;
   /** True when the cipher suite list contained one or more GREASE values. */
   bool ciphers_have_grease = false;
   /** True when the extension list contained one or more GREASE values. */
   bool extensions_have_grease = false;
   /** True when the supported_groups list contained one or more GREASE values. */
   bool curves_have_grease = false;
+  /** True when the supported_versions list contained one or more GREASE values. */
+  bool supported_versions_have_grease = false;
 };
 
 } // namespace ja3

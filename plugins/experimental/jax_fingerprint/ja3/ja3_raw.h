@@ -37,10 +37,11 @@ namespace ja3
  *
  * Constructs the comma-separated JA3 raw string containing TLS version,
  * cipher suites, extensions, elliptic curves, and EC point formats. The
- * TLS version is supplied by the caller so that v1-style methods can pass
- * @c summary.legacy_version while v2-style methods pass
+ * TLS version is supplied by the caller so that canonical JA3-style methods
+ * can pass @c summary.legacy_version while single-version variants can pass
  * @c summary.effective_tls_version (derived from the @c supported_versions
- * extension per RFC 8446).
+ * extension per RFC 8446).  Use @ref build_raw_v2 for the list-form raw v2
+ * leading field.
  *
  * @param[in] tls_version TLS version to emit as the first JA3 field.
  * @param[in] summary Parsed ClientHello data shared by JA3-derived methods.
@@ -50,6 +51,29 @@ namespace ja3
  * @return The raw JA3 string.
  */
 std::string build_raw(std::uint16_t tls_version, ClientHelloSummary const &summary, bool preserve_grease);
+
+/**
+ * @brief Build the v2-flavored raw JA3 string from a parsed ClientHello summary.
+ *
+ * Identical to @ref build_raw except for the leading TLS version field,
+ * which is rendered as a `-`-separated list:
+ *   @c legacy_version[-sv_entry]*
+ * with the @c supported_versions extension entries (extension @c 0x002B)
+ * appended in wire order.  The list form is the v2.6-draft recomputability
+ * change: a downstream consumer holding only the @c ja3_raw_v2 string can
+ * partition the list, dedupe, filter GREASE, and re-derive the JAWS v2
+ * @c version_part bitfield exactly as the producer emitted it.  The single-
+ * integer leading field used by canonical JA3 cannot carry that information
+ * and was the root cause of the @c j2:32258 production bug (YTSATS-4918).
+ *
+ * @param[in] summary Parsed ClientHello data shared by JA3-derived methods.
+ * @param[in] preserve_grease When false, GREASE values (RFC 8701) are
+ *   stripped from the version list and from ciphers, extensions, and
+ *   curves.  @c legacy_version is never GREASE per RFC 8446 section 4.1.2 and is
+ *   always emitted.  When true, GREASE values are preserved everywhere.
+ * @return The v2-flavored raw JA3 string.
+ */
+std::string build_raw_v2(ClientHelloSummary const &summary, bool preserve_grease);
 
 /**
  * @brief Compute the canonical JA3 MD5 fingerprint of a raw JA3 string.

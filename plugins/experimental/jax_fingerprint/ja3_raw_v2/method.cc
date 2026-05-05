@@ -36,7 +36,7 @@ void
 on_client_hello(JAxContext *ctx, TSVConn vconn, PluginConfig const &)
 {
   if (auto const *summary = ja3::get_or_create_client_hello_summary(vconn); summary != nullptr) {
-    ctx->set_fingerprint(ja3::build_raw(summary->effective_tls_version, *summary, false));
+    ctx->set_fingerprint(ja3::build_raw_v2(*summary, false));
   }
 }
 

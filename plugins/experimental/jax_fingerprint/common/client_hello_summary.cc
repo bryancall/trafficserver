@@ -89,6 +89,7 @@ ja3::build_client_hello_summary(TSClientHello ch)
 
   if (TS_SUCCESS == TSClientHelloExtensionGet(ch, EXT_SUPPORTED_VERSIONS, &buf, &buflen)) {
     summary.effective_tls_version = get_effective_tls_version(buf, buflen, summary.legacy_version);
+    parse_supported_versions(buf, buflen, summary.supported_versions, summary.supported_versions_have_grease);
   }
 
   if (TS_SUCCESS == TSClientHelloExtensionGet(ch, EXT_SUPPORTED_GROUPS, &buf, &buflen)) {
