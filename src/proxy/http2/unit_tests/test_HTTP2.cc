@@ -39,6 +39,8 @@ TEST_CASE("Convert HTTPHdr", "[HTTP2]")
   HTTPParser     parser;
   ts::PostScript parser_defer([&]() -> void { http_parser_clear(&parser); });
   http_parser_init(&parser);
+  static constexpr std::string_view X_INJECTED{"x-injected"};
+  static constexpr std::string_view X_CLEAN{"x-clean"};
 
   SECTION("request")
   {
@@ -141,6 +143,119 @@ TEST_CASE("Convert HTTPHdr", "[HTTP2]")
                                                 "User-Agent: foobar\r\n"
                                                 "Host: trafficserver.apache.org\r\n"
                                                 "\r\n"));
+  }
+
+  SECTION("reject CRLF in header value")
+  {
+    const char request[] = "GET /index.html HTTP/1.1\r\n"
+                           "Host: trafficserver.apache.org\r\n"
+                           "User-Agent: foobar\r\n"
+                           "\r\n";
+
+    HTTPHdr        hdr;
+    ts::PostScript hdr_defer([&]() -> void { hdr.destroy(); });
+    hdr.create(HTTP_TYPE_REQUEST, HTTP_2_0);
+
+    const char *start = request;
+    const char *end   = request + sizeof(request) - 1;
+    hdr.parse_req(&parser, &start, end, true);
+    http2_convert_header_from_1_1_to_2(&hdr);
+
+    MIMEField *evil = hdr.field_create(X_INJECTED.data(), X_INJECTED.size());
+    hdr.field_attach(evil);
+    std::string_view evil_value = "safe\r\ninjected: evil";
+    evil->value_set(hdr.m_heap, hdr.m_mime, evil_value.data(), evil_value.size());
+
+    HTTPHdr        hdr_out;
+    ts::PostScript hdr_out_defer([&]() -> void { hdr_out.destroy(); });
+    hdr_out.create(HTTP_TYPE_REQUEST);
+    hdr_out.copy(&hdr);
+
+    CHECK(http2_convert_header_from_2_to_1_1(&hdr_out) == PARSE_RESULT_ERROR);
+  }
+
+  SECTION("reject bare CR in header value")
+  {
+    const char request[] = "GET /index.html HTTP/1.1\r\n"
+                           "Host: trafficserver.apache.org\r\n"
+                           "\r\n";
+
+    HTTPHdr        hdr;
+    ts::PostScript hdr_defer([&]() -> void { hdr.destroy(); });
+    hdr.create(HTTP_TYPE_REQUEST, HTTP_2_0);
+
+    const char *start = request;
+    const char *end   = request + sizeof(request) - 1;
+    hdr.parse_req(&parser, &start, end, true);
+    http2_convert_header_from_1_1_to_2(&hdr);
+
+    MIMEField *evil = hdr.field_create(X_INJECTED.data(), X_INJECTED.size());
+    hdr.field_attach(evil);
+    std::string_view evil_value = "before\rafter";
+    evil->value_set(hdr.m_heap, hdr.m_mime, evil_value.data(), evil_value.size());
+
+    HTTPHdr        hdr_out;
+    ts::PostScript hdr_out_defer([&]() -> void { hdr_out.destroy(); });
+    hdr_out.create(HTTP_TYPE_REQUEST);
+    hdr_out.copy(&hdr);
+
+    CHECK(http2_convert_header_from_2_to_1_1(&hdr_out) == PARSE_RESULT_ERROR);
+  }
+
+  SECTION("reject bare LF in header value")
+  {
+    const char request[] = "GET /index.html HTTP/1.1\r\n"
+                           "Host: trafficserver.apache.org\r\n"
+                           "\r\n";
+
+    HTTPHdr        hdr;
+    ts::PostScript hdr_defer([&]() -> void { hdr.destroy(); });
+    hdr.create(HTTP_TYPE_REQUEST, HTTP_2_0);
+
+    const char *start = request;
+    const char *end   = request + sizeof(request) - 1;
+    hdr.parse_req(&parser, &start, end, true);
+    http2_convert_header_from_1_1_to_2(&hdr);
+
+    MIMEField *evil = hdr.field_create(X_INJECTED.data(), X_INJECTED.size());
+    hdr.field_attach(evil);
+    std::string_view evil_value = "before\nafter";
+    evil->value_set(hdr.m_heap, hdr.m_mime, evil_value.data(), evil_value.size());
+
+    HTTPHdr        hdr_out;
+    ts::PostScript hdr_out_defer([&]() -> void { hdr_out.destroy(); });
+    hdr_out.create(HTTP_TYPE_REQUEST);
+    hdr_out.copy(&hdr);
+
+    CHECK(http2_convert_header_from_2_to_1_1(&hdr_out) == PARSE_RESULT_ERROR);
+  }
+
+  SECTION("accept clean header value")
+  {
+    const char request[] = "GET /index.html HTTP/1.1\r\n"
+                           "Host: trafficserver.apache.org\r\n"
+                           "\r\n";
+
+    HTTPHdr        hdr;
+    ts::PostScript hdr_defer([&]() -> void { hdr.destroy(); });
+    hdr.create(HTTP_TYPE_REQUEST, HTTP_2_0);
+
+    const char *start = request;
+    const char *end   = request + sizeof(request) - 1;
+    hdr.parse_req(&parser, &start, end, true);
+    http2_convert_header_from_1_1_to_2(&hdr);
+
+    MIMEField *clean = hdr.field_create(X_CLEAN.data(), X_CLEAN.size());
+    hdr.field_attach(clean);
+    std::string_view clean_value = "perfectly-fine-value";
+    clean->value_set(hdr.m_heap, hdr.m_mime, clean_value.data(), clean_value.size());
+
+    HTTPHdr        hdr_out;
+    ts::PostScript hdr_out_defer([&]() -> void { hdr_out.destroy(); });
+    hdr_out.create(HTTP_TYPE_REQUEST);
+    hdr_out.copy(&hdr);
+
+    CHECK(http2_convert_header_from_2_to_1_1(&hdr_out) == PARSE_RESULT_DONE);
   }
 
   SECTION("response")
