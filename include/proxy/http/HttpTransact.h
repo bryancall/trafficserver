@@ -1198,7 +1198,7 @@ inline bool
 is_response_body_precluded(HTTPStatus status_code, int method)
 {
   if ((method == HTTP_WKSIDX_HEAD) ||
-      (method == HTTP_WKSIDX_CONNECT && status_code >= HTTPStatus::OK && status_code < HTTPStatus::MULTIPLE_CHOICES) ||
+      (method == HTTP_WKSIDX_CONNECT && status_code >= HTTP_STATUS_OK && status_code < HTTP_STATUS_MULTIPLE_CHOICES) ||
       is_response_body_precluded(status_code)) {
     return true;
   } else {

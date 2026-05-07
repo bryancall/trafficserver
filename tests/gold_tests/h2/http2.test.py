@@ -164,13 +164,7 @@ settings_limit_ts.Disk.records_config.update(
         'proxy.config.http2.max_settings_per_minute': 1,
         'proxy.config.http2.max_settings_frames_per_minute': 100,
     })
-settings_limit_ts.Disk.ssl_multicert_yaml.AddLines(
-    """
-ssl_multicert:
-  - dest_ip: "*"
-    ssl_cert_name: server.pem
-    ssl_key_name: server.key
-""".split("\n"))
+settings_limit_ts.Disk.ssl_multicert_config.AddLine('dest_ip=* ssl_cert_name=server.pem ssl_key_name=server.key')
 settings_limit_ts.Disk.diags_log.Content = Testers.ContainsExpression(
     "ERROR: HTTP/2 connection error.*recv settings too frequent setting changes",
     "ATS should log the SETTINGS limit connection error.")
