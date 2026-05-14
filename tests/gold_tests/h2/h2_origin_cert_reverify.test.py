@@ -46,13 +46,7 @@ ts.Disk.records_config.update(
         'proxy.config.diags.debug.tags': 'http|ssl_verify',
     })
 
-ts.Disk.ssl_multicert_yaml.AddLines(
-    """
-ssl_multicert:
-  - dest_ip: "*"
-    ssl_cert_name: server.pem
-    ssl_key_name: server.key
-""".split("\n"))
+ts.Disk.ssl_multicert_config.AddLine('dest_ip=* ssl_cert_name=server.pem ssl_key_name=server.key')
 
 ts.Disk.remap_config.AddLine(f"map / https://127.0.0.1:{server.Variables.https_port}/")
 

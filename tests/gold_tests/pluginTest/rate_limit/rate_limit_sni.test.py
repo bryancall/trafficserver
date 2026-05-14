@@ -85,13 +85,7 @@ ts.Disk.records_config.update(
         'proxy.config.ssl.server.private_key.path': ts.Variables.SSLDir,
     })
 
-ts.Disk.ssl_multicert_yaml.AddLines(
-    """
-ssl_multicert:
-  - dest_ip: "*"
-    ssl_cert_name: server.pem
-    ssl_key_name: server.key
-""".split("\n"))
+ts.Disk.ssl_multicert_config.AddLine('dest_ip=* ssl_cert_name=server.pem ssl_key_name=server.key')
 
 ts.Disk.remap_config.AddLine(f'map / http://127.0.0.1:{server.Variables.Port}/')
 
@@ -107,11 +101,11 @@ tr = Test.AddTestRun("Queue expiry: ATS survives without active counter underflo
 tr.Processes.Default.StartBefore(server)
 tr.Processes.Default.StartBefore(ts)
 tr.Processes.Default.Command = (
-    f"curl -sk -o /dev/null '{BASE_URL}/slow' {RESOLVE} & "
+    f"curl -sk --max-time 10 -o /dev/null '{BASE_URL}/slow' {RESOLVE} & "
     f"sleep 0.5; "
-    f"curl -sk -o /dev/null '{BASE_URL}/queued' {RESOLVE} 2>/dev/null; "
+    f"curl -sk --max-time 3 -o /dev/null '{BASE_URL}/queued' {RESOLVE} 2>/dev/null; "
     f"wait; sleep 0.5; "
-    f"curl -sk -o /dev/null -w '%{{http_code}}' '{BASE_URL}/test' {RESOLVE}")
+    f"curl -sk --max-time 10 -o /dev/null -w '%{{http_code}}' '{BASE_URL}/test' {RESOLVE}")
 tr.Processes.Default.ReturnCode = 0
 tr.Processes.Default.Streams.stdout.Content = Testers.ContainsExpression(
     "200", "Health check after queue expiry should succeed (ATS still alive)")

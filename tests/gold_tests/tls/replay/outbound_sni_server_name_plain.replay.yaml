@@ -40,7 +40,10 @@ autest:
 
 sessions:
 - protocol:
-    stack: http
+  - name: http
+    version: 1
+  - name: tcp
+  - name: ip
   transactions:
   - client-request:
       method: GET
@@ -55,11 +58,14 @@ sessions:
 
     proxy-request:
       protocol:
-        stack: https
-        tls:
-          sni: origin.example.com
-          proxy-verify-mode: 1
-          proxy-provided-cert: false
+      - name: http
+        version: 1
+      - name: tls
+        sni: origin.example.com
+        proxy-verify-mode: 1
+        proxy-provided-cert: false
+      - name: tcp
+      - name: ip
       headers:
         fields:
         - [ X-Test, { value: outbound-sni-server-name-plain, as: equal } ]
