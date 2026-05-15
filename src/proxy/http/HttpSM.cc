@@ -2789,10 +2789,19 @@ HttpSM::tunnel_handler_post(int event, void *data)
       // post failed
       switch (t_state.client_info.state) {
       case HttpTransact::ACTIVE_TIMEOUT:
+        tunnel.deallocate_buffers();
+        tunnel.reset();
         call_transact_and_set_next_state(HttpTransact::PostActiveTimeoutResponse);
         return 0;
       case HttpTransact::INACTIVE_TIMEOUT:
+        tunnel.deallocate_buffers();
+        tunnel.reset();
         call_transact_and_set_next_state(HttpTransact::PostInactiveTimeoutResponse);
+        return 0;
+      case HttpTransact::PARSE_ERROR:
+        tunnel.deallocate_buffers();
+        tunnel.reset();
+        call_transact_and_set_next_state(HttpTransact::BadRequest);
         return 0;
       default:
         break;
@@ -5255,18 +5264,37 @@ HttpSM::get_outbound_sni() const
     int         len;
     char const *ptr = t_state.hdr_info.server_request.host_get(&len);
     zret.assign(ptr, len);
-  } else if (_ua.get_txn() && policy == "server_name"_tv) {
-    const char *server_name = snis->get_sni_server_name();
-    if (server_name[0] == '\0') {
+  } else if (_ua.get_txn() && snis && policy == "server_name"_tv) {
+    const char *const server_name = snis->get_sni_server_name();
+    if (nullptr == server_name || server_name[0] == '\0') {
       zret.assign(nullptr, swoc::TextView::npos);
     } else {
-      zret.assign(snis->get_sni_server_name(), swoc::TextView::npos);
+      zret.assign(server_name, swoc::TextView::npos);
     }
   } else if (policy.front() == '@') { // guaranteed non-empty from previous clause
     zret = policy.remove_prefix(1);
   } else {
     // If other is specified, like "remap" and "verify_with_name_source", the remapped origin name is used for the SNI value
     zret.assign(t_state.server_info.name, swoc::TextView::npos);
+  }
+  return zret;
+}
+
+std::string_view
+HttpSM::get_outbound_sni_for_cert_verification() const
+{
+  auto zret = this->get_outbound_sni();
+  if (zret.empty()) {
+    int         len;
+    char const *ptr = t_state.hdr_info.server_request.host_get(&len);
+    if (ptr != nullptr && len > 0) {
+      zret = std::string_view{ptr, static_cast<size_t>(len)};
+    }
+  }
+  if (zret.empty()) {
+    if (t_state.current.server != nullptr && t_state.current.server->name != nullptr) {
+      zret = t_state.current.server->name;
+    }
   }
   return zret;
 }
