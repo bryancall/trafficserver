@@ -858,3 +858,21 @@ TEST_CASE("UrlPathGet", "[url][path_get]")
     }
   }
 }
+
+// The std::string_view URL getter must not be constructed from a nullptr pointer
+// (which is UB). A scheme that is not present should return an empty string_view
+// with data() == nullptr.
+TEST_CASE("UrlMissingParts", "[url][missing_parts]")
+{
+  URL      url;
+  HdrHeap *heap = new_HdrHeap();
+  url.create(heap);
+
+  // A freshly created URL with no parse has no components set.
+  auto scheme{url.scheme_get()};
+
+  CHECK(scheme.empty());
+  CHECK(scheme.data() == nullptr);
+
+  heap->destroy();
+}
