@@ -29,4 +29,11 @@ if(BUILD_TESTING)
   target_include_directories(test_abuse_shield_ip_data PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(test_abuse_shield_ip_data PRIVATE Catch2::Catch2WithMain libswoc::libswoc)
   add_catch2_test(NAME test_abuse_shield_ip_data COMMAND test_abuse_shield_ip_data)
+
+  add_executable(test_abuse_shield_config unit_tests/test_config.cc config.cc)
+  target_include_directories(test_abuse_shield_config PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(
+    test_abuse_shield_config PRIVATE Catch2::Catch2WithMain libswoc::libswoc ts::tsutil yaml-cpp::yaml-cpp
+  )
+  add_catch2_test(NAME test_abuse_shield_config COMMAND test_abuse_shield_config)
 endif()

@@ -63,6 +63,26 @@ add_action(ActionSet set, Action action)
 /** Convert action bitmask to a human-readable comma-separated string. */
 std::string actions_to_string(ActionSet set);
 
+/** Rate-limited metric tracked by abuse_shield. */
+enum class RateMetric : uint8_t {
+  REQUEST,
+  CONNECTION,
+  H2_ERROR,
+};
+
+/** Selected rate limit for a metric after applying IP tier policy. */
+struct RateLimit {
+  int    max_rate{0};
+  double burst_multiplier{1.0};
+
+  /** True iff at least one applicable rule sets this metric for the IP. */
+  bool
+  configured() const
+  {
+    return max_rate > 0;
+  }
+};
+
 /** Filter criteria for rule matching.
  *
  * All filters use token bucket rate limiting (per second).
@@ -81,6 +101,15 @@ struct RuleFilter {
   double conn_burst_multiplier{1.0}; ///< Burst multiplier for connections (must be >= 1.0)
   int    max_h2_error_rate{0};       ///< Max H2 errors per second (0 = disabled)
   double h2_burst_multiplier{1.0};   ///< Burst multiplier for H2 errors (must be >= 1.0)
+
+  std::string                          rate_limited_ips_file; ///< Optional rate-limited IP list file for this rule.
+  std::shared_ptr<swoc::IPSpace<bool>> rate_limited_ips;      ///< IP ranges eligible for this rate-limited rule.
+
+  bool
+  has_rate_limited_ips() const
+  {
+    return rate_limited_ips != nullptr;
+  }
 };
 
 /** A rule defining when to take action on an IP. */
@@ -152,6 +181,21 @@ public:
   {
     return trusted_ips_;
   }
+  const swoc::IPSpace<bool> &
+  rate_limited_req_ips() const
+  {
+    return rate_limited_req_ips_;
+  }
+  const swoc::IPSpace<bool> &
+  rate_limited_conn_ips() const
+  {
+    return rate_limited_conn_ips_;
+  }
+  const swoc::IPSpace<bool> &
+  rate_limited_h2_ips() const
+  {
+    return rate_limited_h2_ips_;
+  }
   int
   log_interval_sec() const
   {
@@ -175,13 +219,33 @@ public:
     config_path_ = path;
   }
 
+  /** Check if an IP is in the global trusted list. */
+  bool is_trusted(const swoc::IPAddr &ip) const;
+
+  /** Check whether an IP belongs to the rate-limited tier for a specific metric. */
+  bool is_rate_limited_for_metric(const swoc::IPAddr &ip, RateMetric metric) const;
+
+  /** Check whether a rule's IP tier applies to this IP. */
+  bool rule_applies_to_ip(const Rule &rule, const swoc::IPAddr &ip) const;
+
+  /** Select the strictest applicable rate limit for this IP and metric. */
+  RateLimit rate_limit_for(const swoc::IPAddr &ip, RateMetric metric) const;
+
 private:
-  /** Load trusted IPs from a separate YAML file.
+  /** Load IP ranges from a separate YAML file.
    *
-   * @param[in] path Path to the trusted IPs file.
+   * @param[in] path Path to the IP list file.
+   * @param[out] ip_space Destination IP space to fill.
+   * @param[in] list_description Human-readable list description for logs.
+   * @param[in] primary_key Preferred YAML sequence key to read.
+   * @param[in] fallback_key Optional legacy YAML sequence key, or nullptr.
    * @return True on success, false on error.
    */
-  bool load_trusted_ips(const std::string &path);
+  static bool load_ip_space(const std::string &path, swoc::IPSpace<bool> &ip_space, const char *list_description,
+                            const char *primary_key, const char *fallback_key);
+
+  /** Merge a rate-limited rule's IP ranges into the per-metric rate-limited IP spaces. */
+  void add_rate_limited_rule_ips(const Rule &rule);
 
   size_t slots_{DEFAULT_SLOTS};
   size_t partitions_{DEFAULT_PARTITIONS};
@@ -190,6 +254,9 @@ private:
 
   std::vector<Rule>   rules_;
   swoc::IPSpace<bool> trusted_ips_;
+  swoc::IPSpace<bool> rate_limited_req_ips_;
+  swoc::IPSpace<bool> rate_limited_conn_ips_;
+  swoc::IPSpace<bool> rate_limited_h2_ips_;
 
   bool enabled_{true};
 

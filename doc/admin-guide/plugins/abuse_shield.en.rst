@@ -96,6 +96,14 @@ The configuration uses YAML format with the following structure:
           max_req_rate: 50
         action: [log, block]
 
+      # Apply a higher request-rate tier to higher-tier external NAT addresses
+      - name: "request_rate_limit_by_cgnat"
+        filter:
+          max_req_rate: 500
+          req_burst_multiplier: 2.0
+          rate_limited_ips_file: /etc/trafficserver/abuse_shield_cgnats.yaml
+        action: [log]
+
       # Block IPs opening more than 10 connections/second
       - name: "connection_rate_limit"
         filter:
@@ -125,6 +133,7 @@ Filter                     Description
 ``conn_burst_multiplier``  Burst multiplier for connections (default: 1.0, must be >= 1.0)
 ``max_h2_error_rate``      Maximum HTTP/2 errors per second (0 = disabled)
 ``h2_burst_multiplier``    Burst multiplier for H2 errors (default: 1.0, must be >= 1.0)
+``rate_limited_ips_file``  Optional YAML IP list that makes this rule apply only to the listed IPs
 ========================== ===========================================================
 
 **How Token Bucket Works:**
@@ -281,6 +290,54 @@ Example ``abuse_shield_trusted.yaml``:
 
       # Range example
       - 172.16.0.1-172.16.0.100
+
+Rate-Limited IPs
+----------------
+
+Rules may specify ``rate_limited_ips_file`` under the ``filter`` section to apply a
+separate rate tier to higher-tier external IPs, such as NAT egress addresses
+that legitimately funnel a large amount of client traffic through one source IP.
+
+``rate_limited_ips_file`` uses a ``rate_limited_ips`` sequence containing IPs,
+ranges, or CIDR blocks. For compatibility with existing IP-list tooling, the
+legacy ``trusted_ips`` key is also accepted in rate-limited IP files. Unlike
+globally trusted IPs, rate-limited IPs are still tracked and may still trigger
+actions. They are only evaluated against matching rate-limited rules for the
+metrics covered by those rate-limited rules.
+
+If an IP appears in ``trusted_ips_file`` and ``rate_limited_ips_file``, the global
+trusted list wins and the IP bypasses abuse checking.
+
+Tier selection is rule-wide, not per individual filter inside a rule. For
+example, if an IP appears in a request-rate ``rate_limited_ips_file``, an ordinary
+rule that combines ``max_req_rate`` and ``max_conn_rate`` will not apply to that
+IP at all. Put the connection limit in a separate ordinary rule if it should
+still apply to those IPs.
+
+Example :file:`abuse_shield_cgnats.yaml`:
+
+.. code-block:: yaml
+
+    rate_limited_ips:
+      - 203.0.113.0/24
+      - 2001:db8:1234::/48
+
+Example rate-limited request rule:
+
+.. code-block:: yaml
+
+    rules:
+      - name: "request_rate_limit"
+        filter:
+          max_req_rate: 50
+        action: [log, block]
+
+      - name: "request_rate_limit_by_cgnat"
+        filter:
+          max_req_rate: 500
+          req_burst_multiplier: 2.0
+          rate_limited_ips_file: /etc/trafficserver/abuse_shield_cgnats.yaml
+        action: [log]
 
 Log File
 --------
