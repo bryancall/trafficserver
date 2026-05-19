@@ -391,6 +391,126 @@ enabled: true
             "Verify the conn_rate_flood rule was triggered and block action was taken.")
 
 
+class AbuseShieldRateLimitedIpRateLimitTest:
+    """Verify rate-limited IP rules replace ordinary rules for the rate-limited metric."""
+
+    _server_counter: int = 0
+    _ts_counter: int = 0
+
+    def __init__(self):
+        """Set up the test environment and run rate-limited IP request-rate scenarios."""
+        self._setup_origin_server()
+        self._setup_ts()
+        self._test_rate_limited_ip_uses_rate_limited_rule()
+
+    def _setup_origin_server(self) -> None:
+        """Configure a simple HTTP/1.1 origin server."""
+        name = f'origin_rate_limited{AbuseShieldRateLimitedIpRateLimitTest._server_counter}'
+        AbuseShieldRateLimitedIpRateLimitTest._server_counter += 1
+
+        self._origin = Test.MakeOriginServer(name)
+
+        self._origin.addResponse(
+            "sessionlog.json", {
+                "headers": "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "timestamp": "1469733493.993",
+                "body": ""
+            }, {
+                "headers":
+                    "HTTP/1.1 200 OK\r\nServer: origin\r\nCache-Control: max-age=300\r\nConnection: close\r\nContent-Length: 2\r\n\r\n",
+                "timestamp": "1469733493.993",
+                "body": "OK"
+            })
+
+    def _setup_ts(self) -> None:
+        """Configure ATS with an ordinary request rule and a rate-limited IP request rule."""
+        name = f'ts_rate_limited{AbuseShieldRateLimitedIpRateLimitTest._ts_counter}'
+        AbuseShieldRateLimitedIpRateLimitTest._ts_counter += 1
+
+        self._ts = Test.MakeATSProcess(name, enable_tls=True, enable_cache=True)
+        self._ts.addDefaultSSLFiles()
+
+        self._ts.Disk.ssl_multicert_config.AddLine('dest_ip=* ssl_cert_name=server.pem ssl_key_name=server.key')
+        self._ts.Disk.remap_config.AddLine(f'map / http://127.0.0.1:{self._origin.Variables.Port}/')
+
+        self._ts.Disk.records_config.update(
+            {
+                'proxy.config.diags.debug.enabled': 1,
+                'proxy.config.diags.debug.tags': 'abuse_shield',
+                'proxy.config.ssl.server.cert.path': self._ts.Variables.SSLDir,
+                'proxy.config.ssl.server.private_key.path': self._ts.Variables.SSLDir,
+            })
+
+        self._ts.Disk.File(
+            self._ts.Variables.CONFIGDIR + "/abuse_shield_rate_limited.yaml", id="rate_limited_yaml", typename="ats:config")
+        self._ts.Disk.rate_limited_yaml.AddLines(
+            '''
+rate_limited_ips:
+  - 127.0.0.1
+  - "::1"
+  - "::ffff:127.0.0.1"
+'''.strip().split('\n'))
+
+        self._ts.Disk.File(self._ts.Variables.CONFIGDIR + "/abuse_shield.yaml", id="abuse_shield_yaml", typename="ats:config")
+        self._ts.Disk.abuse_shield_yaml.AddLines(
+            f'''
+global:
+  ip_tracking:
+    slots: 1000
+
+  blocking:
+    duration_seconds: 60
+
+rules:
+  - name: "ordinary_req"
+    filter:
+      max_req_rate: 5
+    action: [log, block]
+
+  - name: "rate_limited_req"
+    filter:
+      max_req_rate: 100
+      rate_limited_ips_file: {self._ts.Variables.CONFIGDIR}/abuse_shield_rate_limited.yaml
+    action: [log]
+
+enabled: true
+'''.strip().split('\n'))
+
+        self._ts.Disk.plugin_config.AddLine('abuse_shield.so abuse_shield.yaml')
+
+        self._ts.Disk.diags_log.Content = Testers.ContainsExpression(
+            r"abuse_shield.*Plugin initialized with 1000 slots per tracker, 2 rules",
+            "Verify the abuse_shield plugin loaded with rate-limited IP rule.")
+
+    def _test_rate_limited_ip_uses_rate_limited_rule(self) -> None:
+        """Send traffic that crosses ordinary then rate-limited request thresholds."""
+        tr = Test.AddTestRun("Send rate-limited IP traffic above ordinary request limit but below rate-limited limit")
+        client_cmd = (
+            f'{sys.executable} {Test.TestDirectory}/h2_rate_client.py '
+            f'--host localhost --port {self._ts.Variables.ssl_port} '
+            f'--num-requests 30 --rate 50 --path /')
+        tr.Processes.Default.Command = client_cmd
+        tr.Processes.Default.ReturnCode = 0
+        tr.Processes.Default.StartBefore(self._origin)
+        tr.Processes.Default.StartBefore(self._ts)
+        tr.StillRunningAfter = self._ts
+
+        tr = Test.AddTestRun("Send rate-limited IP traffic above rate-limited request limit")
+        client_cmd = (
+            f'{sys.executable} {Test.TestDirectory}/h2_rate_client.py '
+            f'--host localhost --port {self._ts.Variables.ssl_port} '
+            f'--num-requests 250 --rate 1000 --path /')
+        tr.Processes.Default.Command = client_cmd
+        tr.Processes.Default.ReturnCode = 0
+        tr.StillRunningAfter = self._ts
+
+        self._ts.Disk.diags_log.Content += Testers.ExcludesExpression(
+            r'Rule "ordinary_req" matched', "Verify the ordinary request rule did not match rate-limited IP traffic.")
+        self._ts.Disk.diags_log.Content += Testers.ContainsExpression(
+            r'Rule "rate_limited_req" matched for IP=.*actions=\[log\]',
+            "Verify the rate-limited request rule matched rate-limited IP traffic.")
+
+
 class AbuseShieldHTTPBlockTest:
     """Verify abuse_shield plugin blocks plain HTTP connections via SSN_START hook.
 
@@ -928,6 +1048,7 @@ enabled: true
 AbuseShieldMessageTest()
 AbuseShieldRateLimitTest()
 AbuseShieldConnRateTest()
+AbuseShieldRateLimitedIpRateLimitTest()
 AbuseShieldHTTPBlockTest()
 AbuseShieldMultipleRulesTest()
 AbuseShieldBlockExpirationTest()

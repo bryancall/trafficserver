@@ -10,8 +10,8 @@ ip_reputation:
 blocking:
   duration_seconds: 300     # Block duration (5 minutes)
 
-# Trusted IPs file - one IP or CIDR per line
-trusted_ips_file: /etc/trafficserver/abuse_shield_trusted.txt
+# Trusted IPs YAML file - IPs live under the trusted_ips key
+trusted_ips_file: /etc/trafficserver/abuse_shield_trusted.yaml
 
 # Server-wide limits (future use)
 server_limits:
@@ -106,5 +106,12 @@ rules:
     filter:
       max_req_rate: 500
     action: [log, block]
+
+  - name: "req_rate_flood_by_cgnat"
+    filter:
+      max_req_rate: 2000
+      req_burst_multiplier: 2.0
+      rate_limited_ips_file: /etc/trafficserver/abuse_shield_cgnats.yaml
+    action: [log]
 
 enabled: true

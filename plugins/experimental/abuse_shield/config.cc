@@ -22,6 +22,7 @@
 #include "logging.h"
 
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "ts/ts.h"
@@ -32,6 +33,8 @@ namespace
 {
 using abuse_shield::dbg_ctl;
 using abuse_shield::PLUGIN_NAME;
+
+using RateLimitedIpCache_t = std::unordered_map<std::string, std::shared_ptr<swoc::IPSpace<bool>>>;
 
 std::vector<std::string>
 parse_action_list(const YAML::Node &node)
@@ -63,6 +66,68 @@ actions_from_strings(const std::vector<std::string> &strings)
     }
   }
   return set;
+}
+
+bool
+ip_space_contains(const swoc::IPSpace<bool> &ip_space, const swoc::IPAddr &ip)
+{
+  return ip_space.find(ip) != ip_space.end();
+}
+
+std::string
+ip_list_key_description(const char *primary_key, const char *fallback_key)
+{
+  std::string description  = "'";
+  description             += primary_key;
+  description             += "' key";
+  if (fallback_key != nullptr) {
+    description += " (or legacy '";
+    description += fallback_key;
+    description += "' key)";
+  }
+  return description;
+}
+
+bool
+filter_uses_metric(const abuse_shield::RuleFilter &filter, abuse_shield::RateMetric metric)
+{
+  switch (metric) {
+  case abuse_shield::RateMetric::REQUEST:
+    return filter.max_req_rate > 0;
+  case abuse_shield::RateMetric::CONNECTION:
+    return filter.max_conn_rate > 0;
+  case abuse_shield::RateMetric::H2_ERROR:
+    return filter.max_h2_error_rate > 0;
+  }
+  return false;
+}
+
+int
+filter_rate(const abuse_shield::RuleFilter &filter, abuse_shield::RateMetric metric)
+{
+  switch (metric) {
+  case abuse_shield::RateMetric::REQUEST:
+    return filter.max_req_rate;
+  case abuse_shield::RateMetric::CONNECTION:
+    return filter.max_conn_rate;
+  case abuse_shield::RateMetric::H2_ERROR:
+    return filter.max_h2_error_rate;
+  }
+  return 0;
+}
+
+double
+filter_burst_multiplier(const abuse_shield::RuleFilter &filter, abuse_shield::RateMetric metric)
+{
+  switch (metric) {
+  case abuse_shield::RateMetric::REQUEST:
+    return filter.req_burst_multiplier;
+  case abuse_shield::RateMetric::CONNECTION:
+    return filter.conn_burst_multiplier;
+  case abuse_shield::RateMetric::H2_ERROR:
+    return filter.h2_burst_multiplier;
+  }
+  return 1.0;
 }
 
 } // namespace
@@ -99,39 +164,77 @@ actions_to_string(ActionSet set)
 }
 
 bool
-Config::load_trusted_ips(const std::string &path)
+Config::load_ip_space(const std::string &path, swoc::IPSpace<bool> &ip_space, const char *list_description, const char *primary_key,
+                      const char *fallback_key)
 {
   try {
     YAML::Node root = YAML::LoadFile(path);
 
-    if (!root["trusted_ips"]) {
-      TSError("[%s] Missing 'trusted_ips' key in %s", PLUGIN_NAME, path.c_str());
+    const char *ip_list_key = primary_key;
+    YAML::Node  ip_list     = root[primary_key];
+    if (!ip_list && fallback_key != nullptr) {
+      ip_list     = root[fallback_key];
+      ip_list_key = fallback_key;
+    }
+
+    if (!ip_list) {
+      std::string key_description = ip_list_key_description(primary_key, fallback_key);
+      TSError("[%s] Missing %s in %s file %s", PLUGIN_NAME, key_description.c_str(), list_description, path.c_str());
       return false;
     }
 
-    YAML::Node trusted_list = root["trusted_ips"];
-    if (!trusted_list.IsSequence()) {
-      TSError("[%s] 'trusted_ips' must be a sequence in %s", PLUGIN_NAME, path.c_str());
+    if (!ip_list.IsSequence()) {
+      TSError("[%s] '%s' must be a sequence in %s file %s", PLUGIN_NAME, ip_list_key, list_description, path.c_str());
       return false;
     }
 
-    for (const auto &item : trusted_list) {
+    for (const auto &item : ip_list) {
       std::string   ip_str = item.as<std::string>();
       swoc::IPRange range;
       if (range.load(ip_str)) {
-        trusted_ips_.fill(range, true);
-        Dbg(dbg_ctl, "Added trusted IP: %s", ip_str.c_str());
+        ip_space.fill(range, true);
+        Dbg(dbg_ctl, "Added %s IP: %s", list_description, ip_str.c_str());
       } else {
-        TSError("[%s] Invalid IP in trusted file: %s", PLUGIN_NAME, ip_str.c_str());
+        TSError("[%s] Invalid IP in %s file %s: %s", PLUGIN_NAME, list_description, path.c_str(), ip_str.c_str());
       }
     }
 
   } catch (const YAML::Exception &e) {
-    TSError("[%s] YAML parse error in %s: %s", PLUGIN_NAME, path.c_str(), e.what());
+    TSError("[%s] YAML parse error in %s file %s: %s", PLUGIN_NAME, list_description, path.c_str(), e.what());
     return false;
   }
 
   return true;
+}
+
+void
+Config::add_rate_limited_rule_ips(const Rule &rule)
+{
+  if (!rule.filter.has_rate_limited_ips()) {
+    return;
+  }
+
+  bool applies_to_req  = rule.filter.max_req_rate > 0;
+  bool applies_to_conn = rule.filter.max_conn_rate > 0;
+  bool applies_to_h2   = rule.filter.max_h2_error_rate > 0;
+  if (!applies_to_req && !applies_to_conn && !applies_to_h2) {
+    return;
+  }
+
+  for (auto const &[range, flag] : *rule.filter.rate_limited_ips) {
+    if (!flag) {
+      continue;
+    }
+    if (applies_to_req) {
+      rate_limited_req_ips_.fill(range, true);
+    }
+    if (applies_to_conn) {
+      rate_limited_conn_ips_.fill(range, true);
+    }
+    if (applies_to_h2) {
+      rate_limited_h2_ips_.fill(range, true);
+    }
+  }
 }
 
 std::shared_ptr<Config>
@@ -140,7 +243,8 @@ Config::parse(const std::string &path)
   auto config = std::make_shared<Config>();
 
   try {
-    YAML::Node root = YAML::LoadFile(path);
+    YAML::Node           root = YAML::LoadFile(path);
+    RateLimitedIpCache_t rate_limited_ip_cache;
 
     // Global settings.
     if (root["global"]) {
@@ -161,7 +265,7 @@ Config::parse(const std::string &path)
       // Trusted IPs file.
       if (global["trusted_ips_file"]) {
         std::string trusted_path = global["trusted_ips_file"].as<std::string>();
-        if (!config->load_trusted_ips(trusted_path)) {
+        if (!load_ip_space(trusted_path, config->trusted_ips_, "trusted", "trusted_ips", nullptr)) {
           return nullptr;
         }
       }
@@ -192,6 +296,18 @@ Config::parse(const std::string &path)
           rule.filter.conn_burst_multiplier = filter_node["conn_burst_multiplier"].as<double>(1.0);
           rule.filter.max_h2_error_rate     = filter_node["max_h2_error_rate"].as<int>(0);
           rule.filter.h2_burst_multiplier   = filter_node["h2_burst_multiplier"].as<double>(1.0);
+          if (filter_node["rate_limited_ips_file"]) {
+            rule.filter.rate_limited_ips_file = filter_node["rate_limited_ips_file"].as<std::string>();
+            auto [cached_ip_space, inserted]  = rate_limited_ip_cache.try_emplace(rule.filter.rate_limited_ips_file);
+            if (inserted) {
+              cached_ip_space->second = std::make_shared<swoc::IPSpace<bool>>();
+              if (!load_ip_space(rule.filter.rate_limited_ips_file, *cached_ip_space->second, "rate-limited", "rate_limited_ips",
+                                 "trusted_ips")) {
+                return nullptr;
+              }
+            }
+            rule.filter.rate_limited_ips = cached_ip_space->second;
+          }
         }
 
         if (rule_node["action"]) {
@@ -199,6 +315,7 @@ Config::parse(const std::string &path)
           rule.actions        = actions_from_strings(action_strings);
         }
 
+        config->add_rate_limited_rule_ips(rule);
         config->rules_.push_back(std::move(rule));
         Dbg(dbg_ctl, "Loaded rule: %s", rule.name.c_str());
       }
@@ -236,6 +353,70 @@ Config::validate(std::string &error_msg) const
     }
   }
   return true;
+}
+
+bool
+Config::is_trusted(const swoc::IPAddr &ip) const
+{
+  return ip_space_contains(trusted_ips_, ip);
+}
+
+bool
+Config::is_rate_limited_for_metric(const swoc::IPAddr &ip, RateMetric metric) const
+{
+  switch (metric) {
+  case RateMetric::REQUEST:
+    return ip_space_contains(rate_limited_req_ips_, ip);
+  case RateMetric::CONNECTION:
+    return ip_space_contains(rate_limited_conn_ips_, ip);
+  case RateMetric::H2_ERROR:
+    return ip_space_contains(rate_limited_h2_ips_, ip);
+  }
+  return false;
+}
+
+bool
+Config::rule_applies_to_ip(const Rule &rule, const swoc::IPAddr &ip) const
+{
+  if (rule.filter.has_rate_limited_ips()) {
+    return ip_space_contains(*rule.filter.rate_limited_ips, ip);
+  }
+
+  if (filter_uses_metric(rule.filter, RateMetric::REQUEST) && is_rate_limited_for_metric(ip, RateMetric::REQUEST)) {
+    return false;
+  }
+  if (filter_uses_metric(rule.filter, RateMetric::CONNECTION) && is_rate_limited_for_metric(ip, RateMetric::CONNECTION)) {
+    return false;
+  }
+  if (filter_uses_metric(rule.filter, RateMetric::H2_ERROR) && is_rate_limited_for_metric(ip, RateMetric::H2_ERROR)) {
+    return false;
+  }
+
+  return true;
+}
+
+RateLimit
+Config::rate_limit_for(const swoc::IPAddr &ip, RateMetric metric) const
+{
+  RateLimit selected;
+
+  for (const auto &rule : rules_) {
+    if (!filter_uses_metric(rule.filter, metric)) {
+      continue;
+    }
+
+    if (!rule_applies_to_ip(rule, ip)) {
+      continue;
+    }
+
+    int rate = filter_rate(rule.filter, metric);
+    if (selected.max_rate == 0 || rate < selected.max_rate) {
+      selected.max_rate         = rate;
+      selected.burst_multiplier = filter_burst_multiplier(rule.filter, metric);
+    }
+  }
+
+  return selected;
 }
 
 } // namespace abuse_shield

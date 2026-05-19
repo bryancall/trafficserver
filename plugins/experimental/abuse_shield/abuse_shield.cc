@@ -223,9 +223,13 @@ check_h2_rate(const abuse_shield::RuleFilter &filter, const swoc::IPAddr &ip)
  * @return True if all enabled filter criteria are satisfied, false otherwise.
  */
 bool
-rule_matches(const abuse_shield::Rule &rule, const swoc::IPAddr &ip)
+rule_matches(const abuse_shield::Rule &rule, const swoc::IPAddr &ip, const abuse_shield::Config &config)
 {
   const auto &f = rule.filter;
+
+  if (!config.rule_applies_to_ip(rule, ip)) {
+    return false;
+  }
 
   // If no filters are enabled, rule doesn't match
   if (f.max_req_rate == 0 && f.max_conn_rate == 0 && f.max_h2_error_rate == 0) {
@@ -250,7 +254,7 @@ abuse_shield::RuleMatch
 evaluate_rules(const swoc::IPAddr &ip, const abuse_shield::Config &config)
 {
   for (const auto &rule : config.rules()) {
-    if (rule_matches(rule, ip)) {
+    if (rule_matches(rule, ip, config)) {
       Dbg(dbg_ctl, "Rule matched: %s", rule.name.c_str());
       return abuse_shield::RuleMatch{&rule, rule.actions};
     }
@@ -468,30 +472,20 @@ process_h2_response(TSHttpTxn txnp, TSVConn vconn, const swoc::IPAddr &ip, const
     return;
   }
 
-  // Find the minimum H2 error rate (strictest rule) so that all rules can trigger.
-  int    min_h2_rate       = 0;
-  double min_h2_multiplier = 1.0;
-  for (const auto &rule : config.rules()) {
-    if (rule.filter.max_h2_error_rate > 0) {
-      if (min_h2_rate == 0 || rule.filter.max_h2_error_rate < min_h2_rate) {
-        min_h2_rate       = rule.filter.max_h2_error_rate;
-        min_h2_multiplier = rule.filter.h2_burst_multiplier;
-      }
-    }
-  }
-  if (min_h2_rate == 0) {
+  abuse_shield::RateLimit h2_limit = config.rate_limit_for(ip, abuse_shield::RateMetric::H2_ERROR);
+  if (!h2_limit.configured()) {
     // No rules configured for H2 error rate limiting, so just return. There's no tracking needed.
     return;
   }
 
   // Calculate burst capacity from rate * multiplier.
-  int min_h2_burst = static_cast<int>(min_h2_rate * min_h2_multiplier);
+  int h2_burst = static_cast<int>(h2_limit.max_rate * h2_limit.burst_multiplier);
 
   // Record HTTP/2 error via token bucket.
   auto h2_slot = g_h2_tracker->process_event(ip, 1);
   if (h2_slot) {
     TSStatIntIncrement(g_h2_stats.events, 1);
-    h2_slot->consume(min_h2_rate, min_h2_burst, static_cast<uint8_t>(error_code));
+    h2_slot->consume(h2_limit.max_rate, h2_burst, static_cast<uint8_t>(error_code));
 
     // Evaluate rules
     abuse_shield::RuleMatch match = evaluate_rules(ip, config);
@@ -530,26 +524,14 @@ handle_vconn_start(TSCont /* contp */, TSEvent /* event */, void *edata)
   swoc::IPAddr ip(client_addr);
 
   // Check if trusted - skip all abuse checking for trusted IPs.
-  if (config->trusted_ips().find(ip) != config->trusted_ips().end()) {
+  if (config->is_trusted(ip)) {
     Dbg(dbg_ctl, "Skipping trusted IP: %s", ip_to_string(ip).c_str());
     TSVConnReenable(vconn);
     return TS_SUCCESS;
   }
 
-  // Find the minimum connection rate (strictest rule) so that all rules can trigger.
-  int    min_conn_rate       = 0;
-  double min_conn_multiplier = 1.0;
-  for (const auto &rule : config->rules()) {
-    if (rule.filter.max_conn_rate > 0) {
-      if (min_conn_rate == 0 || rule.filter.max_conn_rate < min_conn_rate) {
-        min_conn_rate       = rule.filter.max_conn_rate;
-        min_conn_multiplier = rule.filter.conn_burst_multiplier;
-      }
-    }
-  }
-
-  // Calculate burst capacity from rate * multiplier.
-  int min_conn_burst = static_cast<int>(min_conn_rate * min_conn_multiplier);
+  abuse_shield::RateLimit conn_limit = config->rate_limit_for(ip, abuse_shield::RateMetric::CONNECTION);
+  int                     conn_burst = static_cast<int>(conn_limit.max_rate * conn_limit.burst_multiplier);
 
   // Check if IP is currently blocked (from any tracker).
   auto h2_slot   = g_h2_tracker ? g_h2_tracker->find(ip) : nullptr;
@@ -574,10 +556,10 @@ handle_vconn_start(TSCont /* contp */, TSEvent /* event */, void *edata)
   }
 
   // Record connection event via token bucket.
-  if (min_conn_rate > 0) {
+  if (conn_limit.configured()) {
     auto slot = g_conn_tracker->process_event(ip, 1);
     if (slot) {
-      slot->consume(min_conn_rate, min_conn_burst);
+      slot->consume(conn_limit.max_rate, conn_burst);
       TSStatIntIncrement(g_conn_stats.events, 1);
     }
   }
@@ -630,7 +612,7 @@ handle_txn_event(TSCont /* contp */, TSEvent event, void *edata)
   swoc::IPAddr ip(client_addr);
 
   // Check if trusted.
-  if (config->trusted_ips().find(ip) != config->trusted_ips().end()) {
+  if (config->is_trusted(ip)) {
     TSHttpTxnReenable(txnp, TS_EVENT_HTTP_CONTINUE);
     return TS_SUCCESS;
   }
@@ -639,26 +621,13 @@ handle_txn_event(TSCont /* contp */, TSEvent event, void *edata)
   case TS_EVENT_HTTP_TXN_START:
     // Transaction start: consume request token.
     if (g_txn_tracker) {
-      // Find the minimum request rate (strictest rule) so that all rules can trigger.
-      // Using the minimum ensures tokens go negative when the strictest rule is violated.
-      int    min_req_rate       = 0;
-      double min_req_multiplier = 1.0;
-      for (const auto &rule : config->rules()) {
-        if (rule.filter.max_req_rate > 0) {
-          if (min_req_rate == 0 || rule.filter.max_req_rate < min_req_rate) {
-            min_req_rate       = rule.filter.max_req_rate;
-            min_req_multiplier = rule.filter.req_burst_multiplier;
-          }
-        }
-      }
+      abuse_shield::RateLimit req_limit = config->rate_limit_for(ip, abuse_shield::RateMetric::REQUEST);
+      int                     req_burst = static_cast<int>(req_limit.max_rate * req_limit.burst_multiplier);
 
-      // Calculate burst capacity from rate * multiplier.
-      int min_req_burst = static_cast<int>(min_req_rate * min_req_multiplier);
-
-      if (min_req_rate > 0) {
+      if (req_limit.configured()) {
         auto slot = g_txn_tracker->process_event(ip, 1);
         if (slot) {
-          slot->consume(min_req_rate, min_req_burst);
+          slot->consume(req_limit.max_rate, req_burst);
           TSStatIntIncrement(g_txn_stats.events, 1);
         }
       }
@@ -823,6 +792,9 @@ dump_tracker()
   if (config) {
     header << "# Block duration: " << config->block_duration_sec() << "s\n";
     header << "# Trusted IPs loaded: " << config->trusted_ips().count() << " ranges\n";
+    header << "# Rate-Limited IPs loaded: request=" << config->rate_limited_req_ips().count()
+           << " connection=" << config->rate_limited_conn_ips().count() << " h2=" << config->rate_limited_h2_ips().count()
+           << " ranges\n";
   }
   header << "# Negative tokens indicate rate exceeded\n\n";
 
