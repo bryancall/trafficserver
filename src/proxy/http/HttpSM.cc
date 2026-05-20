@@ -1655,7 +1655,7 @@ HttpSM::handle_api_return()
       transform_info.vc = nullptr;
       // Some downstream paths still read client_response; seed it from transform_response when missing.
       if (t_state.hdr_info.client_response.valid() == 0 && t_state.hdr_info.transform_response.valid()) {
-        t_state.hdr_info.client_response.create(HTTPType::RESPONSE);
+        t_state.hdr_info.client_response.create(HTTP_TYPE_RESPONSE);
         t_state.hdr_info.client_response.copy(&t_state.hdr_info.transform_response);
       }
       // Internal transfer doesn't use the server session.
@@ -8202,7 +8202,7 @@ HttpSM::set_next_state()
       }
       transform_info.vc = nullptr;
       if (t_state.hdr_info.client_response.valid() == 0 && t_state.hdr_info.transform_response.valid()) {
-        t_state.hdr_info.client_response.create(HTTPType::RESPONSE);
+        t_state.hdr_info.client_response.create(HTTP_TYPE_RESPONSE);
         t_state.hdr_info.client_response.copy(&t_state.hdr_info.transform_response);
       }
     }
