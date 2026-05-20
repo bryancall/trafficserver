@@ -115,7 +115,7 @@ inline uint32_t shard(const Key& key) const {
 }
 ```
 
-**Our benchmarks showed:** Partitioned (16 shards) achieved 15.7M ops/sec vs 2.2M for single mutex (per DESIGN.md).
+**Our benchmarks showed:** Partitioned (16 shards) achieved 15.7M ops/sec vs 2.2M for single mutex in the UdiTable locking benchmark.
 
 ### 5. Configurable Table Size Per Use Case
 
