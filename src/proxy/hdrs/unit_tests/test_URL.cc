@@ -655,6 +655,31 @@ TEST_CASE("UrlParsePortStorage", "[proxy][parseurl]")
   heap->destroy();
 }
 
+TEST_CASE("UrlPrintLowerCaseSchemeHostHandlesHighBitBytes", "[proxy][urlprint]")
+{
+  constexpr auto HIGH_ORDER_BIT = static_cast<char>(0x80);
+
+  std::string input_uri{"HTTP://High"};
+  input_uri.push_back(HIGH_ORDER_BIT);
+  input_uri.append(".Example/path");
+
+  std::string expected_url{"http://high"};
+  expected_url.push_back(HIGH_ORDER_BIT);
+  expected_url.append(".example/path");
+
+  URL      url;
+  HdrHeap *heap = new_HdrHeap();
+  url.create(heap);
+  REQUIRE(url.parse_no_host_check(input_uri) == PARSE_RESULT_DONE);
+
+  int   length      = 0;
+  char *printed_url = url.string_get_ref(&length, URLNormalize::LC_SCHEME_HOST);
+  REQUIRE(printed_url != nullptr);
+  CHECK(std::string_view{printed_url, static_cast<std::string_view::size_type>(length)} == expected_url);
+
+  heap->destroy();
+}
+
 struct get_hash_test_case {
   const std::string description;
   const std::string uri_1;
@@ -832,4 +857,22 @@ TEST_CASE("UrlPathGet", "[url][path_get]")
       heap->destroy();
     }
   }
+}
+
+// The std::string_view URL getter must not be constructed from a nullptr pointer
+// (which is UB). A scheme that is not present should return an empty string_view
+// with data() == nullptr.
+TEST_CASE("UrlMissingParts", "[url][missing_parts]")
+{
+  URL      url;
+  HdrHeap *heap = new_HdrHeap();
+  url.create(heap);
+
+  // A freshly created URL with no parse has no components set.
+  auto scheme{url.scheme_get()};
+
+  CHECK(scheme.empty());
+  CHECK(scheme.data() == nullptr);
+
+  heap->destroy();
 }
