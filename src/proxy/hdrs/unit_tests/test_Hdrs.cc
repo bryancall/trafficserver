@@ -103,7 +103,7 @@ TEST_CASE("HdrTestHttpParse", "[proxy][hdrtest]")
 
 TEST_CASE("HTTPHdr destroy clears cached request URL", "[proxy][hdrtest]")
 {
-  constexpr swoc::TextView msg = "GET /index.html HTTP/1.1\r\nHost: example.com\r\n\r\n"sv;
+  swoc::TextView msg{"GET /index.html HTTP/1.1\r\nHost: example.com\r\n\r\n"};
 
   HTTPParser parser;
   http_parser_init(&parser);
@@ -111,10 +111,10 @@ TEST_CASE("HTTPHdr destroy clears cached request URL", "[proxy][hdrtest]")
   HTTPHdr  req_hdr;
   HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
 
-  req_hdr.create(HTTPType::REQUEST, HTTP_1_1, heap);
+  req_hdr.create(HTTP_TYPE_REQUEST, HTTP_1_1, heap);
 
   auto start = msg.data();
-  REQUIRE(req_hdr.parse_req(&parser, &start, msg.data_end(), true) == ParseResult::DONE);
+  REQUIRE(req_hdr.parse_req(&parser, &start, msg.data_end(), true) == PARSE_RESULT_DONE);
 
   // Force population of m_url_cached so it holds a pointer into the heap.
   URL *u = req_hdr.url_get();

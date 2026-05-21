@@ -670,7 +670,7 @@ TEST_CASE("UrlPrintLowerCaseSchemeHostHandlesHighBitBytes", "[proxy][urlprint]")
   URL      url;
   HdrHeap *heap = new_HdrHeap();
   url.create(heap);
-  REQUIRE(url.parse_no_host_check(input_uri) == ParseResult::DONE);
+  REQUIRE(url.parse_no_host_check(input_uri) == PARSE_RESULT_DONE);
 
   int   length      = 0;
   char *printed_url = url.string_get_ref(&length, URLNormalize::LC_SCHEME_HOST);

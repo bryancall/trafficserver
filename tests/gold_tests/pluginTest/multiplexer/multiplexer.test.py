@@ -284,13 +284,7 @@ class MultiplexerInvalidChunkedResponseTest:
                 'proxy.config.dns.nameservers': f'127.0.0.1:{self.dns.Variables.Port}',
                 'proxy.config.dns.resolv_conf': 'NULL',
             })
-        self.ts.Disk.ssl_multicert_yaml.AddLines(
-            """
-ssl_multicert:
-  - dest_ip: "*"
-    ssl_cert_name: server.pem
-    ssl_key_name: server.key
-""".split("\n"))
+        self.ts.Disk.ssl_multicert_config.AddLine('dest_ip=* ssl_cert_name=server.pem ssl_key_name=server.key')
         self.ts.Disk.remap_config.AddLines(
             [
                 f'map https://origin.server.com https://backend.origin.server.com:{self.server_origin.Variables.https_port} '

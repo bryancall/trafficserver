@@ -19,7 +19,11 @@ meta:
 
 sessions:
 - protocol:
-    stack: https
+  - name: http
+  - name: tls
+  - name: tcp
+  - name: ip
+
   transactions:
   - client-request:
       method: "GET"

@@ -44,7 +44,6 @@ autest:
   ats:
     name: 'ts-chunked-h1-fc'
     process_config:
-      enable_tls: false
       enable_cache: false
 
     records_config:
@@ -74,7 +73,10 @@ autest:
 sessions:
 
 - protocol:
-    stack: http
+  - name: http
+    version: 1
+  - name: tcp
+  - name: ip
 
   transactions:
 
