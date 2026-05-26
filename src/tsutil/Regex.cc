@@ -34,6 +34,17 @@
 static_assert(RE_CASE_INSENSITIVE == PCRE2_CASELESS, "Update RE_CASE_INSERSITIVE for current PCRE2 version.");
 static_assert(RE_UNANCHORED == PCRE2_MULTILINE, "Update RE_MULTILINE for current PCRE2 version.");
 static_assert(RE_ANCHORED == PCRE2_ANCHORED, "Update RE_ANCHORED for current PCRE2 version.");
+static_assert(RE_ERROR_NOMATCH == PCRE2_ERROR_NOMATCH, "Update RE_ERROR_NOMATCH for current PCRE2 version.");
+
+// RE_FULL_MATCH is an ATS-only flag; it must not collide with any PCRE2 compile or match flag.
+// We strip it before forwarding to pcre2_match, but a collision would cause spurious behavior
+// if someone OR'd it into a flag word that's also passed elsewhere.
+static_assert((RE_FULL_MATCH & PCRE2_ANCHORED) == 0, "RE_FULL_MATCH bit collides with PCRE2_ANCHORED");
+static_assert((RE_FULL_MATCH & PCRE2_ENDANCHORED) == 0, "RE_FULL_MATCH bit collides with PCRE2_ENDANCHORED");
+static_assert((RE_FULL_MATCH & PCRE2_NO_UTF_CHECK) == 0, "RE_FULL_MATCH bit collides with PCRE2_NO_UTF_CHECK");
+static_assert((RE_FULL_MATCH & PCRE2_CASELESS) == 0, "RE_FULL_MATCH bit collides with PCRE2_CASELESS");
+static_assert((RE_FULL_MATCH & PCRE2_MULTILINE) == 0, "RE_FULL_MATCH bit collides with PCRE2_MULTILINE");
+static_assert((RE_FULL_MATCH & PCRE2_NOTEMPTY) == 0, "RE_FULL_MATCH bit collides with PCRE2_NOTEMPTY");
 
 //----------------------------------------------------------------------------
 namespace
@@ -283,18 +294,25 @@ Regex::compile(std::string_view pattern, std::string &error, int &erroroffset, u
 bool
 Regex::exec(std::string_view subject) const
 {
+  return exec(subject, 0);
+}
+
+//----------------------------------------------------------------------------
+bool
+Regex::exec(std::string_view subject, uint32_t flags) const
+{
   if (_Code::get(_code) == nullptr) {
     return false;
   }
   RegexMatches matches;
 
-  int count = this->exec(subject, matches);
-  return count > 0;
+  int count = this->exec(subject, matches, flags);
+  return count >= 0;
 }
 
 //----------------------------------------------------------------------------
 int32_t
-Regex::exec(std::string_view subject, RegexMatches &matches) const
+Regex::exec(std::string_view subject, RegexMatches &matches, uint32_t flags) const
 {
   auto code = _Code::get(_code);
 
@@ -302,7 +320,11 @@ Regex::exec(std::string_view subject, RegexMatches &matches) const
   if (code == nullptr) {
     return 0;
   }
-  int count = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(subject.data()), subject.size(), 0, 0,
+
+  bool const     full_match  = (flags & RE_FULL_MATCH) != 0;
+  uint32_t const pcre2_flags = flags & ~RE_FULL_MATCH;
+
+  int count = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(subject.data()), subject.size(), 0, pcre2_flags,
                           RegexMatches::_MatchData::get(matches._match_data), RegexContext::get_instance()->get_match_context());
 
   matches._size = count;
@@ -311,8 +333,18 @@ Regex::exec(std::string_view subject, RegexMatches &matches) const
     return count;
   }
 
-  if (count > 0) {
+  if (count >= 0) {
     matches._subject = subject;
+
+    // match but the output vector was too small, adjust the size of the matches
+    if (count == 0) {
+      matches._size = pcre2_get_ovector_count(RegexMatches::_MatchData::get(matches._match_data));
+    }
+
+    if (full_match && matches[0].size() != subject.size()) {
+      matches._size = PCRE2_ERROR_NOMATCH;
+      count         = PCRE2_ERROR_NOMATCH;
+    }
   }
 
   return count;
@@ -338,6 +370,11 @@ DFA::build(const std::string_view pattern, unsigned flags)
 {
   Regex       rxp;
   std::string string{pattern};
+
+  if (flags & RE_FULL_MATCH) {
+    _full_match  = true;
+    flags       &= ~RE_FULL_MATCH;
+  }
 
   if (!(flags & RE_UNANCHORED)) {
     flags |= RE_ANCHORED;
@@ -385,8 +422,10 @@ DFA::compile(const char *const *patterns, int npatterns, unsigned flags)
 int32_t
 DFA::match(std::string_view str) const
 {
+  uint32_t const exec_flags = _full_match ? static_cast<uint32_t>(RE_FULL_MATCH) : 0u;
+
   for (auto spot = _patterns.begin(), limit = _patterns.end(); spot != limit; ++spot) {
-    if (spot->_re.exec(str)) {
+    if (spot->_re.exec(str, exec_flags)) {
       return spot - _patterns.begin();
     }
   }
