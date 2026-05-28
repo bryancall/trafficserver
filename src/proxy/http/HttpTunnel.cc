@@ -1545,14 +1545,20 @@ HttpTunnel::producer_handler(int event, HttpTunnelProducer *p)
     sm_callback = true;
     p->update_state_if_not_set(static_cast<int>(HttpSmPost_t::SUCCESS));
 
-    // Kick off the consumers if appropriate
-    for (c = p->consumer_list.head; c; c = c->link.next) {
-      if (c->alive && c->write_vio) {
-        if (c->write_vio->nbytes == INT64_MAX) {
-          c->write_vio->nbytes = p->bytes_consumed - c->skip_bytes;
+    // Kick off the consumers if appropriate.
+    // Guard: the SM callback above may have aborted/killed the tunnel
+    // (e.g. abort_tunnel() → reset()) which zeroes the consumer list.
+    // If the tunnel is no longer active, skip the reenable loop to
+    // avoid dereferencing stale consumer pointers (use-after-free on
+    // a PluginVC that was freed during early response processing).
+    if (this->is_tunnel_active()) {
+      for (c = p->consumer_list.head; c; c = c->link.next) {
+        if (c->alive && c->write_vio) {
+          if (c->write_vio->nbytes == INT64_MAX) {
+            c->write_vio->nbytes = p->bytes_consumed - c->skip_bytes;
+          }
+          c->write_vio->reenable();
         }
-        Dbg(dbg_ctl_http_tunnel, "re-enable %s write_vio", c->name);
-        c->write_vio->reenable();
       }
     }
     break;
@@ -1690,6 +1696,21 @@ HttpTunnel::_should_reenable_for_tunnel_chain_fc(HttpTunnelConsumer *c)
       }
       return true;
     }
+  }
+
+  // Defensive: when the producer is already dead but the consumer's write
+  // VIO still has bytes to flush, explicitly reenable the write VIO.
+  //
+  // Exposed by the deferred-response mechanism in
+  // state_read_server_response_header which keeps the POST tunnel alive
+  // longer, giving the producer time to die inline before the
+  // consumer's write VIO is fully drained.
+  if (p && !p->alive && p->read_success && c->write_vio && c->write_vio->ntodo() > 0) {
+    if (dbg_ctl_http_tunnel.on()) {
+      Dbg(dbg_ctl_http_tunnel, "[%" PRId64 "] consumer_reenable [%s] producer done, reenable write_vio %" PRId64 "/%" PRId64,
+          sm->sm_id, c->name, c->write_vio->ndone, c->write_vio->nbytes);
+    }
+    c->write_vio->reenable();
   }
 
   return false;
@@ -1896,7 +1917,17 @@ HttpTunnel::final_consumer_bytes_to_write(HttpTunnelProducer *p, HttpTunnelConsu
       } else if (action == TunnelChunkingAction_t::DECHUNK_CONTENT) {
         bytes_to_write = p->chunked_handler.skip_bytes + p->chunked_handler.dechunked_size;
       } else if (action == TunnelChunkingAction_t::PASSTHRU_CHUNKED_CONTENT) {
-        bytes_to_write = p->bytes_consumed;
+        // When trailers are dropped during passthrough, bytes_consumed includes
+        // the trailer bytes that were stripped and never written to the consumer
+        // buffer.  chunked_size tracks only the bytes actually output.
+        // This was exposed by the deferred-response mechanism: the
+        // POST tunnel now stays alive long enough for the write VIO to stall
+        // on the inflated byte count.
+        if (p->chunked_handler.drop_chunked_trailers) {
+          bytes_to_write = p->chunked_handler.skip_bytes + p->chunked_handler.chunked_size;
+        } else {
+          bytes_to_write = p->bytes_consumed;
+        }
       } else {
         bytes_to_write = p->bytes_consumed;
       }
