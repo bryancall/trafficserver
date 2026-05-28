@@ -34,8 +34,7 @@ response ()
   done
 
 
-  printf "HTTP/1.1 420 Be Calm\r\nContent-Length: 0\r\n\r\n"
-
+  printf "HTTP/1.1 420 Be Calm\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 }
 outfile=$2
 response | nc -l $1 > "$outfile"
