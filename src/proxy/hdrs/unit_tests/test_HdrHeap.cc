@@ -135,7 +135,7 @@ TEST_CASE("HdrHeap check_marshalled rejects corrupt data", "[proxy][hdrheap]")
 {
   HdrHeap *heap = new_HdrHeap();
   URLImpl *url  = url_create(heap);
-  url->set_path(heap, {"/test", 5}, true);
+  url->set_path(heap, "/test", 5, true);
 
   char buf[2048];
   int  len = heap->marshal(buf, sizeof(buf));

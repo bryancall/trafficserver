@@ -19,9 +19,12 @@ meta:
 
 sessions:
 - protocol:
-    stack: http2
-    tls:
-      sni: delay-txn-start.test
+  - name: http
+    version: 2
+  - name: tls
+    sni: delay-txn-start.test
+  - name: tcp
+  - name: ip
   transactions:
   - client-request:
       frames:

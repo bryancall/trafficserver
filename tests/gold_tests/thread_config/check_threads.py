@@ -29,7 +29,12 @@ def count_threads(ts_path, etnet_threads, accept_threads, task_threads, aio_thre
         # Find the pid corresponding to the ats process we started in autest.
         # It needs to match the process name and the binary path.
         # If autest can expose the pid of the process this is not needed anymore.
-        if p.name() == '[TS_MAIN]' and p.cwd() == ts_path:
+        try:
+            is_target_process = p.name() == '[TS_MAIN]' and p.cwd() == ts_path
+        except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess):
+            continue
+
+        if is_target_process:
 
             etnet_check = set()
             accept_check = set()
@@ -39,7 +44,10 @@ def count_threads(ts_path, etnet_threads, accept_threads, task_threads, aio_thre
             for t in p.threads():
 
                 # Get the name of the thread.
-                thread_name = psutil.Process(t.id).name()
+                try:
+                    thread_name = psutil.Process(t.id).name()
+                except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess):
+                    continue
 
                 if thread_name.startswith('[ET_NET'):
 

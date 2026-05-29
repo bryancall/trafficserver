@@ -361,7 +361,7 @@ Http2Stream::send_headers(Http2ConnectionState & /* cstate ATS_UNUSED */)
     return;
   }
 
-  if (!this->receive_end_stream && this->_receive_header.type_get() == HTTPType::REQUEST) {
+  if (!this->receive_end_stream && this->_receive_header.type_get() == HTTP_TYPE_REQUEST) {
     this->has_body = true;
   }
 
