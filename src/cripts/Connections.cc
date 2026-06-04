@@ -142,6 +142,12 @@ IP::GetSV(unsigned ipv4_cidr, unsigned ipv6_cidr)
   return "";
 }
 
+swoc::IPEndpoint
+IP::Socket() const
+{
+  return swoc::IPEndpoint{*this};
+}
+
 uint64_t
 IP::Hasher(unsigned ipv4_cidr, unsigned ipv6_cidr)
 {
