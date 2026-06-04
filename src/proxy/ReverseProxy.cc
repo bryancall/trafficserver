@@ -6,11 +6,11 @@
 
   Licensed to the Apache Software Foundation (ASF) under one
   or more contributor license agreements.  See the NOTICE file
-  distributed with this work for additional information
-  regarding copyright ownership.  The ASF licenses this file
-  to you under the Apache License, Version 2.0 (the
-  "License"); you may not use this file except in compliance
-  with the License.  You may obtain a copy of the License at
+  distributed with this work for additional information regarding
+  copyright ownership.  The ASF licenses this file to you under
+  the Apache License, Version 2.0 (the "License"); you may not use
+  this file except in compliance with the License.  You may obtain
+  a copy of the License at
 
       http://www.apache.org/licenses/LICENSE-2.0
 
@@ -29,9 +29,12 @@
 
 #include "tscore/ink_platform.h"
 #include "tscore/Filenames.h"
+#include "tscore/TSSystemState.h"
 #include <dlfcn.h>
+#include <memory>
 #include "../iocore/eventsystem/P_EventSystem.h"
 #include "iocore/eventsystem/ConfigProcessor.h"
+#include "iocore/eventsystem/Freer.h"
 #include "proxy/ReverseProxy.h"
 #include "tscore/MatcherUtils.h"
 #include "tscore/Tokenizer.h"
@@ -47,11 +50,43 @@ Ptr<ProxyMutex> reconfig_mutex;
 
 DbgCtl dbg_ctl_url_rewrite{"url_rewrite"};
 
+// Steers UrlRewriteDeleter to inline-delete; see shutdown_url_rewrite().
+std::atomic<bool> rewrite_table_shutdown{false};
+
+// Defer teardown to ET_TASK; UrlRewrite destruction can be slow.
+struct UrlRewriteDeleter {
+  void
+  operator()(UrlRewrite *p) const noexcept
+  {
+    if (!p) {
+      return;
+    }
+    if (rewrite_table_shutdown.load(std::memory_order_acquire) || TSSystemState::is_event_system_shut_down()) {
+      // Leak; plugin teardown is unsafe post-shutdown.
+      return;
+    }
+    // new_Deleter allocates; fall back to inline delete so we don't escape noexcept.
+    try {
+      new_Deleter(p, 0);
+    } catch (...) {
+      delete p;
+    }
+  }
+};
+
 } // end anonymous namespace
 
 // Global Ptrs
-UrlRewrite                       *rewrite_table       = nullptr;
+AtomicSharedPtr<UrlRewrite>       rewrite_table;
 thread_local PluginThreadContext *pluginThreadContext = nullptr;
+
+void
+shutdown_url_rewrite()
+{
+  // Drain before flag: this ref destructs normally; later drops leak.
+  rewrite_table.exchange(nullptr);
+  rewrite_table_shutdown.store(true, std::memory_order_release);
+}
 
 // Tokens for the Callback function
 #define FILE_CHANGED                  0
@@ -67,12 +102,12 @@ thread_local PluginThreadContext *pluginThreadContext = nullptr;
 int
 init_reverse_proxy()
 {
-  ink_assert(rewrite_table == nullptr);
-  reconfig_mutex = new_ProxyMutex();
-  rewrite_table  = new UrlRewrite();
+  ink_assert(rewrite_table.load(std::memory_order_acquire) == nullptr);
+  reconfig_mutex   = new_ProxyMutex();
+  auto rewrite_tmp = std::make_unique<UrlRewrite>();
 
   Note("%s loading ...", ts::filename::REMAP);
-  if (!rewrite_table->load()) {
+  if (!rewrite_tmp->load()) {
     Emergency("%s failed to load", ts::filename::REMAP);
   } else {
     Note("%s finished loading", ts::filename::REMAP);
@@ -83,8 +118,7 @@ init_reverse_proxy()
   REC_RegisterConfigUpdateFunc("proxy.config.reverse_proxy.enabled", url_rewrite_CB, (void *)REVERSE_CHANGED);
   REC_RegisterConfigUpdateFunc("proxy.config.http.referer_default_redirect", url_rewrite_CB, (void *)HTTP_DEFAULT_REDIRECT_CHANGED);
 
-  // Hold at least one lease, until we reload the configuration
-  rewrite_table->acquire();
+  rewrite_table.store(std::shared_ptr<UrlRewrite>(rewrite_tmp.release(), UrlRewriteDeleter{}), std::memory_order_release);
 
   return 0;
 }
@@ -137,24 +171,13 @@ urlRewriteVerify()
 bool
 reloadUrlRewrite()
 {
-  UrlRewrite *newTable, *oldTable;
-
   Note("%s loading ...", ts::filename::REMAP);
   Dbg(dbg_ctl_url_rewrite, "%s updated, reloading...", ts::filename::REMAP);
-  newTable = new UrlRewrite();
+  auto newTable = std::make_unique<UrlRewrite>();
   if (newTable->load()) {
     static const char *msg_format = "%s finished loading";
 
-    // Hold at least one lease, until we reload the configuration
-    newTable->acquire();
-
-    // Swap configurations
-    oldTable = ink_atomic_swap(&rewrite_table, newTable);
-
-    ink_assert(oldTable != nullptr);
-
-    // Release the old one
-    oldTable->release();
+    rewrite_table.exchange(std::shared_ptr<UrlRewrite>(newTable.release(), UrlRewriteDeleter{}), std::memory_order_acq_rel);
 
     Dbg(dbg_ctl_url_rewrite, msg_format, ts::filename::REMAP);
     Note(msg_format, ts::filename::REMAP);
@@ -162,7 +185,6 @@ reloadUrlRewrite()
   } else {
     static const char *msg_format = "%s failed to load";
 
-    delete newTable;
     Dbg(dbg_ctl_url_rewrite, msg_format, ts::filename::REMAP);
     Error(msg_format, ts::filename::REMAP);
     return false;
@@ -176,7 +198,9 @@ url_rewrite_CB(const char * /* name ATS_UNUSED */, RecDataT /* data_type ATS_UNU
 
   switch (my_token) {
   case REVERSE_CHANGED:
-    rewrite_table->SetReverseFlag(data.rec_int);
+    if (auto table = rewrite_table.load(std::memory_order_acquire)) {
+      table->SetReverseFlag(data.rec_int);
+    }
     break;
 
   case TSNAME_CHANGED:

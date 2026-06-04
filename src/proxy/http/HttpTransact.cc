@@ -1558,7 +1558,7 @@ HttpTransact::handleIfRedirect(State *s)
   int answer;
   URL redirect_url;
 
-  answer = request_url_remap_redirect(&s->hdr_info.client_request, &redirect_url, s->state_machine->m_remap);
+  answer = request_url_remap_redirect(&s->hdr_info.client_request, &redirect_url, s->state_machine->m_remap.get());
   if ((answer == PERMANENT_REDIRECT) || (answer == TEMPORARY_REDIRECT)) {
     s->remap_redirect = redirect_url.string_get_ref(nullptr);
     if (answer == TEMPORARY_REDIRECT) {
@@ -3743,7 +3743,9 @@ HttpTransact::handle_response_from_parent(State *s)
     if (s->current.retry_type == PARENT_RETRY_SIMPLE) {
       s->current.simple_retry_attempts++;
     } else {
-      markParentDown(s);
+      if (is_request_retryable(s)) {
+        markParentDown(s);
+      }
       s->current.unavailable_server_retry_attempts++;
     }
     next_lookup           = find_server_and_update_current_info(s);
@@ -8190,7 +8192,7 @@ HttpTransact::build_response(State *s, HTTPHdr *base_response, HTTPHdr *outgoing
 
   // process reverse mappings on the location header
   // TS-1364: do this regardless of response code
-  response_url_remap(outgoing_response, s->state_machine->m_remap);
+  response_url_remap(outgoing_response, s->state_machine->m_remap.get());
 
   if (s->http_config_param->enable_http_stats) {
     HttpTransactHeaders::generate_and_set_squid_codes(outgoing_response, s->via_string, &s->squid_codes);

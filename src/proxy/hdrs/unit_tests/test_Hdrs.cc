@@ -101,6 +101,80 @@ TEST_CASE("HdrTestHttpParse", "[proxy][hdrtest]")
   }
 }
 
+TEST_CASE("http_parse_status rejects high-bit bytes without UB", "[proxy][hdrtest]")
+{
+  char buf[] = {'\xff', '\xff', '\xff'};
+  CHECK(http_parse_status(buf, buf + sizeof(buf)) == HTTP_STATUS_NONE);
+}
+
+TEST_CASE("HTTP request parser tolerates high-bit bytes without UB", "[proxy][hdrtest]")
+{
+  struct Test {
+    std::string_view msg;
+    ParseResult      expected_result;
+  };
+
+  static constexpr std::array<Test, 3> tests{
+    {
+     {"GET /x HTTP/\xff.0\r\n\r\n", PARSE_RESULT_ERROR},
+     {"GET /x HTTP/1.\xff\r\n\r\n", PARSE_RESULT_ERROR},
+     {"GET /\xff HTTP/1.0\r\n\r\n", PARSE_RESULT_DONE},
+     }
+  };
+
+  HTTPParser parser;
+  http_parser_init(&parser);
+
+  for (auto const &test : tests) {
+    HTTPHdr  req_hdr;
+    HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
+
+    req_hdr.create(HTTP_TYPE_REQUEST, HTTP_1_1, heap);
+
+    auto start = test.msg.data();
+    auto ret   = req_hdr.parse_req(&parser, &start, test.msg.data() + test.msg.size(), true);
+
+    CHECK(ret == test.expected_result);
+
+    http_parser_clear(&parser);
+    req_hdr.destroy();
+  }
+}
+
+TEST_CASE("HTTP response parser tolerates high-bit bytes without UB", "[proxy][hdrtest]")
+{
+  struct Test {
+    std::string_view msg;
+    ParseResult      expected_result;
+  };
+
+  static constexpr std::array<Test, 3> tests{
+    {
+     {"HTTP/\xff.0 200 OK\r\n\r\n", PARSE_RESULT_ERROR},
+     {"HTTP/1.\xff 200 OK\r\n\r\n", PARSE_RESULT_ERROR},
+     {"HTTP/1.0 \xff\xff\xff OK\r\n\r\n", PARSE_RESULT_DONE},
+     }
+  };
+
+  HTTPParser parser;
+  http_parser_init(&parser);
+
+  for (auto const &test : tests) {
+    HTTPHdr  resp_hdr;
+    HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
+
+    resp_hdr.create(HTTP_TYPE_RESPONSE, HTTP_1_1, heap);
+
+    auto start = test.msg.data();
+    auto ret   = resp_hdr.parse_resp(&parser, &start, test.msg.data() + test.msg.size(), true);
+
+    CHECK(ret == test.expected_result);
+
+    http_parser_clear(&parser);
+    resp_hdr.destroy();
+  }
+}
+
 TEST_CASE("HTTPHdr destroy clears cached request URL", "[proxy][hdrtest]")
 {
   swoc::TextView msg{"GET /index.html HTTP/1.1\r\nHost: example.com\r\n\r\n"};

@@ -36,6 +36,13 @@ enum REFlags {
   RE_CASE_INSENSITIVE = 0x00000008u, ///< Ignore case (default: case sensitive).
   RE_UNANCHORED       = 0x00000400u, ///< Unanchored (DFA defaults to anchored).
   RE_ANCHORED         = 0x80000000u, ///< Anchored (Regex defaults to unanchored).
+  /// Require the match to consume the entire subject. This is an ATS-only match flag.
+  RE_FULL_MATCH = 0x10000000u,
+};
+
+/// @brief Error codes returned by regular expression operations.
+enum REErrors {
+  RE_ERROR_NOMATCH = -1, ///< No match found.
 };
 
 /// @brief Wrapper for PCRE2 match data.
@@ -124,6 +131,7 @@ public:
    * It is safe to call this method concurrently on the same instance of @a this.
    */
   bool exec(std::string_view subject) const;
+  bool exec(std::string_view subject, uint32_t flags) const;
 
   /** Execute the regular expression.
    *
@@ -136,7 +144,7 @@ public:
    * Each capture group takes 3 elements of @a ovector, therefore @a ovecsize must
    * be a multiple of 3 and at least three times the number of desired capture groups.
    */
-  int exec(std::string_view subject, RegexMatches &matches) const;
+  int exec(std::string_view subject, RegexMatches &matches, uint32_t flags = 0) const;
 
   /// @return The number of capture groups in the compiled pattern.
   int get_capture_count();
@@ -196,4 +204,5 @@ private:
   bool build(std::string_view pattern, unsigned flags = 0);
 
   std::vector<Pattern> _patterns;
+  bool                 _full_match = false; ///< Apply RE_FULL_MATCH on every match() call.
 };
