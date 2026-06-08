@@ -234,57 +234,58 @@ TEST_CASE("MimeParsers", "[proxy][mimeparsers]")
       CHECK(false);
     }
   }
+}
 
-  TEST_CASE("MimeParseInt64Overflow", "[proxy][mimeparseint64]")
-  {
-    static const std::vector<std::pair<const char *, int64_t>> tests = {
-      {"0",                    0        },
-      {"12345",                12345    },
-      {"-12345",               -12345   },
-      {"9223372036854775807",  INT64_MAX},
-      {"-9223372036854775808", INT64_MIN},
-      {"9223372036854775808",  INT64_MAX},
-      {"-9223372036854775809", INT64_MIN},
-      {"99999999999999999999", INT64_MAX},
-      {" 42",                  42       },
-    };
+TEST_CASE("MimeParseInt64Overflow", "[proxy][mimeparseint64]")
+{
+  static const std::vector<std::pair<const char *, int64_t>> tests = {
+    {"0",                    0        },
+    {"12345",                12345    },
+    {"-12345",               -12345   },
+    {"9223372036854775807",  INT64_MAX},
+    {"-9223372036854775808", INT64_MIN},
+    {"9223372036854775808",  INT64_MAX},
+    {"-9223372036854775809", INT64_MIN},
+    {"99999999999999999999", INT64_MAX},
+    {" 42",                  42       },
+  };
 
-    for (const auto &[buf, val] : tests) {
-      const char *end = buf + strlen(buf);
-      CHECK(mime_parse_int64(buf, end) == val);
-    }
+  for (const auto &[buf, val] : tests) {
+    const char *end = buf + strlen(buf);
+    CHECK(mime_parse_int64(buf, end) == val);
+  }
+}
+
+TEST_CASE("MimeParseUintOverflow", "[proxy][mimeparseuint]")
+{
+  static const std::vector<std::pair<const char *, uint32_t>> tests = {
+    {"0",          0         },
+    {"12345",      12345     },
+    {"4294967295", UINT32_MAX},
+    {"4294967296", UINT32_MAX},
+    {"9999999999", UINT32_MAX},
+    {" 42",        42        },
+  };
+
+  for (const auto &[buf, val] : tests) {
+    const char *end = buf + strlen(buf);
+    CHECK(mime_parse_uint(buf, end) == val);
+  }
+}
+
+TEST_CASE("MimeDateParser", "[proxy][mimedateparser]")
+{
+  const char *date1 = "Sun, 05 Dec 1999 08:49:37 GMT";
+  const char *date2 = "Sunday, 05-Dec-1999 08:49:37 GMT";
+
+  time_t d1 = mime_parse_date(date1, date1 + strlen(date1));
+  time_t d2 = mime_parse_date(date2, date2 + strlen(date2));
+
+  if (d1 != d2) {
+    std::printf("Failed mime_parse_date\n");
+    CHECK(false);
   }
 
-  TEST_CASE("MimeParseUintOverflow", "[proxy][mimeparseuint]")
-  {
-    static const std::vector<std::pair<const char *, uint32_t>> tests = {
-      {"0",          0         },
-      {"12345",      12345     },
-      {"4294967295", UINT32_MAX},
-      {"4294967296", UINT32_MAX},
-      {"9999999999", UINT32_MAX},
-      {" 42",        42        },
-    };
-
-    for (const auto &[buf, val] : tests) {
-      const char *end = buf + strlen(buf);
-      CHECK(mime_parse_uint(buf, end) == val);
-    }
-  }
-
-  TEST_CASE("MimeDateParser", "[proxy][mimedateparser]")
-  {
-    const char *date1 = "Sun, 05 Dec 1999 08:49:37 GMT";
-    const char *date2 = "Sunday, 05-Dec-1999 08:49:37 GMT";
-
-    time_t d1 = mime_parse_date(date1, date1 + strlen(date1));
-    time_t d2 = mime_parse_date(date2, date2 + strlen(date2));
-
-    if (d1 != d2) {
-      std::printf("Failed mime_parse_date\n");
-      CHECK(false);
-    }
-
-    std::printf("Date1: %" PRIdMAX "\n", d1);
-    std::printf("Date2: %" PRIdMAX "\n", d2);
-  }
+  std::printf("Date1: %" PRIdMAX "\n", d1);
+  std::printf("Date2: %" PRIdMAX "\n", d2);
+}
