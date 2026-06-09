@@ -22,6 +22,8 @@
  */
 
 #include <cstdio>
+#include <climits>
+#include <cstdint>
 
 #include <catch2/catch_test_macros.hpp>
 #include "tscore/ink_platform.h"
@@ -232,8 +234,47 @@ TEST_CASE("MimeParsers", "[proxy][mimeparsers]")
       CHECK(false);
     }
   }
+}
 
-  // Also check the date parser, which relies heavily on the mime_parse_integer() function
+TEST_CASE("MimeParseInt64Overflow", "[proxy][mimeparseint64]")
+{
+  static const std::vector<std::pair<const char *, int64_t>> tests = {
+    {"0",                    0        },
+    {"12345",                12345    },
+    {"-12345",               -12345   },
+    {"9223372036854775807",  INT64_MAX},
+    {"-9223372036854775808", INT64_MIN},
+    {"9223372036854775808",  INT64_MAX},
+    {"-9223372036854775809", INT64_MIN},
+    {"99999999999999999999", INT64_MAX},
+    {" 42",                  42       },
+  };
+
+  for (const auto &[buf, val] : tests) {
+    const char *end = buf + strlen(buf);
+    CHECK(mime_parse_int64(buf, end) == val);
+  }
+}
+
+TEST_CASE("MimeParseUintOverflow", "[proxy][mimeparseuint]")
+{
+  static const std::vector<std::pair<const char *, uint32_t>> tests = {
+    {"0",          0         },
+    {"12345",      12345     },
+    {"4294967295", UINT32_MAX},
+    {"4294967296", UINT32_MAX},
+    {"9999999999", UINT32_MAX},
+    {" 42",        42        },
+  };
+
+  for (const auto &[buf, val] : tests) {
+    const char *end = buf + strlen(buf);
+    CHECK(mime_parse_uint(buf, end) == val);
+  }
+}
+
+TEST_CASE("MimeDateParser", "[proxy][mimedateparser]")
+{
   const char *date1 = "Sun, 05 Dec 1999 08:49:37 GMT";
   const char *date2 = "Sunday, 05-Dec-1999 08:49:37 GMT";
 

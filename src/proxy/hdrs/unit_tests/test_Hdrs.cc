@@ -47,7 +47,7 @@ TEST_CASE("HdrTestHttpParse", "[proxy][hdrtest]")
     int            expected_result;
     int            expected_bytes_consumed;
   };
-  static const std::array<Test, 26> tests = {
+  static const std::array<Test, 31> tests = {
     {
      {"GET /index.html HTTP/1.0\r\n", PARSE_RESULT_DONE, 26},
      {"GET /index.html HTTP/1.0\r\n\r\n***BODY****", PARSE_RESULT_DONE, 28},
@@ -70,6 +70,11 @@ TEST_CASE("HdrTestHttpParse", "[proxy][hdrtest]")
      {"GET /index.html HTTP/1.0\r\n", PARSE_RESULT_DONE, 26},
      {"GET /index.html hTTP/1.0\r\n", PARSE_RESULT_ERROR, 26},
      {"POST /index.html HTTP/1.0\r\nContent-Length: 0\r\n\r\n", PARSE_RESULT_DONE, 48},
+     {"POST /index.html HTTP/1.0\r\nContent-Length: 2147483648\r\n\r\n", PARSE_RESULT_DONE, 57},
+     {"POST /index.html HTTP/1.0\r\nContent-Length: 9223372036854775807\r\n\r\n", PARSE_RESULT_DONE, 66},
+     {"POST /index.html HTTP/1.0\r\nContent-Length: 9223372036854775808\r\n\r\n", PARSE_RESULT_ERROR, 66},
+     {"POST /index.html HTTP/1.0\r\nContent-Length: 99999999999999999999\r\n\r\n", PARSE_RESULT_ERROR, 67},
+     {"POST /index.html HTTP/1.0\r\nContent-Length: -1\r\n\r\n", PARSE_RESULT_ERROR, 49},
      {"POST /index.html HTTP/1.0\r\nContent-Length: \r\n\r\n", PARSE_RESULT_ERROR, 47},
      {"POST /index.html HTTP/1.0\r\nContent-Length:\r\n\r\n", PARSE_RESULT_ERROR, 46},
      {"CONNECT foo.example HTTP/1.1\r\n", PARSE_RESULT_DONE, 30},
@@ -2668,5 +2673,50 @@ TEST_CASE("HdrTestHostCacheInvalidation", "[proxy][hdrtest]")
     CHECK(port == 8443);
 
     req_hdr.destroy();
+  }
+}
+
+TEST_CASE("http_parse_status overflow protection", "[proxy][hdrtest]")
+{
+  SECTION("valid 3-digit status codes")
+  {
+    std::string_view s200 = "200";
+    CHECK(http_parse_status(s200.data(), s200.data() + s200.size()) == static_cast<HTTPStatus>(200));
+
+    std::string_view s404 = "404";
+    CHECK(http_parse_status(s404.data(), s404.data() + s404.size()) == static_cast<HTTPStatus>(404));
+
+    std::string_view s999 = "999";
+    CHECK(http_parse_status(s999.data(), s999.data() + s999.size()) == static_cast<HTTPStatus>(999));
+  }
+
+  SECTION("4-digit status returns NONE")
+  {
+    std::string_view s1000 = "1000";
+    CHECK(http_parse_status(s1000.data(), s1000.data() + s1000.size()) == HTTP_STATUS_NONE);
+
+    std::string_view s9999 = "9999";
+    CHECK(http_parse_status(s9999.data(), s9999.data() + s9999.size()) == HTTP_STATUS_NONE);
+  }
+
+  SECTION("very long digit sequence returns NONE")
+  {
+    std::string s_long = "99999999999999999999";
+    CHECK(http_parse_status(s_long.data(), s_long.data() + s_long.size()) == HTTP_STATUS_NONE);
+  }
+
+  SECTION("empty and zero")
+  {
+    std::string_view empty = "";
+    CHECK(http_parse_status(empty.data(), empty.data()) == HTTP_STATUS_NONE);
+
+    std::string_view zero = "0";
+    CHECK(http_parse_status(zero.data(), zero.data() + zero.size()) == static_cast<HTTPStatus>(0));
+  }
+
+  SECTION("leading spaces are skipped")
+  {
+    std::string_view s = "  200";
+    CHECK(http_parse_status(s.data(), s.data() + s.size()) == static_cast<HTTPStatus>(200));
   }
 }
