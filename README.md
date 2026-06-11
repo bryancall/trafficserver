@@ -149,6 +149,7 @@ trafficserver ............. Top src dir
 │   │   └── quic .......... QUIC implementation
 │   └── utils ............. Utilities
 ├── lib ...................
+│   ├── highway ........... Portable SIMD/vector intrinsics
 │   ├── records ........... Library for config files
 │   └── yamlcpp ........... Library for YAML of C++
 ├── mgmt .................. JSONRPC server/management and tools
