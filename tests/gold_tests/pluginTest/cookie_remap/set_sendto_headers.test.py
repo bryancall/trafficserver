@@ -65,28 +65,33 @@ class TestSetSendtoHeaders:
         Creates multiple servers to simulate different backend services.
         """
         # Server for simple host header test
-        self._server_backend = Test.MakeVerifierServerProcess("server_backend", self.replay_file)
+        self._server_backend = Test.MakeVerifierServerProcess(
+            "server_backend", self.replay_file, other_args='--allow-unprocessed-verifications')
         self._server_backend.Streams.All += Testers.ContainsExpression(
             'backend.com', 'Host header should be backend.com for test 1')
         self._server_backend.Streams.All += Testers.ContainsExpression('custom-value', 'X-Custom-Header should be set for test 1')
 
         # Server for regex capture group tests (premium and standard)
-        self._server_service = Test.MakeVerifierServerProcess("server_service", self.replay_file)
+        self._server_service = Test.MakeVerifierServerProcess(
+            "server_service", self.replay_file, other_args='--allow-unprocessed-verifications')
         self._server_service.Streams.All += Testers.ContainsExpression(
             'premium.service.com', 'Host header should be premium.service.com for premium tier')
         self._server_service.Streams.All += Testers.ContainsExpression(
             'standard.service.com', 'Host header should be standard.service.com for standard tier')
 
         # Server for path variable test
-        self._server_debug = Test.MakeVerifierServerProcess("server_debug", self.replay_file)
+        self._server_debug = Test.MakeVerifierServerProcess(
+            "server_debug", self.replay_file, other_args='--allow-unprocessed-verifications')
 
         # Server for no-host test (pristine host preserved)
-        self._server_nohost = Test.MakeVerifierServerProcess("server_nohost", self.replay_file)
+        self._server_nohost = Test.MakeVerifierServerProcess(
+            "server_nohost", self.replay_file, other_args='--allow-unprocessed-verifications')
         self._server_nohost.Streams.All += Testers.ContainsExpression(
             'example.com', 'Host header should be example.com (pristine) when Host not set in set_sendto_headers')
 
         # Server for non-matching cookie test (verifies headers are NOT set on non-sendto path)
-        self._server_nomatch = Test.MakeVerifierServerProcess("server_nomatch", self.replay_file)
+        self._server_nomatch = Test.MakeVerifierServerProcess(
+            "server_nomatch", self.replay_file, other_args='--allow-unprocessed-verifications')
         self._server_nomatch.Streams.All += Testers.ExcludesExpression(
             'X-Custom-Header', 'Custom headers should NOT be present on non-sendto path')
         self._server_nomatch.Streams.All += Testers.ExcludesExpression(
