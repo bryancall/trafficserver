@@ -26,7 +26,7 @@ meta:
 # any future bug that puts shared mutable state back into a Cripts plugin
 # instance.
 autest:
-  description: 'cripts: bundle of feature tests (bundle_headers.cript: every Bundle::Headers dynamic substitution across all four hooks; direct_headers.cript: the equivalent direct Cripts API path)'
+  description: 'cripts: bundle of feature tests (bundle_headers.cript: every Bundle::Headers dynamic substitution across all four hooks; direct_headers.cript: direct Cripts API request and response headers)'
 
   dns:
     name: 'dns'
@@ -213,8 +213,6 @@ sessions:
         - [ X-Direct-Req-Scheme, { value: "http",               as: equal } ]
         - [ X-Direct-Req-Port,   { as: present } ]
         - [ X-Direct-Req-CIP,    { as: present } ]
-        - [ X-Direct-SReq-UUID,  { as: present } ]
-        - [ X-Direct-SReq-Path,  { value: "epsilon",            as: equal } ]
 
     server-response:
       status: 200

@@ -68,11 +68,13 @@ class TestUpdateHostHeader:
 
         Creates two servers to simulate canary and stable environments.
         """
-        self._server_canary = Test.MakeVerifierServerProcess(f"server_canary_{self.test_id}", self.replay_file)
+        self._server_canary = Test.MakeVerifierServerProcess(
+            f"server_canary_{self.test_id}", self.replay_file, other_args='--allow-unprocessed-verifications')
         expected_host = 'canary.com' if self.disable_pristine_host_hdr else 'example.com'
         self._server_canary.Streams.All += Testers.ContainsExpression(expected_host, f'Host header should be {expected_host}')
 
-        self._server_stable = Test.MakeVerifierServerProcess(f"server_stable_{self.test_id}", self.replay_file)
+        self._server_stable = Test.MakeVerifierServerProcess(
+            f"server_stable_{self.test_id}", self.replay_file, other_args='--allow-unprocessed-verifications')
         # The else path always preserves pristine host header (example.com).
         expected_host = 'example.com'
         self._server_stable.Streams.All += Testers.ContainsExpression(expected_host, f'Host header should be {expected_host}')

@@ -32,8 +32,6 @@ autest:
 
   client:
     name: 'client'
-    # Provy Verifier crashes when ATS refuses to negotiate HTTP/2.
-    return_code: -11
     # Verify the client receives the correct MAX_CONCURRENT_STREAMS for each SNI.
     stdout_validation:
       contains:
