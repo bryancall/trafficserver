@@ -262,6 +262,9 @@ Regex::compile(std::string_view pattern, std::string &error, int &erroroffset, u
     pcre2_code_free(ptr);
   }
 
+  bool const full_match = (flags & RE_FULL_MATCH) != 0;
+  flags                &= ~RE_FULL_MATCH;
+
   // get the RegexContext instance - should only be null when shutting down
   RegexContext *regex_context = RegexContext::get_instance();
   if (regex_context == nullptr) {
@@ -286,6 +289,7 @@ Regex::compile(std::string_view pattern, std::string &error, int &erroroffset, u
   pcre2_jit_compile(code, PCRE2_JIT_COMPLETE);
 
   _Code::set(_code, code);
+  _full_match = full_match;
 
   return true;
 }
@@ -294,7 +298,7 @@ Regex::compile(std::string_view pattern, std::string &error, int &erroroffset, u
 bool
 Regex::exec(std::string_view subject) const
 {
-  return exec(subject, 0);
+  return exec(subject, _full_match ? RE_FULL_MATCH : 0);
 }
 
 //----------------------------------------------------------------------------
@@ -321,7 +325,7 @@ Regex::exec(std::string_view subject, RegexMatches &matches, uint32_t flags) con
     return 0;
   }
 
-  bool const     full_match  = (flags & RE_FULL_MATCH) != 0;
+  bool const     full_match  = _full_match || (flags & RE_FULL_MATCH) != 0;
   uint32_t const pcre2_flags = flags & ~RE_FULL_MATCH;
 
   int count = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(subject.data()), subject.size(), 0, pcre2_flags,
