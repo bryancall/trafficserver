@@ -223,7 +223,7 @@ HttpTransactHeaders::copy_header_fields(HTTPHdr *src_hdr, HTTPHdr *new_hdr, bool
   // Start with an exact duplicate
   new_hdr->copy(src_hdr);
 
-  if (MIMEField *conn_field = new_hdr->field_find(static_cast<std::string_view>(MIME_FIELD_CONNECTION)); conn_field != nullptr) {
+  if (MIMEField *conn_field = new_hdr->field_find(MIME_FIELD_CONNECTION, MIME_LEN_CONNECTION); conn_field != nullptr) {
     HdrCsvIter csv;
 
     for (auto token = csv.get_first(conn_field, true); !token.empty(); token = csv.get_next()) {
@@ -232,7 +232,7 @@ HttpTransactHeaders::copy_header_fields(HTTPHdr *src_hdr, HTTPHdr *new_hdr, bool
       }
 
       // Look up the named header; skip if not present
-      MIMEField *target = new_hdr->field_find(std::string_view{token});
+      MIMEField *target = new_hdr->field_find(token.data(), static_cast<int>(token.size()));
       if (target == nullptr) {
         continue;
       }

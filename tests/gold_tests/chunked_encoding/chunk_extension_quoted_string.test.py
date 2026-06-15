@@ -3,7 +3,7 @@ Verify that a chunk extension whose quoted-string value contains CR or LF is
 rejected. Per RFC 9110 Section 5.6.4 a quoted-string cannot contain a bare CR or
 LF, so such a chunk size line is malformed. ATS must reject the request rather
 than interpreting the embedded octets as a second, smuggled request: the client
-gets a single error response and the embedded GET never reaches the origin.
+gets at most one response and the embedded GET never reaches the origin.
 '''
 #  Licensed to the Apache Software Foundation (ASF) under one
 #  or more contributor license agreements.  See the NOTICE file
@@ -22,7 +22,7 @@ gets a single error response and the embedded GET never reaches the origin.
 #  limitations under the License.
 
 Test.Summary = '''
-A chunk extension quoted-string value containing CR/LF is rejected with 400.
+A chunk extension quoted-string value containing CR/LF is rejected.
 '''
 
 
@@ -51,14 +51,13 @@ class ChunkExtensionQuotedStringTest:
 
     def _check(self, tr):
         tr.Processes.Default.ReturnCode = 0
-        # The malformed chunk size line is rejected, so the client gets exactly one
-        # error response and the embedded GET /second is never forwarded. A parser
+        # The malformed chunk size line is rejected, so the client gets at most one
+        # response and the embedded GET /second is never forwarded. A parser
         # that ignores the quoted-string would forward that GET as a second request
         # and the origin's SECOND-ENDPOINT body would reach the client (two
-        # responses). Keying on the smuggled body is deterministic; the exact error
-        # status is not (ATS may relay the origin's response to the forwarded POST
-        # headers, or generate its own 400).
-        tr.Processes.Default.Streams.stdout += Testers.ContainsExpression("responses=1", "the client must get exactly one response")
+        # responses). Keying on the smuggled body is deterministic; 10.0.x may
+        # close without a response while newer branches may generate an error.
+        tr.Processes.Default.Streams.stdout += Testers.ContainsExpression("responses=[01]", "the client must get at most one response")
         tr.Processes.Default.Streams.stdout += Testers.ExcludesExpression(
             "SECOND-ENDPOINT", "the embedded GET must not be smuggled to the origin")
         tr.StillRunningAfter = self._server

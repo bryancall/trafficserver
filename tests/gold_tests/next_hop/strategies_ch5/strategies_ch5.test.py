@@ -148,6 +148,7 @@ for i in range(num_objects):
 
 tr = Test.AddTestRun()
 ps = tr.Processes.Default
-ps.Command = ("grep -F ParentResultType::SPECIFIED trace.log | sed 's/^.*(next_hop) [^ ]* //' | sed 's/[.][0-9]*$$//'")
+ps.Command = ("grep -E 'ParentResultType::SPECIFIED|PARENT_SPECIFIED' trace.log | sed 's/^.*(next_hop) [^ ]* //' | "
+              "sed 's/[.][0-9]*$$//' | sed 's/PARENT_SPECIFIED/ParentResultType::SPECIFIED/g'")
 ps.Streams.stdout = "trace.gold"
 ps.ReturnCode = 0

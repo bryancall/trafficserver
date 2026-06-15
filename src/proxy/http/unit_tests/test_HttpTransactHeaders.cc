@@ -35,6 +35,27 @@ using namespace std::string_view_literals;
 
 #include <catch2/catch_test_macros.hpp>
 
+namespace
+{
+MIMEField *
+find_field(HTTPHdr &hdr, std::string_view name)
+{
+  return hdr.field_find(name.data(), static_cast<int>(name.size()));
+}
+
+MIMEField *
+create_field(HTTPHdr &hdr, std::string_view name)
+{
+  return hdr.field_create(name.data(), static_cast<int>(name.size()));
+}
+
+void
+set_value(HTTPHdr &hdr, MIMEField *field, std::string_view value)
+{
+  hdr.field_value_set(field, value.data(), static_cast<int>(value.size()));
+}
+} // namespace
+
 TEST_CASE("HttpTransactHeaders::copy_header_fields", "[http]")
 {
   url_init();
@@ -51,34 +72,34 @@ TEST_CASE("HttpTransactHeaders::copy_header_fields", "[http]")
 
     MIMEField *field;
 
-    src.create(HTTPType::REQUEST);
+    src.create(HTTP_TYPE_REQUEST);
     // Host should be preserved
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_HOST));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_HOST));
     src.field_attach(field);
-    src.field_value_set(field, "example.com"sv);
+    set_value(src, field, "example.com"sv);
 
     // Connection: X-Custom
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_CONNECTION));
     src.field_attach(field);
-    src.field_value_set(field, "X-Custom"sv);
+    set_value(src, field, "X-Custom"sv);
 
     // X-Custom: should be removed after copy
-    field = src.field_create("X-Custom"sv);
+    field = create_field(src, "X-Custom"sv);
     src.field_attach(field);
-    src.field_value_set(field, "secret"sv);
+    set_value(src, field, "secret"sv);
 
     HttpTransactHeaders::copy_header_fields(&src, &dst, false, 0);
 
     // Host remains
-    auto *h = dst.field_find(static_cast<std::string_view>(MIME_FIELD_HOST));
+    auto *h = find_field(dst, static_cast<std::string_view>(MIME_FIELD_HOST));
     REQUIRE(h != nullptr);
     CHECK(std::string_view{h->value_get()} == "example.com"sv);
 
     // Connection header should be removed
-    CHECK(dst.field_find(static_cast<std::string_view>(MIME_FIELD_CONNECTION)) == nullptr);
+    CHECK(find_field(dst, static_cast<std::string_view>(MIME_FIELD_CONNECTION)) == nullptr);
 
     // X-Custom should be removed (expected to fail before fix)
-    CHECK(dst.field_find("X-Custom"sv) == nullptr);
+    CHECK(find_field(dst, "X-Custom"sv) == nullptr);
   }
 
   // 2) Multiple Connection tokens: both named headers removed; Host kept
@@ -91,34 +112,34 @@ TEST_CASE("HttpTransactHeaders::copy_header_fields", "[http]")
 
     MIMEField *field;
 
-    src.create(HTTPType::REQUEST);
+    src.create(HTTP_TYPE_REQUEST);
     // Host should be preserved
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_HOST));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_HOST));
     src.field_attach(field);
-    src.field_value_set(field, "example.com"sv);
+    set_value(src, field, "example.com"sv);
 
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_CONNECTION));
     src.field_attach(field);
-    src.field_value_set(field, "X-Foo, X-Bar"sv);
+    set_value(src, field, "X-Foo, X-Bar"sv);
 
-    field = src.field_create("X-Foo"sv);
+    field = create_field(src, "X-Foo"sv);
     src.field_attach(field);
-    src.field_value_set(field, "a"sv);
+    set_value(src, field, "a"sv);
 
-    field = src.field_create("X-Bar"sv);
+    field = create_field(src, "X-Bar"sv);
     src.field_attach(field);
-    src.field_value_set(field, "b"sv);
+    set_value(src, field, "b"sv);
 
     HttpTransactHeaders::copy_header_fields(&src, &dst, false, 0);
 
     // Host remains
-    auto *h = dst.field_find(static_cast<std::string_view>(MIME_FIELD_HOST));
+    auto *h = find_field(dst, static_cast<std::string_view>(MIME_FIELD_HOST));
     REQUIRE(h != nullptr);
     CHECK(std::string_view{h->value_get()} == "example.com"sv);
 
     // X-Foo and X-Bar should be removed (expected to fail before fix)
-    CHECK(dst.field_find("X-Foo"sv) == nullptr);
-    CHECK(dst.field_find("X-Bar"sv) == nullptr);
+    CHECK(find_field(dst, "X-Foo"sv) == nullptr);
+    CHECK(find_field(dst, "X-Bar"sv) == nullptr);
   }
 
   // 3) Connection: TE with TE: trailers preserved
@@ -131,23 +152,23 @@ TEST_CASE("HttpTransactHeaders::copy_header_fields", "[http]")
 
     MIMEField *field;
 
-    src.create(HTTPType::REQUEST);
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_HOST));
+    src.create(HTTP_TYPE_REQUEST);
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_HOST));
     src.field_attach(field);
-    src.field_value_set(field, "example.com"sv);
+    set_value(src, field, "example.com"sv);
 
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_CONNECTION));
     src.field_attach(field);
-    src.field_value_set(field, "TE"sv);
+    set_value(src, field, "TE"sv);
 
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_TE));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_TE));
     src.field_attach(field);
-    src.field_value_set(field, "trailers"sv);
+    set_value(src, field, "trailers"sv);
 
     HttpTransactHeaders::copy_header_fields(&src, &dst, false, 0);
 
     // TE: trailers must be preserved
-    auto *te = dst.field_find(static_cast<std::string_view>(MIME_FIELD_TE));
+    auto *te = find_field(dst, static_cast<std::string_view>(MIME_FIELD_TE));
     REQUIRE(te != nullptr);
     CHECK(std::string_view{te->value_get()} == "trailers"sv);
   }
@@ -162,19 +183,19 @@ TEST_CASE("HttpTransactHeaders::copy_header_fields", "[http]")
 
     MIMEField *field;
 
-    src.create(HTTPType::REQUEST);
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_HOST));
+    src.create(HTTP_TYPE_REQUEST);
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_HOST));
     src.field_attach(field);
-    src.field_value_set(field, "example.com"sv);
+    set_value(src, field, "example.com"sv);
 
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_CONNECTION));
     src.field_attach(field);
-    src.field_value_set(field, "X-Nonexistent"sv);
+    set_value(src, field, "X-Nonexistent"sv);
 
     HttpTransactHeaders::copy_header_fields(&src, &dst, false, 0);
 
     // Host should remain
-    auto *h = dst.field_find(static_cast<std::string_view>(MIME_FIELD_HOST));
+    auto *h = find_field(dst, static_cast<std::string_view>(MIME_FIELD_HOST));
     REQUIRE(h != nullptr);
     CHECK(std::string_view{h->value_get()} == "example.com"sv);
   }
@@ -189,27 +210,27 @@ TEST_CASE("HttpTransactHeaders::copy_header_fields", "[http]")
 
     MIMEField *field;
 
-    src.create(HTTPType::REQUEST);
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_HOST));
+    src.create(HTTP_TYPE_REQUEST);
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_HOST));
     src.field_attach(field);
-    src.field_value_set(field, "example.com"sv);
+    set_value(src, field, "example.com"sv);
 
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_CONNECTION));
     src.field_attach(field);
-    src.field_value_set(field, "  X-Foo , X-Bar "sv);
+    set_value(src, field, "  X-Foo , X-Bar "sv);
 
-    field = src.field_create("X-Foo"sv);
+    field = create_field(src, "X-Foo"sv);
     src.field_attach(field);
-    src.field_value_set(field, "a"sv);
+    set_value(src, field, "a"sv);
 
-    field = src.field_create("X-Bar"sv);
+    field = create_field(src, "X-Bar"sv);
     src.field_attach(field);
-    src.field_value_set(field, "b"sv);
+    set_value(src, field, "b"sv);
 
     HttpTransactHeaders::copy_header_fields(&src, &dst, false, 0);
 
-    CHECK(dst.field_find("X-Foo"sv) == nullptr);
-    CHECK(dst.field_find("X-Bar"sv) == nullptr);
+    CHECK(find_field(dst, "X-Foo"sv) == nullptr);
+    CHECK(find_field(dst, "X-Bar"sv) == nullptr);
   }
 
   // 6) @-prefix protection: @TCPInfo preserved while normal token removed
@@ -222,34 +243,34 @@ TEST_CASE("HttpTransactHeaders::copy_header_fields", "[http]")
 
     MIMEField *field;
 
-    src.create(HTTPType::REQUEST);
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_HOST));
+    src.create(HTTP_TYPE_REQUEST);
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_HOST));
     src.field_attach(field);
-    src.field_value_set(field, "example.com"sv);
+    set_value(src, field, "example.com"sv);
 
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_CONNECTION));
     src.field_attach(field);
-    src.field_value_set(field, "@TCPInfo, X-Custom"sv);
+    set_value(src, field, "@TCPInfo, X-Custom"sv);
 
-    field = src.field_create("@TCPInfo"sv);
+    field = create_field(src, "@TCPInfo"sv);
     src.field_attach(field);
-    src.field_value_set(field, "TS; data"sv);
+    set_value(src, field, "TS; data"sv);
 
-    field = src.field_create("X-Custom"sv);
+    field = create_field(src, "X-Custom"sv);
     src.field_attach(field);
-    src.field_value_set(field, "secret"sv);
+    set_value(src, field, "secret"sv);
 
     HttpTransactHeaders::copy_header_fields(&src, &dst, false, 0);
 
-    REQUIRE(dst.field_find("Host") != nullptr);
+    REQUIRE(find_field(dst, "Host") != nullptr);
 
     // @TCPInfo should remain
-    auto *sfield = dst.field_find("@TCPInfo"sv);
+    auto *sfield = find_field(dst, "@TCPInfo"sv);
     REQUIRE(sfield != nullptr);
     CHECK(std::string_view{sfield->value_get()} == "TS; data"sv);
 
     // X-Custom should be removed
-    CHECK(dst.field_find("X-Custom"sv) == nullptr);
+    CHECK(find_field(dst, "X-Custom"sv) == nullptr);
   }
 
   // 7) retain_proxy_auth_hdrs=true: Proxy-Authorization preserved when listed in Connection
@@ -262,32 +283,32 @@ TEST_CASE("HttpTransactHeaders::copy_header_fields", "[http]")
 
     MIMEField *field;
 
-    src.create(HTTPType::REQUEST);
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_HOST));
+    src.create(HTTP_TYPE_REQUEST);
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_HOST));
     src.field_attach(field);
-    src.field_value_set(field, "example.com"sv);
+    set_value(src, field, "example.com"sv);
 
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_CONNECTION));
     src.field_attach(field);
-    src.field_value_set(field, "Proxy-Authorization, X-Custom"sv);
+    set_value(src, field, "Proxy-Authorization, X-Custom"sv);
 
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_PROXY_AUTHORIZATION));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_PROXY_AUTHORIZATION));
     src.field_attach(field);
-    src.field_value_set(field, "Basic dXNlcjpwYXNz"sv);
+    set_value(src, field, "Basic dXNlcjpwYXNz"sv);
 
-    field = src.field_create("X-Custom"sv);
+    field = create_field(src, "X-Custom"sv);
     src.field_attach(field);
-    src.field_value_set(field, "secret"sv);
+    set_value(src, field, "secret"sv);
 
     HttpTransactHeaders::copy_header_fields(&src, &dst, true, 0);
 
     // Proxy-Authorization preserved because retain_proxy_auth_hdrs=true
-    auto *pa = dst.field_find(static_cast<std::string_view>(MIME_FIELD_PROXY_AUTHORIZATION));
+    auto *pa = find_field(dst, static_cast<std::string_view>(MIME_FIELD_PROXY_AUTHORIZATION));
     REQUIRE(pa != nullptr);
     CHECK(std::string_view{pa->value_get()} == "Basic dXNlcjpwYXNz"sv);
 
     // X-Custom still stripped
-    CHECK(dst.field_find("X-Custom"sv) == nullptr);
+    CHECK(find_field(dst, "X-Custom"sv) == nullptr);
   }
 
   // 8) retain_proxy_auth_hdrs=false: Proxy-Authorization stripped when listed in Connection
@@ -300,23 +321,23 @@ TEST_CASE("HttpTransactHeaders::copy_header_fields", "[http]")
 
     MIMEField *field;
 
-    src.create(HTTPType::REQUEST);
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_HOST));
+    src.create(HTTP_TYPE_REQUEST);
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_HOST));
     src.field_attach(field);
-    src.field_value_set(field, "example.com"sv);
+    set_value(src, field, "example.com"sv);
 
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_CONNECTION));
     src.field_attach(field);
-    src.field_value_set(field, "Proxy-Authorization"sv);
+    set_value(src, field, "Proxy-Authorization"sv);
 
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_PROXY_AUTHORIZATION));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_PROXY_AUTHORIZATION));
     src.field_attach(field);
-    src.field_value_set(field, "Basic dXNlcjpwYXNz"sv);
+    set_value(src, field, "Basic dXNlcjpwYXNz"sv);
 
     HttpTransactHeaders::copy_header_fields(&src, &dst, false, 0);
 
     // Proxy-Authorization stripped because retain_proxy_auth_hdrs=false
-    CHECK(dst.field_find(static_cast<std::string_view>(MIME_FIELD_PROXY_AUTHORIZATION)) == nullptr);
+    CHECK(find_field(dst, static_cast<std::string_view>(MIME_FIELD_PROXY_AUTHORIZATION)) == nullptr);
   }
 
   // 9) retain_proxy_auth_hdrs=true: Proxy-Authenticate preserved when listed in Connection
@@ -329,23 +350,23 @@ TEST_CASE("HttpTransactHeaders::copy_header_fields", "[http]")
 
     MIMEField *field;
 
-    src.create(HTTPType::REQUEST);
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_HOST));
+    src.create(HTTP_TYPE_REQUEST);
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_HOST));
     src.field_attach(field);
-    src.field_value_set(field, "example.com"sv);
+    set_value(src, field, "example.com"sv);
 
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_CONNECTION));
     src.field_attach(field);
-    src.field_value_set(field, "Proxy-Authenticate"sv);
+    set_value(src, field, "Proxy-Authenticate"sv);
 
-    field = src.field_create(static_cast<std::string_view>(MIME_FIELD_PROXY_AUTHENTICATE));
+    field = create_field(src, static_cast<std::string_view>(MIME_FIELD_PROXY_AUTHENTICATE));
     src.field_attach(field);
-    src.field_value_set(field, "Basic realm=\"proxy\""sv);
+    set_value(src, field, "Basic realm=\"proxy\""sv);
 
     HttpTransactHeaders::copy_header_fields(&src, &dst, true, 0);
 
     // Proxy-Authenticate preserved because retain_proxy_auth_hdrs=true
-    auto *pa = dst.field_find(static_cast<std::string_view>(MIME_FIELD_PROXY_AUTHENTICATE));
+    auto *pa = find_field(dst, static_cast<std::string_view>(MIME_FIELD_PROXY_AUTHENTICATE));
     REQUIRE(pa != nullptr);
     CHECK(std::string_view{pa->value_get()} == "Basic realm=\"proxy\""sv);
   }

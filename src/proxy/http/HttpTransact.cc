@@ -5180,7 +5180,7 @@ HttpTransact::merge_response_header_with_cached_header(HTTPHdr *cached_header, H
   size_t                                      conn_token_count = 0;
   bool                                        conn_overflow    = false;
 
-  MIMEField *conn_field = response_header->field_find(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
+  MIMEField *conn_field = response_header->field_find(MIME_FIELD_CONNECTION, MIME_LEN_CONNECTION);
   if (conn_field != nullptr) {
     HdrCsvIter csv;
 

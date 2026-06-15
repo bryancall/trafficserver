@@ -229,7 +229,7 @@ TEST_CASE("HdrTestOversizedFieldRejected", "[proxy][hdrtest]")
   HTTPHdr  req_hdr;
   HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
 
-  req_hdr.create(HTTPType::REQUEST, HTTP_1_1, heap);
+  req_hdr.create(HTTP_TYPE_REQUEST, HTTP_1_1, heap);
 
   // 70000-byte value: name+value stays under the default max_hdr_field_size
   // (131070) but the value alone exceeds UINT16_MAX (65535).
@@ -239,7 +239,7 @@ TEST_CASE("HdrTestOversizedFieldRejected", "[proxy][hdrtest]")
   auto start = tv.data();
   auto ret   = req_hdr.parse_req(&parser, &start, tv.data_end(), true);
 
-  REQUIRE(ret == ParseResult::ERROR);
+  REQUIRE(ret == PARSE_RESULT_ERROR);
 
   req_hdr.destroy();
   http_parser_clear(&parser);

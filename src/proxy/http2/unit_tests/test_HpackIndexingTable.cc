@@ -335,7 +335,7 @@ TEST_CASE("HPACK low level APIs", "[hpack]")
       // leave maximum_size untouched on encode failure.
       {
         std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-        headers->create(HTTPType::REQUEST);
+        headers->create(HTTP_TYPE_REQUEST);
 
         HpackIndexingTable indexing_table(4096);
         uint32_t const     baseline_max = indexing_table.maximum_size();

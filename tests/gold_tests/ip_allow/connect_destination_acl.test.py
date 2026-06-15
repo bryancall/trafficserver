@@ -92,13 +92,7 @@ ts_sni_default.Disk.records_config.update(
         "proxy.config.ssl.server.cert.path": ts_sni_default.Variables.SSLDir,
         "proxy.config.ssl.server.private_key.path": ts_sni_default.Variables.SSLDir,
     })
-ts_sni_default.Disk.ssl_multicert_yaml.AddLines(
-    """
-ssl_multicert:
-  - dest_ip: "*"
-    ssl_cert_name: server.pem
-    ssl_key_name: server.key
-""".split("\n"))
+ts_sni_default.Disk.ssl_multicert_config.AddLine('dest_ip=* ssl_cert_name=server.pem ssl_key_name=server.key')
 ts_sni_default.Disk.sni_yaml.AddLines(
     [
         "sni:",
@@ -123,7 +117,7 @@ def add_denied_connect_run(name, url, http_connect="403"):
         f'-sk --noproxy does-not-match --proxy http://127.0.0.1:{ts_default.Variables.port} '
         f'-o /dev/null -w "http_code=%{{http_code}} http_connect=%{{http_connect}}\\n" {url}',
         ts=ts_default)
-    tr.Processes.Default.ReturnCode = 56
+    tr.Processes.Default.ReturnCode = Any(7, 56)
     tr.Processes.Default.Streams.stdout = Testers.ContainsExpression(
         f"http_code=000 http_connect={http_connect}", "CONNECT should be rejected before tunneling.")
     tr.StillRunningAfter = server
@@ -138,7 +132,7 @@ tr.MakeCurlCommand(
     f'-sk --noproxy does-not-match --proxy http://127.0.0.1:{ts_default.Variables.port} '
     f'-o /dev/null -w "http_code=%{{http_code}} http_connect=%{{http_connect}}\\n" {loopback_url}',
     ts=ts_default)
-tr.Processes.Default.ReturnCode = 56
+tr.Processes.Default.ReturnCode = Any(7, 56)
 tr.Processes.Default.Streams.stdout = Testers.ContainsExpression(
     "http_code=000 http_connect=403", "CONNECT to loopback should be rejected by the default outbound policy.")
 tr.StillRunningAfter = server

@@ -33,6 +33,21 @@ using namespace std::string_view_literals;
 
 #include <catch2/catch_test_macros.hpp>
 
+namespace
+{
+MIMEField *
+find_field(HTTPHdr &hdr, std::string_view name)
+{
+  return hdr.field_find(name.data(), static_cast<int>(name.size()));
+}
+
+MIMEField *
+create_field(HTTPHdr &hdr, std::string_view name)
+{
+  return hdr.field_create(name.data(), static_cast<int>(name.size()));
+}
+} // namespace
+
 TEST_CASE("HttpTransact", "[http]")
 {
   url_init();
@@ -293,16 +308,16 @@ TEST_CASE("HttpTransact", "[http]")
         {"CCC",        "333"     },
       };
 
-      cached_headers.create(HTTPType::RESPONSE);
+      cached_headers.create(HTTP_TYPE_RESPONSE);
       for (auto &&entry : cached) {
-        field = cached_headers.field_create(entry.name);
+        field = create_field(cached_headers, entry.name);
         cached_headers.field_attach(field);
         cached_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
 
-      response_headers.create(HTTPType::RESPONSE);
+      response_headers.create(HTTP_TYPE_RESPONSE);
       for (auto &&entry : response) {
-        field = response_headers.field_create(entry.name);
+        field = create_field(response_headers, entry.name);
         response_headers.field_attach(field);
         response_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
@@ -311,13 +326,13 @@ TEST_CASE("HttpTransact", "[http]")
 
       CHECK(cached_headers.fields_count() == 3);
 
-      field = cached_headers.field_find("Connection"sv);
+      field = find_field(cached_headers, "Connection"sv);
       CHECK(field == nullptr);
 
-      field = cached_headers.field_find("X-Evil"sv);
+      field = find_field(cached_headers, "X-Evil"sv);
       CHECK(field == nullptr);
 
-      field = cached_headers.field_find("CCC"sv);
+      field = find_field(cached_headers, "CCC"sv);
       REQUIRE(field != nullptr);
       auto str{field->value_get()};
       CHECK(str == "333"sv);
@@ -348,16 +363,16 @@ TEST_CASE("HttpTransact", "[http]")
         {"DDD",        "444"         },
       };
 
-      cached_headers.create(HTTPType::RESPONSE);
+      cached_headers.create(HTTP_TYPE_RESPONSE);
       for (auto &&entry : cached) {
-        field = cached_headers.field_create(entry.name);
+        field = create_field(cached_headers, entry.name);
         cached_headers.field_attach(field);
         cached_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
 
-      response_headers.create(HTTPType::RESPONSE);
+      response_headers.create(HTTP_TYPE_RESPONSE);
       for (auto &&entry : response) {
-        field = response_headers.field_create(entry.name);
+        field = create_field(response_headers, entry.name);
         response_headers.field_attach(field);
         response_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
@@ -366,13 +381,13 @@ TEST_CASE("HttpTransact", "[http]")
 
       CHECK(cached_headers.fields_count() == 2);
 
-      field = cached_headers.field_find("X-Foo"sv);
+      field = find_field(cached_headers, "X-Foo"sv);
       CHECK(field == nullptr);
 
-      field = cached_headers.field_find("X-Bar"sv);
+      field = find_field(cached_headers, "X-Bar"sv);
       CHECK(field == nullptr);
 
-      field = cached_headers.field_find("DDD"sv);
+      field = find_field(cached_headers, "DDD"sv);
       REQUIRE(field != nullptr);
       auto str{field->value_get()};
       CHECK(str == "444"sv);
@@ -403,16 +418,16 @@ TEST_CASE("HttpTransact", "[http]")
         {"BBB",        "222"     },
       };
 
-      cached_headers.create(HTTPType::RESPONSE);
+      cached_headers.create(HTTP_TYPE_RESPONSE);
       for (auto &&entry : cached) {
-        field = cached_headers.field_create(entry.name);
+        field = create_field(cached_headers, entry.name);
         cached_headers.field_attach(field);
         cached_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
 
-      response_headers.create(HTTPType::RESPONSE);
+      response_headers.create(HTTP_TYPE_RESPONSE);
       for (auto &&entry : response) {
-        field = response_headers.field_create(entry.name);
+        field = create_field(response_headers, entry.name);
         response_headers.field_attach(field);
         response_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
@@ -421,13 +436,13 @@ TEST_CASE("HttpTransact", "[http]")
 
       CHECK(cached_headers.fields_count() == 3);
 
-      field = cached_headers.field_find("TE"sv);
+      field = find_field(cached_headers, "TE"sv);
       REQUIRE(field != nullptr);
       auto str{field->value_get()};
       CHECK(str == "trailers"sv);
       CHECK(field->has_dups() == false);
 
-      field = cached_headers.field_find("BBB"sv);
+      field = find_field(cached_headers, "BBB"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "222"sv);
