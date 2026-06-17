@@ -26,6 +26,12 @@ Test certifier plugin behaviors
 Test.SkipUnless(Condition.PluginExists('certifier.so'))
 
 
+def makeCertifierCertsWritable(path):
+    os.chmod(path, 0o777)
+    os.chmod(os.path.join(path, 'store'), 0o777)
+    os.chmod(os.path.join(path, 'ca-serial.txt'), 0o666)
+
+
 class DynamicCertTest:
     httpsReplayFile = "replays/https.replay.yaml"
     certPathSrc = os.path.join(Test.TestDirectory, "certs")
@@ -46,6 +52,10 @@ class DynamicCertTest:
         self.certPathDest = os.path.join(self.ts.Variables.CONFIGDIR, "certifier-certs")
         Setup.Copy(self.certPathSrc, self.certPathDest)
         Setup.MakeDir(os.path.join(self.certPathDest, 'store'))
+        self.ts.Setup.Lambda(lambda: makeCertifierCertsWritable(self.certPathDest))
+        self.ts.chownForATSProcess(self.certPathDest)
+        self.ts.chownForATSProcess(os.path.join(self.certPathDest, 'store'))
+        self.ts.chownForATSProcess(os.path.join(self.certPathDest, 'ca-serial.txt'))
         self.ts.Disk.records_config.update(
             {
                 "proxy.config.diags.debug.enabled": 1,
@@ -121,6 +131,10 @@ class ReuseExistingCertTest:
         self.certPathDest = os.path.join(self.ts.Variables.CONFIGDIR, "certifier-certs")
         Setup.Copy(self.certPathSrc, self.certPathDest)
         Setup.MakeDir(os.path.join(self.certPathDest, 'store'))
+        self.ts.Setup.Lambda(lambda: makeCertifierCertsWritable(self.certPathDest))
+        self.ts.chownForATSProcess(self.certPathDest)
+        self.ts.chownForATSProcess(os.path.join(self.certPathDest, 'store'))
+        self.ts.chownForATSProcess(os.path.join(self.certPathDest, 'ca-serial.txt'))
         self.ts.Disk.records_config.update(
             {
                 "proxy.config.diags.debug.enabled": 1,
@@ -172,6 +186,10 @@ class UnsafeSniTest:
         self.certPathDest = os.path.join(self.ts.Variables.CONFIGDIR, "certifier-certs")
         Setup.Copy(self.certPathSrc, self.certPathDest)
         Setup.MakeDir(os.path.join(self.certPathDest, 'store'))
+        self.ts.Setup.Lambda(lambda: makeCertifierCertsWritable(self.certPathDest))
+        self.ts.chownForATSProcess(self.certPathDest)
+        self.ts.chownForATSProcess(os.path.join(self.certPathDest, 'store'))
+        self.ts.chownForATSProcess(os.path.join(self.certPathDest, 'ca-serial.txt'))
         self.ts.Disk.records_config.update(
             {
                 "proxy.config.diags.debug.enabled": 1,
@@ -229,6 +247,10 @@ class NoSniTest:
         self.certPathDest = os.path.join(self.ts.Variables.CONFIGDIR, "certifier-certs")
         Setup.Copy(self.certPathSrc, self.certPathDest)
         Setup.MakeDir(os.path.join(self.certPathDest, 'store'))
+        self.ts.Setup.Lambda(lambda: makeCertifierCertsWritable(self.certPathDest))
+        self.ts.chownForATSProcess(self.certPathDest)
+        self.ts.chownForATSProcess(os.path.join(self.certPathDest, 'store'))
+        self.ts.chownForATSProcess(os.path.join(self.certPathDest, 'ca-serial.txt'))
         self.ts.Disk.records_config.update(
             {
                 "proxy.config.diags.debug.enabled": 1,

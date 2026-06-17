@@ -62,6 +62,7 @@ class LogFilenamesTest:
         '''
         self._ts_name = f"ts{LogFilenamesTest.__ts_counter}"
         LogFilenamesTest.__ts_counter += 1
+        self._diags_log_to_stream = log_data.get('diags') in ('stdout', 'stderr')
         self.ts = Test.MakeATSProcess(self._ts_name, use_traffic_out=False, log_data=log_data)
         self.ts.Disk.records_config.update(
             {
@@ -159,8 +160,14 @@ class LogFilenamesTest:
         '''
 
         diags_path = self.ts.Disk.diags_log.AbsPath
+        diags_expression = "Traffic Server is fully initialized"
+        if self._diags_log_to_stream:
+            # The stream can contain diags, error log, and custom log output
+            # concurrently. Match the diagnostic prefix rather than requiring
+            # the full line to be contiguous.
+            diags_expression = r'traffic_server NOTE:'
         self.ts.Disk.diags_log.Content += Testers.ContainsExpression(
-            "Traffic Server is fully initialized", f"{diags_path} should contain traffic_server diag messages")
+            diags_expression, f"{diags_path} should contain traffic_server diag messages")
 
         error_log_path = self.ts.Disk.error_log.AbsPath
         self.ts.Disk.error_log.Content += Testers.ContainsExpression(

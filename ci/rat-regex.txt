@@ -26,6 +26,7 @@
 .*\.yaml$
 .*\.gold$
 ^\.gitignore$
+^\.git$
 ^\.gitmodules$
 ^\.perltidyrc$
 ^\.indent.pro$
@@ -71,6 +72,12 @@ port\.h
 ^yamlcpp$
 ^systemtap$
 ^swoc$
+^highway$
+^FindLZ4[.]cmake$
+^FindZSTD[.]cmake$
+(^|.*/)cmake/FindLZ4[.]cmake$
+(^|.*/)cmake/FindZSTD[.]cmake$
+(^|.*/)lib/highway(/.*)?$
 ^tests/gold_tests/autest-site/min_cfg$
 ^clang-tidy.conf$
 ^build.*$

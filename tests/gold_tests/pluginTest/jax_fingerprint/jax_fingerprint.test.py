@@ -180,6 +180,10 @@ class JaxFingerprintTest:
         '''Configure Traffic Server and its plugin / remap rules.'''
         name = f'ts{JaxFingerprintTest._ts_counter}'
         self._ts = Test.MakeATSProcess(name, enable_cache=False, enable_tls=True)
+        # This process is Test-scoped so the following await TestRun can
+        # verify its plugin log. Let AuTest tear it down at the end of the
+        # test; the client and await TestRuns keep their own timeouts.
+        self._ts.TimeOut.Clear()
         JaxFingerprintTest._ts_counter += 1
 
         self._ts.addDefaultSSLFiles()

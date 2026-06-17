@@ -48,7 +48,7 @@ function main() {
   CURL=${CURL:-curl}
 
   # Default to sha256sum, but honor the env variable just in case
-  if [ $(which sha256sum) ] ; then
+  if command -v sha256sum >/dev/null 2>&1 ; then
     SHASUM=${SHASUM:-sha256sum}
   else
     SHASUM=${SHASUM:-shasum -a 256}

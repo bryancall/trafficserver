@@ -38,10 +38,11 @@ orig_replay_file = os.path.join(Test.TestDirectory, replay_file)
 old_replay_content = open(orig_replay_file).read()
 new_replay_content = old_replay_content.replace('{server_port}', str(server_ramp.Variables.http_port))
 # There's no need to delete temp_replay because it will be cleaned up with the TestDirectory.
-temp_replay = tempfile.NamedTemporaryFile(dir=Test.RunDirectory, delete=False)
-# Reference this new replay file for all other TestRun processes.
-replay_file = temp_replay.name
-open(replay_file, 'w').write(new_replay_content)
+with tempfile.NamedTemporaryFile(dir=Test.RunDirectory, delete=False, mode='w') as temp_replay:
+    # Reference this new replay file for all other TestRun processes.
+    replay_file = temp_replay.name
+    temp_replay.write(new_replay_content)
+os.chmod(replay_file, 0o644)
 
 tr = Test.TxnBoxTestAndRun(
     "Ramping",

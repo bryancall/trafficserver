@@ -112,11 +112,13 @@ def makeTestCase(redirectTarget, expectedAction, scenario):
         tr.Processes.Default.StartBefore(dns)
 
     if config not in trafficservers:
-        trafficservers[config] = Test.MakeATSProcess('ts_{0}'.format(normConfig), enable_cache=False)
-        trafficservers[config].Disk.records_config.update(
+        ts = Test.MakeATSProcess('ts_{0}'.format(normConfig), enable_cache=False)
+        trafficservers[config] = ts
+        ts.Disk.records_config.update(
             {
                 'proxy.config.diags.debug.enabled': 1,
                 'proxy.config.diags.debug.tags': 'http|dns|redirect',
+                'proxy.config.http.server_ports': str(ts.Variables.port),
                 'proxy.config.http.number_of_redirections': 1,
                 'proxy.config.dns.nameservers': '127.0.0.1:{0}'.format(dns.Variables.Port),
                 'proxy.config.dns.resolv_conf': 'NULL',

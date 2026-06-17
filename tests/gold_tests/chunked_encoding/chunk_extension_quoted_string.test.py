@@ -57,7 +57,8 @@ class ChunkExtensionQuotedStringTest:
         # and the origin's SECOND-ENDPOINT body would reach the client (two
         # responses). Keying on the smuggled body is deterministic; 10.0.x may
         # close without a response while newer branches may generate an error.
-        tr.Processes.Default.Streams.stdout += Testers.ContainsExpression("responses=[01]", "the client must get at most one response")
+        tr.Processes.Default.Streams.stdout += Testers.ContainsExpression(
+            "responses=[01]", "the client must get at most one response")
         tr.Processes.Default.Streams.stdout += Testers.ExcludesExpression(
             "SECOND-ENDPOINT", "the embedded GET must not be smuggled to the origin")
         tr.StillRunningAfter = self._server
