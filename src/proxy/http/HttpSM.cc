@@ -3068,11 +3068,23 @@ HttpSM::setup_tunnel_handler_trailer(HttpTunnelProducer *p)
 
   SMDbg(dbg_ctl_http, "Wait for the trailing header");
 
+  ProxyTransaction *ua_txn = _ua.get_txn();
+  if (!ua_txn) {
+    tunnel.local_finish_all(p);
+    return;
+  }
+
+  if (!ua_txn->can_send_h2_trailer()) {
+    SMDbg(dbg_ctl_http, "User agent transaction cannot send HTTP/2 trailers; dropping the origin trailer");
+    tunnel.local_finish_all(p);
+    return;
+  }
+  // Mark this before the body tunnel completes so HTTP/2 does not send END_STREAM
+  // on the final DATA frame.
+  ua_txn->set_expect_send_trailer();
+
   // Swap out the default hander to set up the new tunnel for the trailer exchange.
   HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::tunnel_handler_trailer);
-  if (_ua.get_txn()) {
-    _ua.get_txn()->set_expect_send_trailer();
-  }
   tunnel.local_finish_all(p);
 }
 
@@ -3095,33 +3107,46 @@ HttpSM::tunnel_handler_trailer(int event, void *data)
   // Set up a new tunnel to transport the trailing header to the UA
   HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::tunnel_handler);
 
+  ProxyTransaction *ua_txn        = _ua.get_txn();
+  HttpVCTableEntry *ua_entry      = _ua.get_entry();
+  IOBufferReader   *server_reader = server_txn ? server_txn->get_remote_reader() : nullptr;
+  if (!ua_txn || !ua_entry || !ua_entry->vc || !server_reader || !server_entry || !server_entry->vc) {
+    if (server_reader) {
+      server_reader->consume(server_reader->read_avail());
+    }
+    SMDbg(dbg_ctl_http, "Cannot set up trailer tunnel; dropping the origin trailer");
+    return tunnel_handler(event, data);
+  }
+
+  if (!ua_txn->expect_send_trailer()) {
+    if (!ua_txn->can_send_h2_trailer()) {
+      server_reader->consume(server_reader->read_avail());
+      SMDbg(dbg_ctl_http, "User agent transaction cannot send HTTP/2 trailers; dropping the origin trailer");
+      return tunnel_handler(event, data);
+    }
+    ua_txn->set_expect_send_trailer();
+  }
+
   MIOBuffer      *trailer_buffer = new_MIOBuffer(HTTP_HEADER_BUFFER_SIZE_INDEX);
   IOBufferReader *buf_start      = trailer_buffer->alloc_reader();
 
   size_t nbytes      = INT64_MAX;
-  int    start_bytes = trailer_buffer->write(server_txn->get_remote_reader(), server_txn->get_remote_reader()->read_avail());
-  server_txn->get_remote_reader()->consume(start_bytes);
+  int    start_bytes = trailer_buffer->write(server_reader, server_reader->read_avail());
+  server_reader->consume(start_bytes);
   // The server has already sent all it has
   if (server_txn->is_read_closed()) {
     nbytes = start_bytes;
   }
-  // Signal the _ua.get_txn() to get ready for a trailer
-  if (_ua.get_entry() && _ua.get_entry()->vc) {
-    _ua.get_txn()->set_expect_send_trailer();
-    tunnel.deallocate_buffers();
-    tunnel.reset();
-    HttpTunnelProducer *p = tunnel.add_producer(server_entry->vc, nbytes, buf_start, &HttpSM::tunnel_handler_trailer_server,
-                                                HT_HTTP_SERVER, "http server trailer");
-    tunnel.add_consumer(_ua.get_entry()->vc, server_entry->vc, &HttpSM::tunnel_handler_trailer_ua, HT_HTTP_CLIENT,
-                        "user agent trailer");
+  tunnel.deallocate_buffers();
+  tunnel.reset();
+  HttpTunnelProducer *p = tunnel.add_producer(server_entry->vc, nbytes, buf_start, &HttpSM::tunnel_handler_trailer_server,
+                                              HT_HTTP_SERVER, "http server trailer");
+  tunnel.add_consumer(ua_entry->vc, server_entry->vc, &HttpSM::tunnel_handler_trailer_ua, HT_HTTP_CLIENT, "user agent trailer");
 
-    _ua.get_entry()->in_tunnel = true;
-    server_entry->in_tunnel    = true;
+  ua_entry->in_tunnel     = true;
+  server_entry->in_tunnel = true;
 
-    tunnel.tunnel_run(p);
-  } else {
-    (this->*default_handler)(HTTP_TUNNEL_EVENT_DONE, &tunnel);
-  }
+  tunnel.tunnel_run(p);
 
   return 0;
 }
@@ -3791,7 +3816,9 @@ HttpSM::tunnel_handler_ua(int event, HttpTunnelConsumer *c)
     break;
   }
 
-  if (event == VC_EVENT_WRITE_COMPLETE && server_txn && server_txn->expect_receive_trailer()) {
+  ProxyTransaction *ua_txn = _ua.get_txn();
+  if (event == VC_EVENT_WRITE_COMPLETE && server_txn && server_txn->expect_receive_trailer() && ua_txn &&
+      ua_txn->expect_send_trailer()) {
     // Don't shutdown if we are still expecting a trailer
   } else if (close_connection) {
     // If the client could be pipelining or is doing a POST, we need to
@@ -4724,6 +4751,11 @@ HttpSM::do_hostdb_lookup()
 
   // If directed to not look up fqdns then mark as resolved
   if (t_state.txn_conf->no_dns_forward_to_parent && t_state.parent_result.result == PARENT_UNDEFINED) {
+    // resolved_p documents that dns_info.addr holds a valid resolved address.
+    // We are not actually resolving anything here, so set addr to INADDR_ANY
+    // so the ats_is_ip_any check in HttpTransact::OSDNSLookup produces a
+    // clean Bad Request response rather than reusing leftover State data.
+    ats_ip4_set(&t_state.dns_info.addr, INADDR_ANY, 0);
     t_state.dns_info.resolved_p = true;
     call_transact_and_set_next_state(nullptr);
     return;
@@ -5306,7 +5338,7 @@ HttpSM::do_cache_lookup_and_read()
 }
 
 void
-HttpSM::do_cache_delete_all_alts(Continuation *cont)
+HttpSM::do_cache_delete_all_alts()
 {
   // Do not delete a non-existent object.
   ink_assert(t_state.cache_info.object_read);
@@ -5316,9 +5348,7 @@ HttpSM::do_cache_delete_all_alts(Continuation *cont)
   HttpCacheKey key;
   Cache::generate_key(&key, t_state.cache_info.lookup_url, t_state.txn_conf->cache_ignore_query,
                       t_state.txn_conf->cache_generation_number);
-  pending_action = cacheProcessor.remove(cont, &key);
-
-  return;
+  cacheProcessor.remove(nullptr, &key);
 }
 
 inline void
@@ -8337,7 +8367,12 @@ HttpSM::set_next_state()
       break;
     } else if (t_state.dns_info.looking_up == ResolveInfo::ORIGIN_SERVER && t_state.txn_conf->no_dns_forward_to_parent &&
                t_state.parent_result.result != PARENT_UNDEFINED) {
-      t_state.dns_info.resolved_p = true; // seems dangerous - where's the IP address?
+      // We claim resolved here so the SM does not stall on origin DNS, but no
+      // address has been obtained. Set addr to INADDR_ANY so the
+      // ats_is_ip_any guard in HttpTransact::OSDNSLookup produces a clean
+      // Bad Request rather than reusing leftover State data.
+      ats_ip4_set(&t_state.dns_info.addr, INADDR_ANY, 0);
+      t_state.dns_info.resolved_p = true;
       call_transact_and_set_next_state(nullptr);
       break;
     } else if (t_state.dns_info.resolved_p) {
@@ -8549,7 +8584,7 @@ HttpSM::set_next_state()
     // Nuke all the alternates since this is mostly likely
     //   the result of a delete method
     cache_sm.end_both();
-    do_cache_delete_all_alts(nullptr);
+    do_cache_delete_all_alts();
 
     release_server_session();
     t_state.api_next_action = HttpTransact::SM_ACTION_API_SEND_RESPONSE_HDR;

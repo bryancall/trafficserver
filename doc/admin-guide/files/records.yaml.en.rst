@@ -969,6 +969,10 @@ uds-group
 .. note::
 
    These are the ports on the *origin server*, not |TS| :ts:cv:`proxy ports <proxy.config.http.server_ports>`.
+   This setting is not a destination host or address policy. Use outbound rules in
+   :file:`ip_allow.yaml` to control which destination IP addresses may be used for ``CONNECT``
+   tunnels. The default :file:`ip_allow.yaml` denies ``CONNECT`` tunnels to unspecified,
+   loopback, private, link-local, and IPv4-mapped IPv6 destination ranges.
 
 
 .. ts:cv:: CONFIG proxy.config.http.forward_connect_method INT 0
@@ -1128,6 +1132,10 @@ uds-group
    <https://www.rfc-editor.org/rfc/rfc9112.html#name-chunked-trailer-section>`_
    for details about chunked trailers. By default, this option is enabled
    and therefore |TS| will drop chunked trailers.
+
+   This option controls HTTP/1.1 chunked trailer handling. HTTP/2 origin
+   response trailers are not converted to HTTP/1.1 chunked trailers, and |TS|
+   drops them when the client connection is HTTP/1.x.
 
 .. ts:cv:: CONFIG proxy.config.http.strict_chunk_parsing INT 1
    :reloadable:
@@ -1443,6 +1451,13 @@ uds-group
    Controls the maximum size, in bytes, of an HTTP header field in requests. Headers
    in a request with the sum of their name and value that exceed this size will cause the
    entire request to be treated as invalid and rejected by the proxy.
+
+   A header field name and value are each stored with a 16-bit length, so each is
+   limited to 65535 bytes (the maximum a 16-bit length can hold) regardless of this
+   setting. A value greater than 65535 in records.yaml fails validation and the
+   default is used; a value set at runtime via :program:`traffic_ctl` is clamped to
+   65535. Either way an individual field name or value that exceeds the limit is
+   rejected rather than truncated.
 
 .. ts:cv:: CONFIG proxy.config.http.request_header_max_size INT 32768
    :overridable:

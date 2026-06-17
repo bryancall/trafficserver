@@ -93,6 +93,33 @@ private:
   _MatchDataPtr _match_data;
 };
 
+/// @brief Wrapper for PCRE2 match context.
+class RegexMatchContext
+{
+  friend class Regex;
+
+public:
+  RegexMatchContext();
+  RegexMatchContext(RegexMatchContext const &orig);
+  RegexMatchContext &operator=(RegexMatchContext const &orig);
+  RegexMatchContext(RegexMatchContext &&that) noexcept;
+  RegexMatchContext &operator=(RegexMatchContext &&other) noexcept;
+  ~RegexMatchContext();
+
+  /** Limits the amount of backtracking that can take place.
+   * Any regex exec call that fails will return PCRE2_ERROR_MATCHLIMIT(-47).
+   */
+  void set_match_limit(uint32_t limit);
+
+private:
+  struct _MatchContext;
+  struct _MatchContextPtr {
+    void *_ptr = nullptr;
+  };
+
+  _MatchContextPtr _match_context;
+};
+
 /// @brief Wrapper for PCRE2 regular expression.
 class Regex
 {
@@ -146,6 +173,7 @@ public:
    * be a multiple of 3 and at least three times the number of desired capture groups.
    */
   int exec(std::string_view subject, RegexMatches &matches, uint32_t flags = 0) const;
+  int exec(std::string_view subject, RegexMatches &matches, uint32_t flags, RegexMatchContext const *matchContext) const;
 
   /// @return The number of capture groups in the compiled pattern.
   int get_capture_count();
@@ -162,6 +190,7 @@ private:
     void *_ptr = nullptr;
   };
   _CodePtr _code;
+  bool     _full_match = false;
 };
 
 /** Deterministic Finite state Automata container.

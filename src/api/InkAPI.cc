@@ -1620,7 +1620,9 @@ TSMimeFieldValueGet(TSMBuffer /* bufp ATS_UNUSED */, TSMLoc field_obj, int idx, 
   }
 }
 
-static void
+// Returns false when the value exceeds the uint16_t field-length limit and was
+// rejected by mime_field_value_set, so callers can surface TS_ERROR.
+static bool
 TSMimeFieldValueSet(TSMBuffer bufp, TSMLoc field_obj, int idx, const char *value, int length)
 {
   MIMEFieldSDKHandle *handle = reinterpret_cast<MIMEFieldSDKHandle *>(field_obj);
@@ -1632,9 +1634,9 @@ TSMimeFieldValueSet(TSMBuffer bufp, TSMLoc field_obj, int idx, const char *value
 
   if (idx >= 0) {
     mime_field_value_set_comma_val(heap, handle->mh, handle->field_ptr, idx, value, length);
-  } else {
-    mime_field_value_set(heap, handle->mh, handle->field_ptr, value, length, true);
+    return true;
   }
+  return mime_field_value_set(heap, handle->mh, handle->field_ptr, value, length, true);
 }
 
 static void
@@ -1862,8 +1864,14 @@ TSMimeHdrFieldCreateNamed(TSMBuffer bufp, TSMLoc mh_mloc, const char *name, int 
   MIMEHdrImpl        *mh   = _hdr_mloc_to_mime_hdr_impl(mh_mloc);
   HdrHeap            *heap = ((reinterpret_cast<HdrHeapSDKHandle *>(bufp))->m_heap);
   MIMEFieldSDKHandle *h    = sdk_alloc_field_handle(bufp, mh);
-  h->field_ptr             = mime_field_create_named(heap, mh, name, name_len);
-  *locp                    = reinterpret_cast<TSMLoc>(h);
+  h->field_ptr = mime_field_create_named(heap, mh, name, name_len);
+  if (h->field_ptr == nullptr) {
+    // The name exceeds the uint16_t field-length limit; nothing was created.
+    sdk_free_field_handle(bufp, h);
+    *locp = nullptr;
+    return TS_ERROR;
+  }
+  *locp = reinterpret_cast<TSMLoc>(h);
   return TS_SUCCESS;
 }
 
@@ -2067,12 +2075,14 @@ TSMimeHdrFieldNameSet(TSMBuffer bufp, TSMLoc hdr, TSMLoc field, const char *name
     mime_hdr_field_detach(handle->mh, handle->field_ptr, false);
   }
 
-  handle->field_ptr->name_set(heap, handle->mh, name, length);
+  bool const stored = handle->field_ptr->name_set(heap, handle->mh, name, length);
 
   if (attached) {
     mime_hdr_field_attach(handle->mh, handle->field_ptr, 1, nullptr);
   }
-  return TS_SUCCESS;
+  // A rejected oversized name leaves the field's prior name intact; report the
+  // failure so the plugin knows the set did not take effect.
+  return stored ? TS_SUCCESS : TS_ERROR;
 }
 
 TSReturnCode
@@ -2222,8 +2232,7 @@ TSMimeHdrFieldValueStringSet(TSMBuffer bufp, TSMLoc hdr, TSMLoc field, int idx, 
     length = strlen(value);
   }
 
-  TSMimeFieldValueSet(bufp, field, idx, value, length);
-  return TS_SUCCESS;
+  return TSMimeFieldValueSet(bufp, field, idx, value, length) ? TS_SUCCESS : TS_ERROR;
 }
 
 TSReturnCode
@@ -6578,7 +6587,8 @@ TSHttpTxnRedirectUrlSet(TSHttpTxn txnp, const char *url, const int url_len)
   sm->redirect_url       = const_cast<char *>(url);
   sm->redirect_url_len   = url_len;
   sm->enable_redirection = true;
-  sm->redirection_tries  = 0;
+  // Don't reset HttpSM::redirection_tries here: a per-hop reset defeats the number_of_redirections
+  // limit that HttpSM enforces, allowing an unbounded redirect chain.
 
   // Make sure we allow for at least one redirection.
   if (sm->t_state.txn_conf->number_of_redirections <= 0) {

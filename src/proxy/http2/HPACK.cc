@@ -431,7 +431,6 @@ encode_literal_header_field_with_indexed_name(uint8_t *buf_start, const uint8_t 
 
   switch (type) {
   case HpackField::INDEXED_LITERAL:
-    indexing_table.add_header_field(header);
     prefix = 6;
     flag   = 0x40;
     break;
@@ -468,6 +467,11 @@ encode_literal_header_field_with_indexed_name(uint8_t *buf_start, const uint8_t 
   }
   p += len;
 
+  // Encoded successfully; update the dynamic table.
+  if (type == HpackField::INDEXED_LITERAL) {
+    indexing_table.add_header_field(header);
+  }
+
   Dbg(dbg_ctl_hpack_encode, "Encoded field: %d: %.*s", index, static_cast<int>(header.value.size()), header.value.data());
   return p - buf_start;
 }
@@ -484,7 +488,6 @@ encode_literal_header_field_with_new_name(uint8_t *buf_start, const uint8_t *buf
 
   switch (type) {
   case HpackField::INDEXED_LITERAL:
-    indexing_table.add_header_field(header);
     flag = 0x40;
     break;
   case HpackField::NOINDEX_LITERAL:
@@ -515,6 +518,11 @@ encode_literal_header_field_with_new_name(uint8_t *buf_start, const uint8_t *buf
   }
 
   p += len;
+
+  // Encoded successfully; update the dynamic table.
+  if (type == HpackField::INDEXED_LITERAL) {
+    indexing_table.add_header_field(header);
+  }
 
   Dbg(dbg_ctl_hpack_encode, "Encoded field: %.*s: %.*s", static_cast<int>(header.name.size()), header.name.data(),
       static_cast<int>(header.value.size()), header.value.data());
@@ -627,9 +635,12 @@ decode_literal_header_field(MIMEFieldWrapper &header, const uint8_t *buf_start, 
       }
     }
 
-    p += len;
-    header.name_set(name_str, name_str_len);
+    p                += len;
+    bool name_stored  = header.name_set(name_str, name_str_len);
     indexing_table.arena.str_free(name_str);
+    if (!name_stored) {
+      return HPACK_ERROR_COMPRESSION_ERROR;
+    }
   }
 
   // Decode header field value
@@ -641,9 +652,12 @@ decode_literal_header_field(MIMEFieldWrapper &header, const uint8_t *buf_start, 
     return HPACK_ERROR_COMPRESSION_ERROR;
   }
 
-  p += len;
-  header.value_set(value_str, value_str_len);
+  p                 += len;
+  bool value_stored  = header.value_set(value_str, value_str_len);
   indexing_table.arena.str_free(value_str);
+  if (!value_stored) {
+    return HPACK_ERROR_COMPRESSION_ERROR;
+  }
 
   // Incremental Indexing adds header to header table as new entry
   if (isIncremental) {
@@ -785,12 +799,13 @@ hpack_encode_header_block(HpackIndexingTable &indexing_table, uint8_t *out_buf, 
 
   // Update dynamic table size
   if (maximum_table_size >= 0) {
-    indexing_table.update_maximum_size(maximum_table_size);
     int64_t written = encode_dynamic_table_size_update(cursor, out_buf_end, maximum_table_size);
     if (written == HPACK_ERROR_COMPRESSION_ERROR) {
       return HPACK_ERROR_COMPRESSION_ERROR;
     }
     cursor += written;
+    // Encoded successfully; update the dynamic table.
+    indexing_table.update_maximum_size(maximum_table_size);
   }
 
   for (auto &field : *hdr) {

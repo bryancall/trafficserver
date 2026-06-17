@@ -27,11 +27,27 @@ using namespace std::string_view_literals;
 #include "tscore/Diags.h"
 #include "tsutil/PostScript.h"
 
+#include "proxy/http/HttpConfig.h"
 #include "proxy/http/HttpTransact.h"
 #include "proxy/http/remap/RemapProcessor.h"
 #include "records/RecordsConfig.h"
 
 #include <catch2/catch_test_macros.hpp>
+
+namespace
+{
+MIMEField *
+find_field(HTTPHdr &hdr, std::string_view name)
+{
+  return hdr.field_find(name.data(), static_cast<int>(name.size()));
+}
+
+MIMEField *
+create_field(HTTPHdr &hdr, std::string_view name)
+{
+  return hdr.field_create(name.data(), static_cast<int>(name.size()));
+}
+} // namespace
 
 TEST_CASE("HttpTransact", "[http]")
 {
@@ -278,6 +294,171 @@ TEST_CASE("HttpTransact", "[http]")
       CHECK(field->has_dups() == true);
     }
 
+    SECTION("Connection-named header from 304 is not merged")
+    {
+      HTTPHdr        cached_headers;
+      HTTPHdr        response_headers;
+      ts::PostScript cached_headers_defer([&]() -> void { cached_headers.destroy(); });
+      ts::PostScript response_headers_defer([&]() -> void { response_headers.destroy(); });
+
+      MIMEField *field;
+
+      struct header {
+        std::string_view name;
+        std::string_view value;
+      };
+
+      struct header cached[] = {
+        {"AAA", "111"},
+        {"BBB", "222"},
+      };
+      struct header response[] = {
+        {"Connection", "X-Evil"  },
+        {"X-Evil",     "injected"},
+        {"CCC",        "333"     },
+      };
+
+      cached_headers.create(HTTP_TYPE_RESPONSE);
+      for (auto &&entry : cached) {
+        field = create_field(cached_headers, entry.name);
+        cached_headers.field_attach(field);
+        cached_headers.field_value_set(field, entry.value.data(), entry.value.length());
+      }
+
+      response_headers.create(HTTP_TYPE_RESPONSE);
+      for (auto &&entry : response) {
+        field = create_field(response_headers, entry.name);
+        response_headers.field_attach(field);
+        response_headers.field_value_set(field, entry.value.data(), entry.value.length());
+      }
+
+      HttpTransact::merge_response_header_with_cached_header(&cached_headers, &response_headers);
+
+      CHECK(cached_headers.fields_count() == 3);
+
+      field = find_field(cached_headers, "Connection"sv);
+      CHECK(field == nullptr);
+
+      field = find_field(cached_headers, "X-Evil"sv);
+      CHECK(field == nullptr);
+
+      field = find_field(cached_headers, "CCC"sv);
+      REQUIRE(field != nullptr);
+      auto str{field->value_get()};
+      CHECK(str == "333"sv);
+      CHECK(field->has_dups() == false);
+    }
+
+    SECTION("Multiple Connection tokens are all skipped")
+    {
+      HTTPHdr        cached_headers;
+      HTTPHdr        response_headers;
+      ts::PostScript cached_headers_defer([&]() -> void { cached_headers.destroy(); });
+      ts::PostScript response_headers_defer([&]() -> void { response_headers.destroy(); });
+
+      MIMEField *field;
+
+      struct header {
+        std::string_view name;
+        std::string_view value;
+      };
+
+      struct header cached[] = {
+        {"AAA", "111"},
+      };
+      struct header response[] = {
+        {"Connection", "X-Foo, X-Bar"},
+        {"X-Foo",      "a"           },
+        {"X-Bar",      "b"           },
+        {"DDD",        "444"         },
+      };
+
+      cached_headers.create(HTTP_TYPE_RESPONSE);
+      for (auto &&entry : cached) {
+        field = create_field(cached_headers, entry.name);
+        cached_headers.field_attach(field);
+        cached_headers.field_value_set(field, entry.value.data(), entry.value.length());
+      }
+
+      response_headers.create(HTTP_TYPE_RESPONSE);
+      for (auto &&entry : response) {
+        field = create_field(response_headers, entry.name);
+        response_headers.field_attach(field);
+        response_headers.field_value_set(field, entry.value.data(), entry.value.length());
+      }
+
+      HttpTransact::merge_response_header_with_cached_header(&cached_headers, &response_headers);
+
+      CHECK(cached_headers.fields_count() == 2);
+
+      field = find_field(cached_headers, "X-Foo"sv);
+      CHECK(field == nullptr);
+
+      field = find_field(cached_headers, "X-Bar"sv);
+      CHECK(field == nullptr);
+
+      field = find_field(cached_headers, "DDD"sv);
+      REQUIRE(field != nullptr);
+      auto str{field->value_get()};
+      CHECK(str == "444"sv);
+      CHECK(field->has_dups() == false);
+    }
+
+    SECTION("Connection: TE keeps cached TE and merges normal headers")
+    {
+      HTTPHdr        cached_headers;
+      HTTPHdr        response_headers;
+      ts::PostScript cached_headers_defer([&]() -> void { cached_headers.destroy(); });
+      ts::PostScript response_headers_defer([&]() -> void { response_headers.destroy(); });
+
+      MIMEField *field;
+
+      struct header {
+        std::string_view name;
+        std::string_view value;
+      };
+
+      struct header cached[] = {
+        {"AAA", "111"     },
+        {"TE",  "trailers"},
+      };
+      struct header response[] = {
+        {"Connection", "TE"      },
+        {"TE",         "trailers"},
+        {"BBB",        "222"     },
+      };
+
+      cached_headers.create(HTTP_TYPE_RESPONSE);
+      for (auto &&entry : cached) {
+        field = create_field(cached_headers, entry.name);
+        cached_headers.field_attach(field);
+        cached_headers.field_value_set(field, entry.value.data(), entry.value.length());
+      }
+
+      response_headers.create(HTTP_TYPE_RESPONSE);
+      for (auto &&entry : response) {
+        field = create_field(response_headers, entry.name);
+        response_headers.field_attach(field);
+        response_headers.field_value_set(field, entry.value.data(), entry.value.length());
+      }
+
+      HttpTransact::merge_response_header_with_cached_header(&cached_headers, &response_headers);
+
+      CHECK(cached_headers.fields_count() == 3);
+
+      field = find_field(cached_headers, "TE"sv);
+      REQUIRE(field != nullptr);
+      auto str{field->value_get()};
+      CHECK(str == "trailers"sv);
+      CHECK(field->has_dups() == false);
+
+      field = find_field(cached_headers, "BBB"sv);
+      REQUIRE(field != nullptr);
+      str = field->value_get();
+      CHECK(str == "222"sv);
+      CHECK(field->has_dups() == false);
+    }
+
     SECTION("Have dup headers 2")
     {
       HTTPHdr        hdr1;
@@ -435,6 +616,7 @@ TEST_CASE("HttpTransact", "[http]")
       CHECK(str == "999"sv);
       CHECK(field->has_dups() == false);
     }
+
     SECTION("Response has superset")
     {
       HTTPHdr        cached_headers;
@@ -549,5 +731,58 @@ TEST_CASE("HttpTransact", "[http]")
       CHECK(field->has_dups() == false);
       ///////////////////////////////////////
     }
+  }
+
+  SECTION("HttpTransact::strip_at_headers removes duplicate internal headers")
+  {
+    static constexpr char raw_request[]         = "GET / HTTP/1.1\r\n"
+                                                  "Host: example.test\r\n"
+                                                  "@Ats-Internal: first\r\n"
+                                                  "X-Keep: ok\r\n"
+                                                  "@Ats-Internal: second\r\n"
+                                                  "@Another: third\r\n"
+                                                  "\r\n";
+    static constexpr char ats_internal_header[] = "@Ats-Internal";
+    static constexpr char another_header[]      = "@Another";
+    static constexpr char host_header[]         = "Host";
+    static constexpr char keep_header[]         = "X-Keep";
+
+    HTTPHdr        hdr;
+    ts::PostScript hdr_defer([&]() -> void { hdr.destroy(); });
+    HTTPParser     parser;
+
+    if (http_rsb.client_request_at_headers_stripped == nullptr) {
+      http_rsb.client_request_at_headers_stripped =
+        Metrics::Counter::createPtr("proxy.process.http.client_request_at_headers_stripped");
+    }
+    if (http_rsb.origin_response_at_headers_stripped == nullptr) {
+      http_rsb.origin_response_at_headers_stripped =
+        Metrics::Counter::createPtr("proxy.process.http.origin_response_at_headers_stripped");
+    }
+
+    hdr.create(HTTP_TYPE_REQUEST);
+    http_parser_init(&parser);
+
+    auto       *start = raw_request;
+    auto const *end   = raw_request + sizeof(raw_request) - 1;
+    ParseResult err;
+
+    while (true) {
+      err = hdr.parse_req(&parser, &start, end, true);
+      if (err != PARSE_RESULT_CONT) {
+        break;
+      }
+    }
+
+    REQUIRE(err == PARSE_RESULT_DONE);
+    HttpTransact::strip_at_headers(hdr, HttpTransact::AtHeaderSource::CLIENT_REQUEST, 1);
+
+    CHECK(hdr.field_find(ats_internal_header, sizeof(ats_internal_header) - 1) == nullptr);
+    CHECK(hdr.field_find(another_header, sizeof(another_header) - 1) == nullptr);
+    CHECK(hdr.field_find(host_header, sizeof(host_header) - 1) != nullptr);
+
+    MIMEField *field = hdr.field_find(keep_header, sizeof(keep_header) - 1);
+    REQUIRE(field != nullptr);
+    CHECK(field->value_get() == "ok"sv);
   }
 }

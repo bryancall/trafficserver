@@ -1077,8 +1077,12 @@ Http2ConnectionState::rcv_continuation_frame(const Http2Frame &frame)
                       "reset too frequent CONTINUATION frames");
   }
 
-  uint32_t header_blocks_offset  = stream->header_blocks_length;
-  stream->header_blocks_length  += payload_length;
+  uint32_t header_blocks_offset = stream->header_blocks_length;
+  if (http2_continuation_length_would_overflow(stream->header_blocks_length, payload_length)) {
+    return Http2Error(Http2ErrorClass::HTTP2_ERROR_CLASS_CONNECTION, Http2ErrorCode::HTTP2_ERROR_ENHANCE_YOUR_CALM,
+                      "header blocks length overflow");
+  }
+  stream->header_blocks_length += payload_length;
 
   // ATS advertises SETTINGS_MAX_HEADER_LIST_SIZE as a limit of total header blocks length. (Details in [RFC 7560] 10.5.1.)
   // Make it double to relax the limit in cases of 1) HPACK is used naively, or 2) Huffman Encoding generates large header blocks.
@@ -2480,6 +2484,11 @@ Http2ConnectionState::send_headers_frame(Http2Stream *stream)
   Http2ErrorCode result = http2_encode_header_blocks(send_hdr, buf, buf_len, &header_blocks_size, *(this->peer_hpack_handle),
                                                      peer_settings.get(HTTP2_SETTINGS_HEADER_TABLE_SIZE));
   if (result != Http2ErrorCode::HTTP2_ERROR_NO_ERROR) {
+    // The encoder may have mutated the dynamic table for fields written before
+    // the failure.  Rolling that back to keep other streams alive would be
+    // ideal but is non-trivial; close the connection instead so peer state
+    // cannot diverge.
+    this->_close_connection(result);
     return;
   }
 
@@ -2598,6 +2607,10 @@ Http2ConnectionState::send_push_promise_frame(Http2Stream *stream, URL &url, con
   Http2ErrorCode result = http2_encode_header_blocks(&hdr, buf, buf_len, &header_blocks_size, *(this->peer_hpack_handle),
                                                      peer_settings.get(HTTP2_SETTINGS_HEADER_TABLE_SIZE));
   if (result != Http2ErrorCode::HTTP2_ERROR_NO_ERROR) {
+    // See send_headers_frame: a partial encode can leave the dynamic table
+    // out of sync with the peer.  Close the connection rather than risk
+    // desync; rollback would be cleaner but is non-trivial.
+    this->_close_connection(result);
     return false;
   }
 
