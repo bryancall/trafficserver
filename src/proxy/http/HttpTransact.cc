@@ -21,6 +21,7 @@
   limitations under the License.
  */
 
+#include "proxy/hdrs/MIME.h"
 #include "proxy/http/HttpConfig.h"
 #include "tscore/ink_inet.h"
 #include "tsutil/ts_bw_format.h"

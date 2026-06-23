@@ -31,6 +31,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "proxy/hdrs/HTTP.h"
 #include "proxy/http2/HPACK.h"
 #include "proxy/hdrs/XPACK.h"
 
