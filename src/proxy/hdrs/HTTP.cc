@@ -1271,10 +1271,11 @@ validate_hdr_content_length(HdrHeap *heap, HTTPHdrImpl *hh)
     std::string_view value = content_length_field->value_get();
 
     // RFC 9110 section 8.6: Content-Length = 1*DIGIT
-    // RFC 9110 section 8.6 requires recipients to anticipate large decimal
-    // numerals and prevent integer conversion overflows.
-    // RFC 9112 section 6.3 treats an invalid Content-Length as an
-    // unrecoverable framing error.
+    // RFC 9110 section 8.6: "a recipient MUST anticipate potentially large
+    // decimal numerals and prevent parsing errors due to integer conversion
+    // overflows"
+    // RFC 9112 section 6.3: an invalid Content-Length is an unrecoverable
+    // framing error (request → 400, proxied response → 502).
     // from_chars rejects empty, non-digit, and overflow in one pass.
     int64_t cl;
     auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(), cl);

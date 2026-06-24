@@ -118,6 +118,7 @@ SNIConfigParams::get_property_config(const std::string &servername) const
   int                    ovector[OVECSIZE];
   int                    length = servername.length();
   for (auto &&item : next_hop_list) {
+    // Full-match required: prevent partial-match SNI policy bypass.
     if (pcre_exec(item.match.get(), nullptr, servername.c_str(), length, 0, 0, ovector, OVECSIZE) >= 0 && ovector[0] == 0 &&
         ovector[1] == length) {
       nps = &item.prop;
@@ -249,6 +250,9 @@ SNIConfigParams::get(std::string_view servername, in_port_t dest_incoming_port) 
       if (!is_port_in_the_ranges(retval.inbound_port_ranges, dest_incoming_port)) {
         continue;
       }
+      // Require the match to consume the full subject; otherwise partial
+      // matches like "example.com" against "example.com.evil" can bypass
+      // the SNI policy.
       if (ovector[0] != 0 || ovector[1] != length) {
         continue;
       }

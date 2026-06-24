@@ -51,6 +51,7 @@
 #else
 #include <pcre.h>
 #endif
+#include "tsutil/LocalBuffer.h"
 
 static const char *PLUGIN_NAME = "regex_remap";
 

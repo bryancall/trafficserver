@@ -1516,6 +1516,7 @@ HttpTunnel::producer_handler(int event, HttpTunnelProducer *p)
           if (c->write_vio->nbytes == INT64_MAX) {
             c->write_vio->nbytes = p->bytes_consumed - c->skip_bytes;
           }
+          Dbg(dbg_ctl_http_tunnel, "re-enable %s write_vio", c->name);
           c->write_vio->reenable();
         }
       }
