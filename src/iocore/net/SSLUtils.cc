@@ -1824,17 +1824,26 @@ SSLMultiCertConfigLoader::update_ssl_ctx(const std::string &secret_name)
       if (!ctx) {
         retval = false;
       } else {
-        // Address and default-context lookups are owned by the same policy, but
-        // are not part of the certificate CN/SAN name sets below.
-        for (unsigned i = 0; i < lookup->count(loadingctx.ctx_type); ++i) {
-          SSLCertContext *cc = lookup->get(i, loadingctx.ctx_type);
-          if (cc && cc->ctx_type == loadingctx.ctx_type && cc->userconfig.get() == policy_iter->get()) {
-            cc->setCtx(ctx);
+        if ((*policy_iter)->addr) {
+          SSLCertContext *cc = nullptr;
+          if (strcmp((*policy_iter)->addr, "*") == 0) {
+            this->_set_handshake_callbacks(ctx.get());
+            cc = lookup->find("*", loadingctx.ctx_type);
+          } else {
+            IpEndpoint ep;
+            if (ats_ip_pton((*policy_iter)->addr, &ep) == 0) {
+              cc = lookup->find(ep, loadingctx.ctx_type);
+            } else {
+              Error("'%s' is not a valid IPv4 or IPv6 address", (const char *)(*policy_iter)->addr);
+              retval = false;
+            }
           }
-        }
-        if ((*policy_iter)->addr && strcmp((*policy_iter)->addr, "*") == 0) {
-          lookup->setDefaultContext(ctx);
-          this->_set_handshake_callbacks(ctx.get());
+          if (cc && cc->userconfig.get() == policy_iter->get()) {
+            cc->setCtx(ctx);
+            if (strcmp((*policy_iter)->addr, "*") == 0) {
+              lookup->setDefaultContext(ctx);
+            }
+          }
         }
         for (auto const &name : common_names) {
           SSLCertContext *cc = lookup->find(name, loadingctx.ctx_type);

@@ -18,6 +18,7 @@ Test default server certificate updates through TSSslSecretSet/TSSslSecretUpdate
 #  limitations under the License.
 
 import os
+import re
 
 Test.Summary = '''
 Verify that secret updates refresh the default server SSL_CTX used without SNI.
@@ -27,22 +28,28 @@ Verify that secret updates refresh the default server SSL_CTX used without SNI.
 class TestDefaultSecretUpdate:
     '''Verify default server certificate updates through the secret API.'''
 
-    initial_cert = 'signed-bar.pem'
-    updated_cert = 'signed2-bar.pem'
-    key_file = 'signed-bar.key'
-    plugin = 'ssl_secret_load_test.so'
+    initial_cert: str = 'signed-bar.pem'
+    updated_cert: str = 'signed2-bar.pem'
+    key_file: str = 'signed-bar.key'
+    shadowed_cert: str = 'signed-foo.pem'
+    updated_shadowed_cert: str = 'signed2-foo.pem'
+    shadowed_key_file: str = 'signed-foo.key'
+    plugin: str = 'ssl_secret_load_test.so'
 
-    def __init__(self):
+    def __init__(self) -> None:
         '''Configure the ATS process, origin server, and test runs.'''
         self._configure_server()
         self._configure_traffic_server()
         self._add_initial_certificate_run()
         self._add_mtime_delay_run()
-        self._add_certificate_update_run()
-        self._add_secret_update_wait_run()
+        self._add_shadowed_certificate_update_run()
+        self._add_secret_update_wait_run(self.shadowed_cert)
+        self._add_unchanged_default_certificate_run()
+        self._add_default_certificate_update_run()
+        self._add_secret_update_wait_run(self.initial_cert)
         self._add_updated_certificate_run()
 
-    def _configure_server(self):
+    def _configure_server(self) -> 'Process':
         '''Configure the origin server.'''
         server = Test.MakeOriginServer('server')
         self._server = server
@@ -52,7 +59,7 @@ class TestDefaultSecretUpdate:
         server.addResponse('sessionlog.json', request_header, response_header)
         return server
 
-    def _configure_traffic_server(self):
+    def _configure_traffic_server(self) -> 'Process':
         '''Configure the Traffic Server process.'''
         ts = Test.MakeATSProcess('ts', enable_tls=True)
         self._ts = ts
@@ -60,12 +67,15 @@ class TestDefaultSecretUpdate:
         ts.addSSLfile(f'ssl/{self.initial_cert}')
         ts.addSSLfile(f'ssl/{self.updated_cert}')
         ts.addSSLfile(f'ssl/{self.key_file}')
+        ts.addSSLfile(f'ssl/{self.shadowed_cert}')
+        ts.addSSLfile(f'ssl/{self.updated_shadowed_cert}')
+        ts.addSSLfile(f'ssl/{self.shadowed_key_file}')
         Test.PrepareTestPlugin(os.path.join(Test.Variables.AtsTestPluginsDir, self.plugin), ts)
 
         ts.Disk.records_config.update(
             {
                 'proxy.config.diags.debug.enabled': 1,
-                'proxy.config.diags.debug.tags': 'ssl_secret_load_test|ssl|ssl_config_updateCTX',
+                'proxy.config.diags.debug.tags': 'ssl_secret_load_test',
                 'proxy.config.ssl.server.cert.path': f'{ts.Variables.SSLDir}/../',
                 'proxy.config.ssl.server.private_key.path': f'{ts.Variables.SSLDir}/../',
                 'proxy.config.exec_thread.autoconfig.scale': 1.0,
@@ -73,10 +83,11 @@ class TestDefaultSecretUpdate:
             })
 
         ts.Disk.ssl_multicert_config.AddLine(f'dest_ip=* ssl_cert_name={self.initial_cert} ssl_key_name={self.key_file}')
+        ts.Disk.ssl_multicert_config.AddLine(f'dest_ip=* ssl_cert_name={self.shadowed_cert} ssl_key_name={self.shadowed_key_file}')
         ts.Disk.remap_config.AddLine(f'map / http://127.0.0.1:{self._server.Variables.Port}')
         return ts
 
-    def _add_initial_certificate_run(self):
+    def _add_initial_certificate_run(self) -> 'TestRun':
         '''Verify the original default certificate before the secret update.'''
         tr = self._add_curl_run(
             'Initial default certificate',
@@ -86,9 +97,11 @@ class TestDefaultSecretUpdate:
             unexpected_description='Initial cert is not updated yet.')
         tr.Processes.Default.StartBefore(self._server)
         tr.Processes.Default.StartBefore(self._ts)
+        tr.Processes.Default.Streams.All += Testers.ContainsExpression(r'subject:.*CN=bar\.com', 'Default cert is bar.com.')
+        tr.Processes.Default.Streams.All += Testers.ExcludesExpression(r'subject:.*CN=foo\.com', 'Shadowed cert is not served.')
         return tr
 
-    def _add_mtime_delay_run(self):
+    def _add_mtime_delay_run(self) -> 'TestRun':
         '''Make the replacement certificate mtime differ from the original.'''
         tr = Test.AddTestRun('Make the cert mtime differ')
         tr.Processes.Default.Command = 'sleep 2'
@@ -96,27 +109,50 @@ class TestDefaultSecretUpdate:
         self._keep_processes_running(tr)
         return tr
 
-    def _add_certificate_update_run(self):
-        '''Replace the plugin backing certificate file.'''
-        tr = Test.AddTestRun('Update the plugin backing certificate')
+    def _add_shadowed_certificate_update_run(self) -> 'TestRun':
+        '''Replace the certificate for the shadowed wildcard policy.'''
+        tr = Test.AddTestRun('Update the shadowed wildcard certificate')
+        tr.Setup.CopyAs(f'ssl/{self.updated_shadowed_cert}', '.', f'{self._ts.Variables.SSLDir}/{self.shadowed_cert}')
+        tr.Processes.Default.Command = f'touch {self._ts.Variables.SSLDir}/{self.shadowed_cert}'
+        tr.Processes.Default.ReturnCode = 0
+        self._keep_processes_running(tr)
+        return tr
+
+    def _add_unchanged_default_certificate_run(self) -> 'TestRun':
+        '''Verify that refreshing a shadowed wildcard does not replace the default.'''
+        tr = self._add_curl_run(
+            'Default certificate unchanged after shadowed wildcard update',
+            expected_cn='signer.yahoo.com',
+            unexpected_cn='signer2.yahoo.com',
+            expected_description='Default cert still uses signer.',
+            unexpected_description='Shadowed wildcard cert did not become the default.')
+        tr.Processes.Default.Streams.All += Testers.ContainsExpression(r'subject:.*CN=bar\.com', 'Default cert is still bar.com.')
+        tr.Processes.Default.Streams.All += Testers.ExcludesExpression(
+            r'subject:.*CN=foo\.com', 'Shadowed foo.com cert is not served.')
+        return tr
+
+    def _add_default_certificate_update_run(self) -> 'TestRun':
+        '''Replace the plugin backing default certificate file.'''
+        tr = Test.AddTestRun('Update the default certificate')
         tr.Setup.CopyAs(f'ssl/{self.updated_cert}', '.', f'{self._ts.Variables.SSLDir}/{self.initial_cert}')
         tr.Processes.Default.Command = f'touch {self._ts.Variables.SSLDir}/{self.initial_cert}'
         tr.Processes.Default.ReturnCode = 0
         self._keep_processes_running(tr)
         return tr
 
-    def _add_secret_update_wait_run(self):
+    def _add_secret_update_wait_run(self, secret_name: str) -> 'TestRun':
         '''Wait for the test plugin to update the certificate secret.'''
-        tr = Test.AddTestRun('Wait for the secret update')
+        tr = Test.AddTestRun(f'Wait for the {secret_name} secret update')
         tr.Processes.Default.Command = 'echo awaiting secret update'
         tr.Processes.Default.ReturnCode = 0
         await_update = tr.Processes.Process('await_update', 'sleep 30')
-        await_update.Ready = When.FileContains(self._ts.Disk.traffic_out.Name, 'update cert for secret')
+        await_update.Ready = When.FileContains(
+            self._ts.Disk.traffic_out.Name, f'updated cert for secret .*{re.escape(secret_name)}')
         tr.Processes.Default.StartBefore(await_update)
         self._keep_processes_running(tr)
         return tr
 
-    def _add_updated_certificate_run(self):
+    def _add_updated_certificate_run(self) -> 'TestRun':
         '''Verify the updated default certificate after the secret update.'''
         return self._add_curl_run(
             'Updated default certificate',
@@ -125,18 +161,21 @@ class TestDefaultSecretUpdate:
             expected_description='Updated cert uses signer2.',
             unexpected_description='Updated cert no longer uses signer.')
 
-    def _add_curl_run(self, name, expected_cn, unexpected_cn, expected_description, unexpected_description):
+    def _add_curl_run(
+            self, name: str, expected_cn: str, unexpected_cn: str, expected_description: str,
+            unexpected_description: str) -> 'TestRun':
         '''Add a curl run against ATS without SNI.'''
         tr = Test.AddTestRun(name)
         self._keep_processes_running(tr)
         tr.MakeCurlCommand(
             f"-k -v --http1.1 -H 'host: doesnotmatter' https://127.0.0.1:{self._ts.Variables.ssl_port}/", ts=self._ts)
         tr.Processes.Default.ReturnCode = 0
-        tr.Processes.Default.Streams.All = Testers.ContainsExpression(f'issuer:.*CN={expected_cn}', expected_description)
-        tr.Processes.Default.Streams.All += Testers.ExcludesExpression(f'issuer:.*CN={unexpected_cn}', unexpected_description)
+        tr.Processes.Default.Streams.All = Testers.ContainsExpression(f'issuer:.*CN={re.escape(expected_cn)}', expected_description)
+        tr.Processes.Default.Streams.All += Testers.ExcludesExpression(
+            f'issuer:.*CN={re.escape(unexpected_cn)}', unexpected_description)
         return tr
 
-    def _keep_processes_running(self, tr):
+    def _keep_processes_running(self, tr: 'TestRun') -> None:
         '''Keep ATS and the origin server running after a TestRun.'''
         tr.StillRunningAfter = self._ts
         tr.StillRunningAfter = self._server

@@ -26,10 +26,12 @@
 #include "iocore/eventsystem/ConfigProcessor.h"
 #include "iocore/net/SSLTypes.h"
 #include "records/RecCore.h"
+#include "tsutil/Bravo.h"
 
 #include <set>
 #include <openssl/ssl.h>
 #include <mutex>
+#include <shared_mutex>
 #include <unordered_map>
 #include <utility>
 
@@ -134,8 +136,7 @@ struct SSLCertLookup : public ConfigInfo {
   SSLContextStorage *ssl_storage;
   SSLContextStorage *ec_storage;
 
-  mutable shared_SSL_CTX ssl_default;
-  bool                   is_valid = true;
+  bool is_valid = true;
 
   int insert(const char *name, SSLCertContext const &cc);
   int insert(const IpEndpoint &address, SSLCertContext const &cc);
@@ -146,6 +147,7 @@ struct SSLCertLookup : public ConfigInfo {
       @return @c A pointer to the matched context, @c nullptr if no match is found.
   */
   SSLCertContext *find(const IpEndpoint &address) const;
+  SSLCertContext *find(const IpEndpoint &address, [[maybe_unused]] SSLCertContextType ctxType) const;
 
   /** Find certificate context by name (FQDN).
       Exact matches have priority, then wildcards. Only destination based matches are checked.
@@ -157,14 +159,14 @@ struct SSLCertLookup : public ConfigInfo {
   shared_SSL_CTX
   defaultContext() const
   {
-    std::lock_guard<std::mutex> lock(default_ctx_mutex);
+    ts::bravo::shared_lock<ts::bravo::shared_mutex> lock(default_ctx_mutex);
     return ssl_default;
   }
 
   void
   setDefaultContext(shared_SSL_CTX ctx) const
   {
-    std::lock_guard<std::mutex> lock(default_ctx_mutex);
+    std::lock_guard<ts::bravo::shared_mutex> lock(default_ctx_mutex);
     ssl_default = std::move(ctx);
   }
 
@@ -178,7 +180,8 @@ struct SSLCertLookup : public ConfigInfo {
   ~SSLCertLookup() override;
 
 private:
-  mutable std::mutex default_ctx_mutex;
+  mutable ts::bravo::shared_mutex default_ctx_mutex;
+  mutable shared_SSL_CTX          ssl_default;
 
   // Map cert_secret name to lookup keys
   std::unordered_map<std::string, std::vector<std::string>> cert_secret_registry;
