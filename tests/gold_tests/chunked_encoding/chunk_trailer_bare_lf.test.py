@@ -3,8 +3,8 @@ Verify that a chunked request whose trailer section is terminated by a bare LF
 instead of CRLF is rejected. Per RFC 9112 Section 7.1 the trailer section ends
 with an empty line, "CRLF"; a bare LF blank line is not a valid terminator. ATS
 must reject the request rather than ending the body one byte early and
-interpreting the trailing octets as a second, smuggled request: the client gets a
-single response and the embedded GET never reaches the origin.
+interpreting the trailing octets as a second, smuggled request: the client gets
+at most one response and the embedded GET never reaches the origin.
 '''
 #  Licensed to the Apache Software Foundation (ASF) under one
 #  or more contributor license agreements.  See the NOTICE file
@@ -39,6 +39,7 @@ class ChunkTrailerBareLfTest:
         # GET /smuggled, the origin answers it with SECOND-ENDPOINT, so a smuggled
         # request shows up as a second response on the client.
         self._server = Test.MakeVerifierServerProcess("verifier-server", "replays/chunk_trailer_bare_lf.replay.yaml")
+        self._server.Streams.stdout += Testers.ExcludesExpression("uuid: 2", "the embedded GET must not reach the origin")
 
     def _setup_ts(self):
         self._ts = Test.MakeATSProcess("ts", enable_cache=False)
@@ -52,14 +53,14 @@ class ChunkTrailerBareLfTest:
 
     def _check(self, tr):
         tr.Processes.Default.ReturnCode = 0
-        # The bare-LF trailer terminator is rejected, so the client gets exactly one
+        # The bare-LF trailer terminator is rejected, so the client gets at most one
         # response and the embedded GET /smuggled is never forwarded. A parser that
         # accepts the bare LF would forward that GET as a second request and the
         # origin's SECOND-ENDPOINT body would reach the client (two responses).
-        # Keying on the smuggled body is deterministic; the exact error status is
-        # not (ATS may relay the origin's response to the forwarded POST headers, or
-        # generate its own 400).
-        tr.Processes.Default.Streams.stdout += Testers.ContainsExpression("responses=1", "the client must get exactly one response")
+        # Keying on the smuggled body is deterministic; 10.0.x may close without a
+        # response while newer branches may generate an error.
+        tr.Processes.Default.Streams.stdout += Testers.ContainsExpression(
+            "responses=[01]", "the client must get at most one response")
         tr.Processes.Default.Streams.stdout += Testers.ExcludesExpression(
             "SECOND-ENDPOINT", "the embedded GET must not be smuggled to the origin")
         tr.StillRunningAfter = self._server
