@@ -1735,6 +1735,11 @@ HttpSM::handle_api_return()
   case HttpTransact::SM_ACTION_INTERNAL_CACHE_DELETE:
   case HttpTransact::SM_ACTION_INTERNAL_CACHE_UPDATE_HEADERS:
   case HttpTransact::SM_ACTION_SEND_ERROR_CACHE_NOOP: {
+    // A response was generated internally without a server transaction, so any
+    // accompanying request body was never consumed. Consume it, or close the
+    // connection when it cannot be fully consumed, so leftover bytes are not
+    // framed as the next request on a keep-alive connection.
+    do_drain_request_body(t_state.hdr_info.client_response);
     setup_internal_transfer(&HttpSM::tunnel_handler);
     break;
   }
@@ -8572,8 +8577,6 @@ HttpSM::set_next_state()
     if (server_entry != nullptr && server_entry->in_tunnel == false) {
       release_server_session();
     }
-
-    do_drain_request_body(t_state.hdr_info.client_response);
 
     // If we're in state SEND_API_RESPONSE_HDR, it means functions
     // registered to hook SEND_RESPONSE_HDR have already been called. So we do not
