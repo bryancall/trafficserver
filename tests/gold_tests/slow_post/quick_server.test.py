@@ -71,7 +71,10 @@ class QuickServerTest:
             server.Command += '--drain-request '
         if self._should_abort_response_headers:
             server.Command += '--abort-response-headers '
-        server.Ready = When.PortOpenv4(port)
+        # PortOpenv4 assumes psutil always returns named address tuples. Some
+        # Python 3.14/psutil combinations return plain tuples, so use the
+        # connection-based readiness check that quick_server already tolerates.
+        server.Ready = When.PortReady(port, address='127.0.0.1')
         self._server = server
 
     def _configure_traffic_server(self, tr: 'TestRun'):

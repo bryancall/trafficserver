@@ -88,14 +88,16 @@ logging:
         """
         check access log
         """
-        Test.Disk.File(os.path.join(self.ts.Variables.LOGDIR, 'access.log'), exists=True, content=f"gold/access-{self.name}.gold")
+        access_log = os.path.join(self.ts.Variables.LOGDIR, 'access.log')
+        Test.Disk.File(access_log, exists=True, content=f"gold/access-{self.name}.gold")
 
-        # Wait for log file to appear, then wait one extra second to make sure
-        # TS is done writing it.
+        # Wait for ATS to finish writing the log, then sort it before comparing
+        # with gold. Transactions can finish in any order even when the replay
+        # client uses a single thread.
         tr = Test.AddTestRun()
         tr.Processes.Default.Command = (
-            os.path.join(Test.Variables.AtsTestToolsDir, 'condwait') + ' 60 1 -f ' +
-            os.path.join(self.ts.Variables.LOGDIR, 'access.log'))
+            os.path.join(Test.Variables.AtsTestToolsDir, 'condwait') + ' 60 1 -f ' + access_log + ' && LC_ALL=C sort -o ' +
+            access_log + ' ' + access_log)
         tr.Processes.Default.ReturnCode = 0
 
     def run(self):
