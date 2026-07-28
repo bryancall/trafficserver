@@ -65,11 +65,12 @@ create_response_info(void)
 {
   ResponseInfo *resp_info = static_cast<ResponseInfo *>(TSmalloc(sizeof(ResponseInfo)));
 
-  resp_info->http_hdr_buf = TSMBufferCreate();
-  resp_info->http_hdr_loc = TSHttpHdrCreate(resp_info->http_hdr_buf);
-  resp_info->parser       = TSHttpParserCreate();
-  resp_info->parsed       = false;
-  resp_info->status       = TS_HTTP_STATUS_NONE;
+  resp_info->http_hdr_buf  = TSMBufferCreate();
+  resp_info->http_hdr_loc  = TSHttpHdrCreate(resp_info->http_hdr_buf);
+  resp_info->parser        = TSHttpParserCreate();
+  resp_info->parsed        = false;
+  resp_info->status        = TS_HTTP_STATUS_NONE;
+  resp_info->header_length = 0;
 
   return resp_info;
 }
@@ -500,6 +501,34 @@ body_memory_reserve(ConfigInfo *plugin_config, BodyData *pBody, int64_t size)
 }
 
 /*-----------------------------------------------------------------------------------------------*/
+/** Determine how many origin response bytes an SIE/SWR fetch should read.
+ *
+ * This returns one byte more than the configured finite cap so the read path can
+ * detect an oversized origin response. The returned value is passed to
+ * @c TSVConnRead in @c fetch_resource(); any overflow byte then reaches
+ * @c fetch_save_response(), where @c body_memory_reserve() rejects the chunk and
+ * the fetch is marked over-memory instead of being treated as a successful,
+ * exactly-at-cap response.
+ *
+ * @param[in] plugin_config Plugin configuration holding the body memory cap.
+ * @return The VConn read limit to use for the origin fetch.
+ */
+static int64_t
+fetch_read_limit(ConfigInfo *plugin_config)
+{
+  int64_t limit = plugin_config->max_body_data_memory_usage;
+
+  if (limit < 0) {
+    return 0;
+  }
+  if (limit == INT64_MAX) {
+    return INT64_MAX;
+  }
+  // The `+ 1` is for a sentinel byte marking overflow. See the function comment above for details.
+  return limit + 1;
+}
+
+/*-----------------------------------------------------------------------------------------------*/
 static bool
 fetch_save_response(StateInfo *state, BodyData *pBody)
 {
@@ -536,8 +565,10 @@ fetch_parse_response(StateInfo *state)
   while ((pr == TS_PARSE_CONT) && (block != nullptr)) {
     start = TSIOBufferBlockReadStart(block, state->resp_io_buf_reader, &avail);
     if (avail > 0) {
+      char const *const header_start = start;
       pr = TSHttpHdrParseResp(state->resp_info->parser, state->resp_info->http_hdr_buf, state->resp_info->http_hdr_loc, &start,
                               (start + avail));
+      state->resp_info->header_length += start - header_start;
     }
     block = TSIOBufferBlockNext(block);
   }
@@ -550,9 +581,51 @@ fetch_parse_response(StateInfo *state)
 }
 
 /*-----------------------------------------------------------------------------------------------*/
+/** Check whether a response with a declared length can fit in plugin memory.
+ *
+ * The plugin stores the complete raw response, including its header. Once the
+ * header is parsed, its exact wire length and a valid Content-Length provide a
+ * lower bound for the completed response size. Rejecting an oversized response
+ * at this point avoids waiting for the capped VIO's overflow byte, which may
+ * otherwise fall in the middle of an internal response block.
+ */
+static bool
+fetch_declared_response_exceeds_memory_limit(StateInfo *state)
+{
+  TSMLoc const content_length_field = TSMimeHdrFieldFind(state->resp_info->http_hdr_buf, state->resp_info->http_hdr_loc,
+                                                         TS_MIME_FIELD_CONTENT_LENGTH, TS_MIME_LEN_CONTENT_LENGTH);
+  if (content_length_field == TS_NULL_MLOC) {
+    return false;
+  }
+
+  int64_t const content_length =
+    TSMimeHdrFieldValueInt64Get(state->resp_info->http_hdr_buf, state->resp_info->http_hdr_loc, content_length_field, 0);
+  TSHandleMLocRelease(state->resp_info->http_hdr_buf, state->resp_info->http_hdr_loc, content_length_field);
+
+  if (content_length < 0) {
+    return false;
+  }
+
+  ConfigInfo *const plugin_config = state->plugin_config;
+  bool              exceeds_limit = false;
+
+  TSMutexLock(plugin_config->body_data_mutex);
+  if (plugin_config->body_data_memory_usage >= plugin_config->max_body_data_memory_usage) {
+    exceeds_limit = true;
+  } else {
+    int64_t const remaining = plugin_config->max_body_data_memory_usage - plugin_config->body_data_memory_usage;
+    exceeds_limit = state->resp_info->header_length > remaining || content_length > remaining - state->resp_info->header_length;
+  }
+  TSMutexUnlock(plugin_config->body_data_mutex);
+
+  return exceeds_limit;
+}
+
+/*-----------------------------------------------------------------------------------------------*/
 static bool
 fetch_read_the_data(StateInfo *state)
 {
+  bool const header_was_parsed = state->resp_info->parsed;
   if (!state->resp_info->parsed) {
     fetch_parse_response(state);
   }
@@ -565,6 +638,13 @@ fetch_read_the_data(StateInfo *state)
   }
 
   if (state->sie_active && state->resp_info->parsed && valid_sie_status(state->resp_info->status)) {
+    TSIOBufferReaderConsume(state->resp_io_buf_reader, avail);
+    TSVIONDoneSet(state->r_vio, TSVIONDoneGet(state->r_vio) + avail);
+    return false;
+  }
+
+  if (!header_was_parsed && state->resp_info->parsed && fetch_declared_response_exceeds_memory_limit(state)) {
+    fetch_mark_over_max_memory(state);
     TSIOBufferReaderConsume(state->resp_io_buf_reader, avail);
     TSVIONDoneSet(state->r_vio, TSVIONDoneGet(state->r_vio) + avail);
     return false;
@@ -762,11 +842,7 @@ fetch_resource(TSCont contp, TSEvent, void *)
   // connect , setup read , write
   assert(state->req_info->client_addr != nullptr);
   state->vconn = TSHttpConnect(state->req_info->client_addr);
-  // Read until the response completes or fetch_read_the_data() rejects a
-  // buffer that would exceed the configured body memory cap. Limiting this
-  // VIO to the cap can strand a response when the limit falls in the middle
-  // of a response block, preventing the overflow callback from firing.
-  state->r_vio = TSVConnRead(state->vconn, consume_contp, state->resp_io_buf, INT64_MAX);
+  state->r_vio = TSVConnRead(state->vconn, consume_contp, state->resp_io_buf, fetch_read_limit(state->plugin_config));
   state->w_vio =
     TSVConnWrite(state->vconn, consume_contp, state->req_io_buf_reader, TSIOBufferReaderAvail(state->req_io_buf_reader));
 

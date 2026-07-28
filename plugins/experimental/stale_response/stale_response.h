@@ -112,6 +112,7 @@ struct ResponseInfo {
   TSHttpParser parser;
   bool         parsed;
   TSHttpStatus status;
+  int64_t      header_length;
 };
 
 struct StateInfo {
