@@ -38,4 +38,4 @@ response ()
 
 }
 outfile=$2
-response | nc -l $1 > "$outfile"
+response | nc -lk "$1" > "$outfile"

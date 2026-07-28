@@ -1206,6 +1206,16 @@ HttpConfig::reconfigure()
     params->http_hdr_field_max_size = UINT16_MAX;
   }
 
+  // A header field name and value are each stored with a uint16_t length, so a
+  // single field cannot exceed UINT16_MAX octets. Clamp the configured
+  // per-field limit to that ceiling: a larger value can never be honored and an
+  // oversized field is rejected at parse time regardless.
+  if (params->http_hdr_field_max_size > UINT16_MAX) {
+    Note("proxy.config.http.header_field_max_size %" PRId64 " exceeds the %d-octet storage limit; clamping to %d",
+         static_cast<int64_t>(params->http_hdr_field_max_size), UINT16_MAX, UINT16_MAX);
+    params->http_hdr_field_max_size = UINT16_MAX;
+  }
+
   if (params->oride.connection_tracker_config.server_max > 0 &&
       params->oride.connection_tracker_config.server_max < params->oride.connection_tracker_config.server_min) {
     Warning("'%s' < per_server.min_keep_alive_connections, setting min=max , please correct your %s",
