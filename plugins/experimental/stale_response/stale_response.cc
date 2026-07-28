@@ -500,34 +500,6 @@ body_memory_reserve(ConfigInfo *plugin_config, BodyData *pBody, int64_t size)
 }
 
 /*-----------------------------------------------------------------------------------------------*/
-/** Determine how many origin response bytes an SIE/SWR fetch should read.
- *
- * This returns one byte more than the configured finite cap so the read path can
- * detect an oversized origin response. The returned value is passed to
- * @c TSVConnRead in @c fetch_resource(); any overflow byte then reaches
- * @c fetch_save_response(), where @c body_memory_reserve() rejects the chunk and
- * the fetch is marked over-memory instead of being treated as a successful,
- * exactly-at-cap response.
- *
- * @param[in] plugin_config Plugin configuration holding the body memory cap.
- * @return The VConn read limit to use for the origin fetch.
- */
-static int64_t
-fetch_read_limit(ConfigInfo *plugin_config)
-{
-  int64_t limit = plugin_config->max_body_data_memory_usage;
-
-  if (limit < 0) {
-    return 0;
-  }
-  if (limit == INT64_MAX) {
-    return INT64_MAX;
-  }
-  // The `+ 1` is for a sentinel byte marking overflow. See the function comment above for details.
-  return limit + 1;
-}
-
-/*-----------------------------------------------------------------------------------------------*/
 static bool
 fetch_save_response(StateInfo *state, BodyData *pBody)
 {
@@ -790,7 +762,11 @@ fetch_resource(TSCont contp, TSEvent, void *)
   // connect , setup read , write
   assert(state->req_info->client_addr != nullptr);
   state->vconn = TSHttpConnect(state->req_info->client_addr);
-  state->r_vio = TSVConnRead(state->vconn, consume_contp, state->resp_io_buf, fetch_read_limit(state->plugin_config));
+  // Read until the response completes or fetch_read_the_data() rejects a
+  // buffer that would exceed the configured body memory cap. Limiting this
+  // VIO to the cap can strand a response when the limit falls in the middle
+  // of a response block, preventing the overflow callback from firing.
+  state->r_vio = TSVConnRead(state->vconn, consume_contp, state->resp_io_buf, INT64_MAX);
   state->w_vio =
     TSVConnWrite(state->vconn, consume_contp, state->req_io_buf_reader, TSIOBufferReaderAvail(state->req_io_buf_reader));
 
