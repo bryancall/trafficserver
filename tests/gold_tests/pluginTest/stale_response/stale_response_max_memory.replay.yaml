@@ -77,6 +77,7 @@ sessions:
         - [ Connection, close ]
         - [ Cache-Control, "max-age=1" ]
         - [ X-Response, oversized-origin-response ]
+        - [ X-Padding, aaaaaaaaaaaaaaaaaaaaaaaaaaaaa ]
       content:
         size: 512
 

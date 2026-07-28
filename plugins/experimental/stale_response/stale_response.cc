@@ -65,12 +65,11 @@ create_response_info(void)
 {
   ResponseInfo *resp_info = static_cast<ResponseInfo *>(TSmalloc(sizeof(ResponseInfo)));
 
-  resp_info->http_hdr_buf  = TSMBufferCreate();
-  resp_info->http_hdr_loc  = TSHttpHdrCreate(resp_info->http_hdr_buf);
-  resp_info->parser        = TSHttpParserCreate();
-  resp_info->parsed        = false;
-  resp_info->status        = TS_HTTP_STATUS_NONE;
-  resp_info->header_length = 0;
+  resp_info->http_hdr_buf = TSMBufferCreate();
+  resp_info->http_hdr_loc = TSHttpHdrCreate(resp_info->http_hdr_buf);
+  resp_info->parser       = TSHttpParserCreate();
+  resp_info->parsed       = false;
+  resp_info->status       = TS_HTTP_STATUS_NONE;
 
   return resp_info;
 }
@@ -565,10 +564,8 @@ fetch_parse_response(StateInfo *state)
   while ((pr == TS_PARSE_CONT) && (block != nullptr)) {
     start = TSIOBufferBlockReadStart(block, state->resp_io_buf_reader, &avail);
     if (avail > 0) {
-      char const *const header_start = start;
       pr = TSHttpHdrParseResp(state->resp_info->parser, state->resp_info->http_hdr_buf, state->resp_info->http_hdr_loc, &start,
                               (start + avail));
-      state->resp_info->header_length += start - header_start;
     }
     block = TSIOBufferBlockNext(block);
   }
@@ -581,51 +578,9 @@ fetch_parse_response(StateInfo *state)
 }
 
 /*-----------------------------------------------------------------------------------------------*/
-/** Check whether a response with a declared length can fit in plugin memory.
- *
- * The plugin stores the complete raw response, including its header. Once the
- * header is parsed, its exact wire length and a valid Content-Length provide a
- * lower bound for the completed response size. Rejecting an oversized response
- * at this point avoids waiting for the capped VIO's overflow byte, which may
- * otherwise fall in the middle of an internal response block.
- */
-static bool
-fetch_declared_response_exceeds_memory_limit(StateInfo *state)
-{
-  TSMLoc const content_length_field = TSMimeHdrFieldFind(state->resp_info->http_hdr_buf, state->resp_info->http_hdr_loc,
-                                                         TS_MIME_FIELD_CONTENT_LENGTH, TS_MIME_LEN_CONTENT_LENGTH);
-  if (content_length_field == TS_NULL_MLOC) {
-    return false;
-  }
-
-  int64_t const content_length =
-    TSMimeHdrFieldValueInt64Get(state->resp_info->http_hdr_buf, state->resp_info->http_hdr_loc, content_length_field, 0);
-  TSHandleMLocRelease(state->resp_info->http_hdr_buf, state->resp_info->http_hdr_loc, content_length_field);
-
-  if (content_length < 0) {
-    return false;
-  }
-
-  ConfigInfo *const plugin_config = state->plugin_config;
-  bool              exceeds_limit = false;
-
-  TSMutexLock(plugin_config->body_data_mutex);
-  if (plugin_config->body_data_memory_usage >= plugin_config->max_body_data_memory_usage) {
-    exceeds_limit = true;
-  } else {
-    int64_t const remaining = plugin_config->max_body_data_memory_usage - plugin_config->body_data_memory_usage;
-    exceeds_limit = state->resp_info->header_length > remaining || content_length > remaining - state->resp_info->header_length;
-  }
-  TSMutexUnlock(plugin_config->body_data_mutex);
-
-  return exceeds_limit;
-}
-
-/*-----------------------------------------------------------------------------------------------*/
 static bool
 fetch_read_the_data(StateInfo *state)
 {
-  bool const header_was_parsed = state->resp_info->parsed;
   if (!state->resp_info->parsed) {
     fetch_parse_response(state);
   }
@@ -638,13 +593,6 @@ fetch_read_the_data(StateInfo *state)
   }
 
   if (state->sie_active && state->resp_info->parsed && valid_sie_status(state->resp_info->status)) {
-    TSIOBufferReaderConsume(state->resp_io_buf_reader, avail);
-    TSVIONDoneSet(state->r_vio, TSVIONDoneGet(state->r_vio) + avail);
-    return false;
-  }
-
-  if (!header_was_parsed && state->resp_info->parsed && fetch_declared_response_exceeds_memory_limit(state)) {
-    fetch_mark_over_max_memory(state);
     TSIOBufferReaderConsume(state->resp_io_buf_reader, avail);
     TSVIONDoneSet(state->r_vio, TSVIONDoneGet(state->r_vio) + avail);
     return false;
