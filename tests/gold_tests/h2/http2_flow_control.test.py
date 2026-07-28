@@ -123,6 +123,11 @@ class Http2FlowControlTest:
         Http2FlowControlTest._ts_counter += 1
 
         ts.addDefaultSSLFiles()
+        # Do not enable ATS HTTP debug tracing here. The 10-byte flow-control
+        # scenarios generate tens of thousands of DATA and WINDOW_UPDATE
+        # frames, and logging each one can starve the verifier under parallel
+        # CI load. Proxy Verifier's diagnostic output below still validates
+        # the HTTP/2 frame behavior.
         ts.Disk.records_config.update(
             {
                 'proxy.config.ssl.server.cert.path': f'{ts.Variables.SSLDir}',
@@ -131,8 +136,6 @@ class Http2FlowControlTest:
                 'proxy.config.dns.nameservers': '127.0.0.1:{0}'.format(self._dns.Variables.Port),
                 'proxy.config.dns.resolv_conf': 'NULL',
                 'proxy.config.http.insert_age_in_response': 0,
-                'proxy.config.diags.debug.enabled': 3,
-                'proxy.config.diags.debug.tags': 'http',
             })
 
         if server_type == self.ServerType.HTTP2:
