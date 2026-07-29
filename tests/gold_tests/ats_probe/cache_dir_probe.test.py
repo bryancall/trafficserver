@@ -16,13 +16,26 @@
 #  limitations under the License.
 
 import os
+import subprocess
 
 Test.Summary = '''Verify cache directory SystemTap probes fire on cache fill and PURGE.'''
+
+
+def can_run_bpftrace() -> bool:
+    '''Check that bpftrace can load programs on the running kernel.'''
+    try:
+        result = subprocess.run(
+            ['bpftrace', '-e', 'BEGIN { exit(); }'], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
 
 # Skipping this test generally because it requires privilege. Thus most CI systems will skip it.
 Test.SkipUnless(
     Condition(lambda: os.geteuid() == 0, "Test requires privilege", True),
-    Condition.HasProgram("bpftrace", "Need bpftrace to verify the probe."))
+    Condition.HasProgram("bpftrace", "Need bpftrace to verify the probe."),
+    Condition(can_run_bpftrace, "Need bpftrace support from the running kernel."))
 
 
 class CacheDirProbeTest:

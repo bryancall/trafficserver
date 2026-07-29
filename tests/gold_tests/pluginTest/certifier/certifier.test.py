@@ -45,7 +45,10 @@ class DynamicCertTest:
         # copy over the cert store in which the certs will be generated/stored
         self.certPathDest = os.path.join(self.ts.Variables.CONFIGDIR, "certifier-certs")
         Setup.Copy(self.certPathSrc, self.certPathDest)
-        Setup.MakeDir(os.path.join(self.certPathDest, 'store'))
+        store_path = os.path.join(self.certPathDest, 'store')
+        serial_path = os.path.join(self.certPathDest, 'ca-serial.txt')
+        Setup.MakeDir(store_path)
+        Setup.RunCommand(f'chmod a+rw {serial_path} && chmod a+rwx {store_path}')
         self.ts.Disk.records_config.update(
             {
                 "proxy.config.diags.debug.enabled": 1,
@@ -120,7 +123,10 @@ class ReuseExistingCertTest:
         # copy over the cert store in which the certs will be generated/stored
         self.certPathDest = os.path.join(self.ts.Variables.CONFIGDIR, "certifier-certs")
         Setup.Copy(self.certPathSrc, self.certPathDest)
-        Setup.MakeDir(os.path.join(self.certPathDest, 'store'))
+        store_path = os.path.join(self.certPathDest, 'store')
+        serial_path = os.path.join(self.certPathDest, 'ca-serial.txt')
+        Setup.MakeDir(store_path)
+        Setup.RunCommand(f'chmod a+rw {serial_path} && chmod a+rwx {store_path}')
         self.ts.Disk.records_config.update(
             {
                 "proxy.config.diags.debug.enabled": 1,
