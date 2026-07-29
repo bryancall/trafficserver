@@ -36,7 +36,7 @@ env:
   LANG: C.UTF-8
   CCACHE_DIR: /tmp/ats-ccache
   NPROC: 12
-  AUTEST_NPROC: 8
+  AUTEST_NPROC: 4
 
 defaults:
   run:
