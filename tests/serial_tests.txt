@@ -26,3 +26,7 @@ chunked_encoding/chunked_encoding_h2.test.py
 # This startup-failure test depends on ATS exit and diagnostic-log ordering,
 # which is unreliable under parallel runner load.
 remap/remap_load_missing_failure.test.py
+
+# This exact inactivity-timeout diagnostic assertion is unreliable under
+# parallel runner load.
+timeout/default_inactivity_timeout.test.py

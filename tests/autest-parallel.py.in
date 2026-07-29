@@ -1060,9 +1060,9 @@ Examples:
             # Use a special worker ID for serial tests (after parallel workers)
             serial_worker_id = len(partitions) if partitions else 0
 
-            # Keep serial tests out of every parallel worker's port range.
+            # Keep an unused port range between parallel and serial workers.
             env = os.environ.copy()
-            env['AUTEST_PORT_OFFSET'] = str(serial_worker_id * args.port_offset_step)
+            env['AUTEST_PORT_OFFSET'] = str((serial_worker_id + 1) * args.port_offset_step)
 
             serial_result = TestResult(worker_id=serial_worker_id, tests=serial_tests_to_run, is_serial=True)
 
