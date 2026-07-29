@@ -1060,9 +1060,9 @@ Examples:
             # Use a special worker ID for serial tests (after parallel workers)
             serial_worker_id = len(partitions) if partitions else 0
 
-            # Set up environment without port offset (serial tests run alone)
+            # Keep serial tests out of every parallel worker's port range.
             env = os.environ.copy()
-            env['AUTEST_PORT_OFFSET'] = '0'
+            env['AUTEST_PORT_OFFSET'] = str(serial_worker_id * args.port_offset_step)
 
             serial_result = TestResult(worker_id=serial_worker_id, tests=serial_tests_to_run, is_serial=True)
 
