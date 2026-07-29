@@ -1,0 +1,367 @@
+#
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+name: Traffic Server CI
+
+on:
+  push:
+    branches:
+      - 10.0.x
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  LC_ALL: C.UTF-8
+  LANG: C.UTF-8
+  CCACHE_DIR: /tmp/ats-ccache
+  NPROC: 12
+  AUTEST_NPROC: 8
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rat:
+    name: License audit (RAT)
+    runs-on:
+      group: yahoo-enterprise-runners
+    timeout-minutes: 180
+    container:
+      image: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Trust the container workspace
+        run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Run Apache RAT
+        run: |
+          set -euxo pipefail
+          export PATH="/opt/bin:${PATH}"
+
+          check_rat_output() {
+            local rat_output=$1
+
+            if [[ -f ci/apache-rat-0.17.jar ]]; then
+              grep -Eq '^INFO:[[:space:]]+Unapproved:[[:space:]]+0$' "${rat_output}"
+              grep -Eq '^INFO:[[:space:]]+Unknown:[[:space:]]+0$' "${rat_output}"
+            else
+              grep -q '^0 Unknown Licenses' "${rat_output}"
+            fi
+          }
+
+          cmake -B build
+          cmake --build build --target rat | tee RAT.txt
+          check_rat_output RAT.txt
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/artifacts/logs"
+          cp -a RAT.txt "${GITHUB_WORKSPACE}/artifacts/logs/" 2>/dev/null || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: rat-logs
+          path: artifacts
+          if-no-files-found: ignore
+
+  format:
+    name: Formatting
+    runs-on:
+      group: yahoo-enterprise-runners
+    timeout-minutes: 180
+    container:
+      image: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Trust the container workspace
+        run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Configure
+        run: cmake --preset ci-fedora
+
+      - name: Format
+        run: cmake --build build-ci --target format --parallel "${NPROC}" -v
+
+      - name: Verify formatting
+        run: git diff --exit-code
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/artifacts/logs"
+          cp -a build-ci/Testing "${GITHUB_WORKSPACE}/artifacts/logs/" 2>/dev/null || true
+          cp -a /tmp/ats/var/log/trafficserver "${GITHUB_WORKSPACE}/artifacts/logs/ats" 2>/dev/null || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: format-logs
+          path: artifacts
+          if-no-files-found: ignore
+
+  unit:
+    name: Unit and regression tests
+    runs-on:
+      group: yahoo-enterprise-runners
+    timeout-minutes: 180
+    container:
+      image: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Trust the container workspace
+        run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Configure
+        run: cmake -B build --preset ci-fedora-cxx20
+
+      - name: Build
+        run: cmake --build build --parallel "${NPROC}" -v
+
+      - name: Install
+        run: cmake --install build
+
+      - name: Run unit tests
+        run: ctest --test-dir build -j"${NPROC}" --output-on-failure --no-compress-output -T Test
+
+      - name: Fix runtime permissions
+        run: |
+          id
+          echo "USER=${USER:-}"
+          ls -ld /tmp/ats /tmp/ats/var /tmp/ats/var/trafficserver /tmp/ats/var/log/trafficserver
+          chmod -R ugo+rwX /tmp/ats/var/trafficserver /tmp/ats/var/log/trafficserver
+          chown -R nobody:nobody /tmp/ats/var/trafficserver /tmp/ats/var/log/trafficserver 2>/dev/null || true
+          ls -ld /tmp/ats/var/trafficserver /tmp/ats/var/log/trafficserver
+
+      - name: Run regression tests
+        run: /tmp/ats/bin/traffic_server -K -R 3
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/artifacts/logs"
+          cp -a build/Testing "${GITHUB_WORKSPACE}/artifacts/logs/" 2>/dev/null || true
+          cp -a /tmp/ats/var/log/trafficserver "${GITHUB_WORKSPACE}/artifacts/logs/ats" 2>/dev/null || true
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: unit-logs
+          path: artifacts
+          if-no-files-found: ignore
+
+  autests:
+    name: AuTests
+    runs-on:
+      group: yahoo-enterprise-runners
+    timeout-minutes: 180
+    env:
+      AUTEST_IMAGE: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Start host-networked AuTest container
+        run: |
+          set -euo pipefail
+
+          autest_container="ats-autest-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "AUTEST_CONTAINER=${autest_container}" >> "${GITHUB_ENV}"
+
+          mkdir -p "${HOME}/ccache"
+          docker pull "${AUTEST_IMAGE}"
+          docker run --detach --rm \
+            --name "${autest_container}" \
+            --init \
+            --cap-add=SYS_PTRACE \
+            --network=host \
+            --env AUTEST_NPROC \
+            --env CCACHE_DIR=/tmp/ccache \
+            --env GITHUB_WORKSPACE=/workspace \
+            --env LANG \
+            --env LC_ALL \
+            --env NPROC \
+            --volume "${GITHUB_WORKSPACE}:/workspace:rw" \
+            --volume "${HOME}/ccache:/tmp/ccache:rw" \
+            --workdir /workspace \
+            "${AUTEST_IMAGE}" \
+            tail -f /dev/null
+
+          docker inspect --format 'network mode: {{.HostConfig.NetworkMode}}' "${autest_container}"
+          docker exec "${autest_container}" git config --global --add safe.directory /workspace
+
+      - name: Configure
+        run: docker exec "${AUTEST_CONTAINER}" cmake -B build --preset ci-fedora-autest
+
+      - name: Report available CPUs
+        run: |
+          docker exec --interactive "${AUTEST_CONTAINER}" bash <<'CPU_REPORT'
+          set -euo pipefail
+
+          echo "nproc: $(nproc)"
+          echo "online CPUs: $(getconf _NPROCESSORS_ONLN)"
+          grep '^Cpus_allowed_list:' /proc/self/status
+
+          for cpu_file in \
+            /sys/fs/cgroup/cpu.max \
+            /sys/fs/cgroup/cpuset.cpus.effective \
+            /sys/fs/cgroup/cpu/cpu.cfs_quota_us \
+            /sys/fs/cgroup/cpu/cpu.cfs_period_us \
+            /sys/fs/cgroup/cpuset/cpuset.cpus; do
+            if [[ -r "${cpu_file}" ]]; then
+              echo "${cpu_file}: $(<"${cpu_file}")"
+            fi
+          done
+
+          lscpu
+          CPU_REPORT
+
+      - name: Build
+        run: docker exec "${AUTEST_CONTAINER}" cmake --build build --parallel "${NPROC}" -v
+
+      - name: Install
+        run: docker exec "${AUTEST_CONTAINER}" cmake --install build
+
+      - name: Run AuTests
+        run: |
+          set +e
+          docker exec --interactive "${AUTEST_CONTAINER}" bash <<'AUTEST_SCRIPT'
+          set -x
+          set +e
+
+          export PATH="/opt/bin:${PATH}"
+          export PATH="/opt/go/bin:${PATH}"
+
+          export_dir="${GITHUB_WORKSPACE}/artifacts/autest"
+          mkdir -p "${export_dir}"
+
+          prune_sandbox_artifacts() {
+            local artifact_root=$1
+            find "${artifact_root}" -type s -delete
+            find "${artifact_root}" \( -name '*.sock' -o -name '*.socket' -o -name 'cache.db' \) -delete
+          }
+
+          archive_sandbox() {
+            local sandbox_dir="${export_dir}/sandbox"
+            local archive_path="${export_dir}/autest-sandbox.tar.gz"
+
+            if [[ -d "${sandbox_dir}" ]]; then
+              if tar -C "${export_dir}" -czf "${archive_path}" sandbox; then
+                rm -rf "${sandbox_dir}"
+                ls -lh "${archive_path}"
+              else
+                echo "Failed to create ${archive_path}; leaving expanded sandbox artifacts."
+              fi
+            fi
+          }
+
+          cd build/tests
+          uv sync
+
+          autest_args=(--sandbox /tmp/sandbox)
+          if grep -q parallel_mode autest.sh; then
+            autest_args=(-j "${AUTEST_NPROC}" -v "${autest_args[@]}")
+          fi
+
+          echo "Running AuTest with ${AUTEST_NPROC} workers"
+          autest_status=0
+          ./autest.sh "${autest_args[@]}" </dev/null || autest_status=$?
+
+          if [[ ! -d /tmp/sandbox/ ]]; then
+            echo "AuTest execution fundamentally failed. No tests were run."
+            touch "${export_dir}/Autest_failures"
+            exit 1
+          elif (( autest_status != 0 )); then
+            echo "AuTest tests failed."
+            touch "${export_dir}/Autest_failures"
+            cp -rf /tmp/sandbox/ "${export_dir}"
+            prune_sandbox_artifacts "${export_dir}"
+            archive_sandbox
+            ls "${export_dir}"
+            exit "${autest_status}"
+          else
+            touch "${export_dir}/No_autest_failures"
+          fi
+          AUTEST_SCRIPT
+          autest_status=$?
+          set -e
+
+          if (( autest_status != 0 )); then
+            exit "${autest_status}"
+          fi
+
+          if [[ ! -f "${GITHUB_WORKSPACE}/artifacts/autest/No_autest_failures" ]]; then
+            echo "AuTest did not write its success marker."
+            exit 1
+          fi
+
+      - name: Collect logs
+        if: always()
+        run: |
+          docker exec --interactive "${AUTEST_CONTAINER}" bash <<'COLLECT_LOGS'
+          mkdir -p "${GITHUB_WORKSPACE}/artifacts/logs"
+          cp -a build/Testing "${GITHUB_WORKSPACE}/artifacts/logs/" 2>/dev/null || true
+          cp -a /tmp/ats/var/log/trafficserver "${GITHUB_WORKSPACE}/artifacts/logs/ats" 2>/dev/null || true
+          find "${GITHUB_WORKSPACE}/artifacts" -type s -delete 2>/dev/null || true
+          find "${GITHUB_WORKSPACE}/artifacts" \( -name '*.sock' -o -name '*.socket' -o -name 'cache.db' \) -delete 2>/dev/null || true
+          COLLECT_LOGS
+
+      - name: Stop AuTest container
+        if: always()
+        run: |
+          set +e
+
+          if [[ -n "${AUTEST_CONTAINER:-}" ]] && docker inspect "${AUTEST_CONTAINER}" >/dev/null 2>&1; then
+            runner_uid=$(id -u)
+            runner_gid=$(id -g)
+
+            docker exec "${AUTEST_CONTAINER}" bash -c '
+              for path in /workspace/build /workspace/artifacts; do
+                if [[ -e "${path}" ]]; then
+                  chown -R "$1:$2" "${path}"
+                fi
+              done
+            ' -- "${runner_uid}" "${runner_gid}"
+
+            docker rm --force "${AUTEST_CONTAINER}"
+          fi
+
+      - name: Upload logs and AuTest artifacts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: autest-logs
+          path: artifacts
+          if-no-files-found: ignore
