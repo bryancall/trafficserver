@@ -2301,7 +2301,7 @@ HttpSM::state_read_server_response_header(int event, void *data)
 int
 HttpSM::state_server_response_defer_read(int event, void *data)
 {
-  STATE_ENTER(&HttpSM::state_server_response_defer_read, event);
+  STATE_ENTER(state_server_response_defer_read, event);
 
   switch (event) {
   case VC_EVENT_READ_READY:
