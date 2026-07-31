@@ -54,6 +54,7 @@ blib/**
 **/stats.memo
 **/port.h
 **/diags.log
+**/.diags.log.meta
 **/pm_to_blib
 **/*rubbish*
 **/short
@@ -75,6 +76,9 @@ blib/**
 **/yamlcpp/**
 **/systemtap/**
 **/swoc/**
+**/highway/**
+cmake/FindLZ4.cmake
+cmake/FindZSTD.cmake
 tests/gold_tests/autest-site/min_cfg
 tests/gold_tests/h2/rules/huge_resp_hdrs.conf
 tools/http_load/**
