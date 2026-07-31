@@ -118,17 +118,17 @@ test_run.Processes.Default.ReturnCode = 0
 client_out = Test.Disk.File("clientout")
 client_out.Content = Testers.ExcludesExpression("0123456789", "The delayed body is not sent")
 client_out.Content += Testers.ContainsExpression("HTTP/1.1 420 Be Calm", "Receive the early response")
-client_out.Content += Testers.ContainsExpression("Connection: close", "ATS marks the client connection to close")
+client_out.Content += Testers.ContainsExpression("Connection: keep-alive", "ATS preserves the client keep-alive connection")
 
 client_out2 = Test.Disk.File("clientout2")
 client_out2.Content = Testers.ExcludesExpression("0123456789", "The delayed body is not sent")
 client_out2.Content += Testers.ContainsExpression("HTTP/1.1 420 Be Calm", "Receive the early response")
-client_out2.Content += Testers.ContainsExpression("Connection: close", "ATS marks the client connection to close")
+client_out2.Content += Testers.ContainsExpression("Connection: keep-alive", "ATS preserves the client keep-alive connection")
 
 client_out3 = Test.Disk.File("clientout3")
 client_out3.Content = Testers.ExcludesExpression("0123456789", "The delayed body is not sent")
 client_out3.Content += Testers.ContainsExpression("HTTP/1.1 420 Be Calm", "Receive the early response")
-client_out3.Content += Testers.ContainsExpression("Connection: close", "ATS marks the client connection to close")
+client_out3.Content += Testers.ContainsExpression("Connection: keep-alive", "ATS preserves the client keep-alive connection")
 
 test_run = Test.AddTestRun("http1.1 Post with paused body")
 test_run.Processes.Default.StartBefore(server4)
