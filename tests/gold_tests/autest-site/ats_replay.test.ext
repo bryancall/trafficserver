@@ -128,11 +128,6 @@ def configure_ats(obj: 'TestRun', server: 'Process', ats_config: dict, dns: Opti
         for line in ssl_multicert_config:
             ts.Disk.ssl_multicert_config.AddLine(line)
 
-        # Configure sni.yaml if specified.
-        sni_yaml = ats_config.get('sni_yaml')
-        if sni_yaml != None:
-            ts.Disk.sni_yaml.AddLines(yaml.dump(sni_yaml).split('\n'))
-
     # Configure plugin_config if specified.
     plugin_config = ats_config.get('plugin_config', [])
     for plugin_line in plugin_config:
