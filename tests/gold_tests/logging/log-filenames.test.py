@@ -62,7 +62,6 @@ class LogFilenamesTest:
         '''
         self._ts_name = f"ts{LogFilenamesTest.__ts_counter}"
         LogFilenamesTest.__ts_counter += 1
-        self._diags_log_to_stream = log_data.get('diags') in ('stdout', 'stderr')
         self.ts = Test.MakeATSProcess(self._ts_name, use_traffic_out=False, log_data=log_data)
         self.ts.Disk.records_config.update(
             {
@@ -101,16 +100,17 @@ class LogFilenamesTest:
 
     def __configure_await_TestRun(self, log_path):
         ''' Configure a TestRun that awaits upon the provided log_path to
-        exist.
+        contain the sentinel log entry.
 
         Args:
             log_path (str): The log file upon which we will wait.
         '''
         description = self.__description
-        tr = Test.AddTestRun(f'Awaiting log files to be written for: {description}')
-        condwait_path = os.path.join(Test.Variables.AtsTestToolsDir, 'condwait')
-        tr.Processes.Default.Command = f'{condwait_path} 60 1 -f {log_path}'
-        tr.Processes.Default.ReturnCode = 0
+        Test.AddAwaitFileContainsTestRun(
+            f'Awaiting log files to be written for: {description}',
+            log_path,
+            r'^http://127\.0\.0\.1:\d+/: 502$',
+        )
 
     def __configure_traffic_TestRun(self, description):
         ''' Configure a TestRun to run the expected transactions.
@@ -160,14 +160,8 @@ class LogFilenamesTest:
         '''
 
         diags_path = self.ts.Disk.diags_log.AbsPath
-        diags_expression = "Traffic Server is fully initialized"
-        if self._diags_log_to_stream:
-            # The stream can contain diags, error log, and custom log output
-            # concurrently. Match the diagnostic prefix rather than requiring
-            # the full line to be contiguous.
-            diags_expression = r'traffic_server NOTE:'
         self.ts.Disk.diags_log.Content += Testers.ContainsExpression(
-            diags_expression, f"{diags_path} should contain traffic_server diag messages")
+            "logging.yaml finished loading", f"{diags_path} should contain traffic_server diag messages")
 
         error_log_path = self.ts.Disk.error_log.AbsPath
         self.ts.Disk.error_log.Content += Testers.ContainsExpression(
@@ -265,10 +259,4 @@ DefaultNamedTest()
 CustomNamedTest()
 stdoutTest()
 
-# The following stderr test can be run successfully by hand using the replay
-# files from the sandbox. All the expected output goes to stderr. However, for
-# some reason during the AuTest run, the stderr output stops emitting after the
-# logging.yaml file is parsed. This is left here for now because it is valuable
-# for use during development, but it is left commented out so that it doesn't
-# produce the false failure in CI and developer test runs.
-# stderrTest()
+stderrTest()

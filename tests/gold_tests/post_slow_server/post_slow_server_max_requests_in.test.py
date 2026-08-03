@@ -16,7 +16,6 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-import sys
 from enum import Enum
 
 Test.Summary = 'Exercise POST request with max_requests_in'
@@ -35,7 +34,7 @@ class PostAndMaxRequestsInTest:
     def __setupOriginServer(self):
         Test.GetTcpPort("server_port")
         self.origin_server = Test.Processes.Process(
-            "server", f"{sys.executable} {Test.TestDirectory}/server.py {Test.Variables.server_port}")
+            "server", "bash -c '" + Test.TestDirectory + "/server.sh {}'".format(Test.Variables.server_port))
 
     def __setupTS(self):
         self.ts = Test.MakeATSProcess("ts")

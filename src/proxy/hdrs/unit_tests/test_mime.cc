@@ -25,7 +25,13 @@
 #include <climits>
 #include <cstdint>
 
+#include <string_view>
+
+using namespace std::literals;
+
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 #include "tscore/ink_platform.h"
 #include "tscore/Diags.h"
 #include "tscore/BaseLogFile.h"
@@ -46,30 +52,6 @@ mime_filler(std::size_t n, char c)
   volatile std::size_t len = n;
   return std::string(len, c);
 }
-
-int
-length_of(std::string_view text)
-{
-  return static_cast<int>(text.size());
-}
-
-MIMEField *
-create_field(MIMEHdr &hdr, std::string_view name)
-{
-  return hdr.field_create(name.data(), length_of(name));
-}
-
-bool
-set_name(MIMEHdr &hdr, MIMEField *field, std::string_view name)
-{
-  return field->name_set(hdr.m_heap, hdr.m_mime, name.data(), length_of(name));
-}
-
-bool
-set_value(MIMEHdr &hdr, MIMEField *field, std::string_view value)
-{
-  return field->value_set(hdr.m_heap, hdr.m_mime, value.data(), length_of(value));
-}
 } // namespace
 
 TEST_CASE("Mime", "[proxy][mime]")
@@ -78,11 +60,11 @@ TEST_CASE("Mime", "[proxy][mime]")
   MIMEHdr    hdr;
   hdr.create(NULL);
 
-  hdr.field_create("Test1", 5);
-  hdr.field_create("Test2", 5);
-  hdr.field_create("Test3", 5);
-  hdr.field_create("Test4", 5);
-  field = hdr.field_create("Test5", 5);
+  hdr.field_create("Test1"sv);
+  hdr.field_create("Test2"sv);
+  hdr.field_create("Test3"sv);
+  hdr.field_create("Test4"sv);
+  field = hdr.field_create("Test5"sv);
 
   if (!hdr.m_mime->m_first_fblock.contains(field)) {
     std::printf("The field block doesn't contain the field but it should\n");
@@ -114,128 +96,108 @@ TEST_CASE("MimeGetHostPortValues", "[proxy][mimeport]")
   hdr.create(NULL);
 
   const char *header_value;
-  const char *host;
-  int         host_len;
-  const char *port;
-  int         port_len;
 
   header_value = "host";
-  hdr.value_set("Host", 4, header_value, strlen(header_value));
-  hdr.get_host_port_values(&host, &host_len, &port, &port_len);
-  if (host_len != 4) {
+  hdr.value_set("Host"sv, header_value);
+  auto [field, host, port]{hdr.get_host_port_values()};
+  if (host.length() != 4) {
     std::printf("host length doesn't match\n");
     CHECK(false);
   }
-  if (strncmp(host, "host", host_len) != 0) {
+  if (host != "host"sv) {
     std::printf("host string doesn't match\n");
     CHECK(false);
   }
-  if (port_len != 0) {
+  if (!port.empty()) {
     std::printf("port length doesn't match\n");
-    CHECK(false);
-  }
-  if (port != nullptr) {
-    std::printf("port string doesn't match\n");
     CHECK(false);
   }
 
   header_value = "host:";
-  hdr.value_set("Host", 4, header_value, strlen(header_value));
-  hdr.get_host_port_values(&host, &host_len, &port, &port_len);
-  if (host_len != 4) {
+  hdr.value_set("Host"sv, header_value);
+  std::tie(field, host, port) = hdr.get_host_port_values();
+  if (host.length() != 4) {
     std::printf("host length doesn't match\n");
     CHECK(false);
   }
-  if (strncmp(host, "host", host_len) != 0) {
+  if (host != "host"sv) {
     std::printf("host string doesn't match\n");
     CHECK(false);
   }
-  if (port_len != 0) {
+  if (!port.empty()) {
     std::printf("port length doesn't match\n");
-    CHECK(false);
-  }
-  if (port != nullptr) {
-    std::printf("port string doesn't match\n");
     CHECK(false);
   }
 
   header_value = "[host]";
-  hdr.value_set("Host", 4, header_value, strlen(header_value));
-  hdr.get_host_port_values(&host, &host_len, &port, &port_len);
-  if (host_len != 6) {
+  hdr.value_set("Host"sv, header_value);
+  std::tie(field, host, port) = hdr.get_host_port_values();
+  if (host.length() != 6) {
     std::printf("host length doesn't match\n");
     CHECK(false);
   }
-  if (strncmp(host, "[host]", host_len) != 0) {
+  if (host != "[host]"sv) {
     std::printf("host string doesn't match\n");
     CHECK(false);
   }
-  if (port_len != 0) {
+  if (!port.empty()) {
     std::printf("port length doesn't match\n");
-    CHECK(false);
-  }
-  if (port != nullptr) {
-    std::printf("port string doesn't match\n");
     CHECK(false);
   }
 
   header_value = "host:port";
-  hdr.value_set("Host", 4, header_value, strlen(header_value));
-  hdr.get_host_port_values(&host, &host_len, &port, &port_len);
-  if (host_len != 4) {
+  hdr.value_set("Host"sv, header_value);
+  std::tie(field, host, port) = hdr.get_host_port_values();
+  if (host.length() != 4) {
     std::printf("host length doesn't match\n");
     CHECK(false);
   }
-  if (strncmp(host, "host", host_len) != 0) {
+  if (host != "host"sv) {
     std::printf("host string doesn't match\n");
     CHECK(false);
   }
-  if (port_len != 4) {
+  if (port.length() != 4) {
     std::printf("port length doesn't match\n");
     CHECK(false);
   }
-  if (strncmp(port, "port", port_len) != 0) {
+  if (port != "port"sv) {
     std::printf("port string doesn't match\n");
     CHECK(false);
   }
 
   header_value = "[host]:port";
-  hdr.value_set("Host", 4, header_value, strlen(header_value));
-  hdr.get_host_port_values(&host, &host_len, &port, &port_len);
-  if (host_len != 6) {
+  hdr.value_set("Host"sv, header_value);
+  std::tie(field, host, port) = hdr.get_host_port_values();
+  if (host.length() != 6) {
     std::printf("host length doesn't match\n");
     CHECK(false);
   }
-  if (strncmp(host, "[host]", host_len) != 0) {
+  if (host != "[host]"sv) {
     std::printf("host string doesn't match\n");
     CHECK(false);
   }
-  if (port_len != 4) {
+  if (port.length() != 4) {
     std::printf("port length doesn't match\n");
     CHECK(false);
   }
-  if (strncmp(port, "port", port_len) != 0) {
+  if (port != "port"sv) {
     std::printf("port string doesn't match\n");
     CHECK(false);
   }
 
   header_value = "[host]:";
-  hdr.value_set("Host", 4, header_value, strlen(header_value));
-  hdr.get_host_port_values(&host, &host_len, &port, &port_len);
-  if (host_len != 6) {
+  hdr.value_set("Host"sv, header_value);
+  std::tie(field, host, port) = hdr.get_host_port_values();
+  if (host.length() != 6) {
     std::printf("host length doesn't match\n");
     CHECK(false);
   }
-  if (strncmp(host, "[host]", host_len) != 0) {
+  if (host != "[host]"sv) {
     std::printf("host string doesn't match\n");
     CHECK(false);
   }
-  if (port_len != 0) {
+  if (!port.empty()) {
     std::printf("port length doesn't match\n");
-    CHECK(false);
-  }
-  if (port != nullptr) {
-    std::printf("port string doesn't match\n");
     CHECK(false);
   }
 
@@ -244,9 +206,6 @@ TEST_CASE("MimeGetHostPortValues", "[proxy][mimeport]")
 
 TEST_CASE("MimeParsers", "[proxy][mimeparsers]")
 {
-  const char *end;
-  int         value;
-
   static const std::vector<std::pair<const char *, int>> tests = {
     {"0",             0         },
     {"1234",          1234      },
@@ -261,22 +220,14 @@ TEST_CASE("MimeParsers", "[proxy][mimeparsers]")
     {"-999999999999", INT_MIN   }
   };
 
-  for (const auto &it : tests) {
-    auto [buf, val] = it;
+  auto [buf, val] = GENERATE(from_range(tests));
+  CAPTURE(buf, val);
 
-    end = buf + strlen(buf);
-    if (mime_parse_int(buf, end) != val) {
-      std::printf("Failed mime_parse_int\n");
-      CHECK(false);
-    }
-    if (!mime_parse_integer(buf, end, &value)) {
-      std::printf("Failed mime_parse_integer call\n");
-      CHECK(false);
-    } else if (value != val) {
-      std::printf("Failed mime_parse_integer value\n");
-      CHECK(false);
-    }
-  }
+  const char *end = buf + strlen(buf);
+  int         value;
+  CHECK(mime_parse_int(buf, end) == val);
+  REQUIRE(mime_parse_integer(buf, end, &value));
+  CHECK(value == val);
 }
 
 TEST_CASE("MimeParseInt64Overflow", "[proxy][mimeparseint64]")
@@ -293,10 +244,11 @@ TEST_CASE("MimeParseInt64Overflow", "[proxy][mimeparseint64]")
     {" 42",                  42       },
   };
 
-  for (const auto &[buf, val] : tests) {
-    const char *end = buf + strlen(buf);
-    CHECK(mime_parse_int64(buf, end) == val);
-  }
+  auto [buf, val] = GENERATE(from_range(tests));
+  CAPTURE(buf, val);
+
+  const char *end = buf + strlen(buf);
+  CHECK(mime_parse_int64(buf, end) == val);
 }
 
 TEST_CASE("MimeParseUintOverflow", "[proxy][mimeparseuint]")
@@ -310,10 +262,11 @@ TEST_CASE("MimeParseUintOverflow", "[proxy][mimeparseuint]")
     {" 42",        42        },
   };
 
-  for (const auto &[buf, val] : tests) {
-    const char *end = buf + strlen(buf);
-    CHECK(mime_parse_uint(buf, end) == val);
-  }
+  auto [buf, val] = GENERATE(from_range(tests));
+  CAPTURE(buf, val);
+
+  const char *end = buf + strlen(buf);
+  CHECK(mime_parse_uint(buf, end) == val);
 }
 
 TEST_CASE("MimeDateParser", "[proxy][mimedateparser]")
@@ -324,13 +277,7 @@ TEST_CASE("MimeDateParser", "[proxy][mimedateparser]")
   time_t d1 = mime_parse_date(date1, date1 + strlen(date1));
   time_t d2 = mime_parse_date(date2, date2 + strlen(date2));
 
-  if (d1 != d2) {
-    std::printf("Failed mime_parse_date\n");
-    CHECK(false);
-  }
-
-  std::printf("Date1: %" PRIdMAX "\n", d1);
-  std::printf("Date2: %" PRIdMAX "\n", d2);
+  CHECK(d1 == d2);
 }
 
 // m_len_name is uint16_t (m_len_value is uint32_t : 24 and could hold more, but
@@ -359,7 +306,7 @@ TEST_CASE("MimeOversizedNameValueRejected", "[proxy][mime]")
     const char *d_str = nullptr;
     uint16_t    d_len = 0;
 
-    const char *ret = mime_str_u16_set(heap, big_sv.data(), length_of(big_sv), &d_str, &d_len, true);
+    const char *ret = mime_str_u16_set(heap, big_sv, &d_str, &d_len, true);
 
     REQUIRE(ret == nullptr);
     REQUIRE(d_str == nullptr);
@@ -374,7 +321,7 @@ TEST_CASE("MimeOversizedNameValueRejected", "[proxy][mime]")
     const char *d_str = nullptr;
     uint16_t    d_len = 0;
 
-    const char *ret = mime_str_u16_set(heap, big_sv.data(), length_of(big_sv), &d_str, &d_len, false);
+    const char *ret = mime_str_u16_set(heap, big_sv, &d_str, &d_len, false);
 
     REQUIRE(ret == nullptr);
     REQUIRE(d_str == nullptr);
@@ -388,14 +335,14 @@ TEST_CASE("MimeOversizedNameValueRejected", "[proxy][mime]")
     MIMEHdr hdr;
     hdr.create(nullptr);
 
-    MIMEField *field = create_field(hdr, "X-Test");
+    MIMEField *field = hdr.field_create("X-Test"sv);
     REQUIRE(field != nullptr);
 
-    bool const stored = set_name(hdr, field, big_sv);
+    bool const stored = field->name_set(hdr.m_heap, hdr.m_mime, big_sv);
 
     // A rejected rename is a no-op: the prior name is left intact.
     REQUIRE(stored == false);
-    REQUIRE(field->name_get() == std::string_view{"X-Test"});
+    REQUIRE(field->name_get() == "X-Test"sv);
 
     hdr.destroy();
   }
@@ -405,10 +352,10 @@ TEST_CASE("MimeOversizedNameValueRejected", "[proxy][mime]")
     MIMEHdr hdr;
     hdr.create(nullptr);
 
-    MIMEField *field = create_field(hdr, "X-Test");
+    MIMEField *field = hdr.field_create("X-Test"sv);
     REQUIRE(field != nullptr);
 
-    set_value(hdr, field, big_sv);
+    field->value_set(hdr.m_heap, hdr.m_mime, big_sv);
 
     auto value = field->value_get();
     REQUIRE(value.length() == 0);
@@ -425,7 +372,7 @@ TEST_CASE("MimeOversizedNameValueRejected", "[proxy][mime]")
     REQUIRE(field != nullptr);
 
     int const raw_len = static_cast<int>(big_sv.length()) + 4;
-    mime_field_name_value_set(hdr.m_heap, hdr.m_mime, field, -1, big_sv.data(), length_of(big_sv), "v", 1, 0, raw_len, false);
+    mime_field_name_value_set(hdr.m_heap, hdr.m_mime, field, -1, big_sv, "v"sv, 1, raw_len, false);
 
     REQUIRE(field->m_len_name == 0);
     REQUIRE(field->m_len_value == 0);
@@ -442,7 +389,7 @@ TEST_CASE("MimeOversizedNameValueRejected", "[proxy][mime]")
     REQUIRE(field != nullptr);
 
     int const raw_len = static_cast<int>(big_sv.length()) + 4;
-    mime_field_name_value_set(hdr.m_heap, hdr.m_mime, field, -1, "X-Test", 6, big_sv.data(), length_of(big_sv), 0, raw_len, false);
+    mime_field_name_value_set(hdr.m_heap, hdr.m_mime, field, -1, "X-Test"sv, big_sv, 1, raw_len, false);
 
     REQUIRE(field->m_len_name == 0);
     REQUIRE(field->m_len_value == 0);
@@ -474,13 +421,13 @@ TEST_CASE("MimeSetterBoolReturn", "[proxy][mime]")
     MIMEHdr hdr;
     hdr.create(nullptr);
 
-    MIMEField *field = create_field(hdr, "X-Test");
+    MIMEField *field = hdr.field_create("X-Test"sv);
     REQUIRE(field != nullptr);
 
     std::string const value = mime_filler(100, 'v');
     std::string_view  value_sv{value};
 
-    bool const stored = set_value(hdr, field, value_sv);
+    bool const stored = field->value_set(hdr.m_heap, hdr.m_mime, value_sv);
 
     REQUIRE(stored == true);
     REQUIRE(field->value_get().length() == 100);
@@ -493,13 +440,13 @@ TEST_CASE("MimeSetterBoolReturn", "[proxy][mime]")
     MIMEHdr hdr;
     hdr.create(nullptr);
 
-    MIMEField *field = create_field(hdr, "X-Test");
+    MIMEField *field = hdr.field_create("X-Test"sv);
     REQUIRE(field != nullptr);
 
     std::string const value = mime_filler(UINT16_MAX, 'v'); // 65535
     std::string_view  value_sv{value};
 
-    bool const stored = set_value(hdr, field, value_sv);
+    bool const stored = field->value_set(hdr.m_heap, hdr.m_mime, value_sv);
 
     REQUIRE(stored == true);
     REQUIRE(field->value_get().length() == UINT16_MAX);
@@ -512,13 +459,13 @@ TEST_CASE("MimeSetterBoolReturn", "[proxy][mime]")
     MIMEHdr hdr;
     hdr.create(nullptr);
 
-    MIMEField *field = create_field(hdr, "X-Test");
+    MIMEField *field = hdr.field_create("X-Test"sv);
     REQUIRE(field != nullptr);
 
     std::string const value = mime_filler(UINT16_MAX + 1, 'v'); // 65536
     std::string_view  value_sv{value};
 
-    bool const stored = set_value(hdr, field, value_sv);
+    bool const stored = field->value_set(hdr.m_heap, hdr.m_mime, value_sv);
 
     REQUIRE(stored == false);
     REQUIRE(field->value_get().length() == 0);
@@ -531,13 +478,13 @@ TEST_CASE("MimeSetterBoolReturn", "[proxy][mime]")
     MIMEHdr hdr;
     hdr.create(nullptr);
 
-    MIMEField *field = create_field(hdr, "X-Test");
+    MIMEField *field = hdr.field_create("X-Test"sv);
     REQUIRE(field != nullptr);
 
     std::string const value = mime_filler(UINT16_MAX + 5, 'v'); // 65540
     std::string_view  value_sv{value};
 
-    bool const stored = set_value(hdr, field, value_sv);
+    bool const stored = field->value_set(hdr.m_heap, hdr.m_mime, value_sv);
 
     REQUIRE(stored == false);
     REQUIRE(field->value_get().length() == 0);
@@ -550,15 +497,15 @@ TEST_CASE("MimeSetterBoolReturn", "[proxy][mime]")
     MIMEHdr hdr;
     hdr.create(nullptr);
 
-    MIMEField *field = create_field(hdr, "X-Test");
+    MIMEField *field = hdr.field_create("X-Test"sv);
     REQUIRE(field != nullptr);
 
     std::string const original = mime_filler(100, 'v');
-    REQUIRE(set_value(hdr, field, std::string_view{original}) == true);
+    REQUIRE(field->value_set(hdr.m_heap, hdr.m_mime, std::string_view{original}) == true);
     REQUIRE(field->value_get().length() == 100);
 
     std::string const oversized = mime_filler(UINT16_MAX + 5, 'V'); // 65540
-    bool const        stored    = set_value(hdr, field, std::string_view{oversized});
+    bool const        stored    = field->value_set(hdr.m_heap, hdr.m_mime, std::string_view{oversized});
 
     // The rejected set must not disturb the previously stored value.
     REQUIRE(stored == false);
@@ -572,13 +519,13 @@ TEST_CASE("MimeSetterBoolReturn", "[proxy][mime]")
     MIMEHdr hdr;
     hdr.create(nullptr);
 
-    MIMEField *field = create_field(hdr, "X-Test");
+    MIMEField *field = hdr.field_create("X-Test"sv);
     REQUIRE(field != nullptr);
 
     std::string const name = mime_filler(100, 'n');
     std::string_view  name_sv{name};
 
-    bool const stored = set_name(hdr, field, name_sv);
+    bool const stored = field->name_set(hdr.m_heap, hdr.m_mime, name_sv);
 
     REQUIRE(stored == true);
     REQUIRE(field->name_get().length() == 100);
@@ -591,13 +538,13 @@ TEST_CASE("MimeSetterBoolReturn", "[proxy][mime]")
     MIMEHdr hdr;
     hdr.create(nullptr);
 
-    MIMEField *field = create_field(hdr, "X-Test");
+    MIMEField *field = hdr.field_create("X-Test"sv);
     REQUIRE(field != nullptr);
 
     std::string const name = mime_filler(UINT16_MAX, 'n'); // 65535
     std::string_view  name_sv{name};
 
-    bool const stored = set_name(hdr, field, name_sv);
+    bool const stored = field->name_set(hdr.m_heap, hdr.m_mime, name_sv);
 
     REQUIRE(stored == true);
     REQUIRE(field->name_get().length() == UINT16_MAX);
@@ -610,17 +557,17 @@ TEST_CASE("MimeSetterBoolReturn", "[proxy][mime]")
     MIMEHdr hdr;
     hdr.create(nullptr);
 
-    MIMEField *field = create_field(hdr, "X-Test");
+    MIMEField *field = hdr.field_create("X-Test"sv);
     REQUIRE(field != nullptr);
 
     std::string const name = mime_filler(UINT16_MAX + 1, 'n'); // 65536
     std::string_view  name_sv{name};
 
-    bool const stored = set_name(hdr, field, name_sv);
+    bool const stored = field->name_set(hdr.m_heap, hdr.m_mime, name_sv);
 
     // The rejected rename must leave the prior name intact.
     REQUIRE(stored == false);
-    REQUIRE(field->name_get() == std::string_view{"X-Test"});
+    REQUIRE(field->name_get() == "X-Test"sv);
 
     hdr.destroy();
   }
@@ -630,17 +577,17 @@ TEST_CASE("MimeSetterBoolReturn", "[proxy][mime]")
     MIMEHdr hdr;
     hdr.create(nullptr);
 
-    MIMEField *field = create_field(hdr, "X-Test");
+    MIMEField *field = hdr.field_create("X-Test"sv);
     REQUIRE(field != nullptr);
 
     std::string const name = mime_filler(UINT16_MAX + 5, 'n'); // 65540
     std::string_view  name_sv{name};
 
-    bool const stored = set_name(hdr, field, name_sv);
+    bool const stored = field->name_set(hdr.m_heap, hdr.m_mime, name_sv);
 
     // The rejected rename must leave the prior name intact.
     REQUIRE(stored == false);
-    REQUIRE(field->name_get() == std::string_view{"X-Test"});
+    REQUIRE(field->name_get() == "X-Test"sv);
 
     hdr.destroy();
   }

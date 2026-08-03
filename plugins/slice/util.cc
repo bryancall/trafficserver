@@ -45,6 +45,52 @@ abort(TSCont const contp, Data *const data)
   TSContDestroy(contp);
 }
 
+void
+schedule_prefetch(Data *const data)
+{
+  if (!data->m_prefetchable || data->m_config->m_prefetchcount <= 0) {
+    return;
+  }
+
+  int         urllen = 0;
+  char *const urlstr = TSUrlStringGet(data->m_urlbuf, data->m_urlloc, &urllen);
+
+  if (urlstr == nullptr || urllen <= 0) {
+    TSfree(urlstr);
+    return;
+  }
+
+  std::string_view const url(urlstr, urllen);
+  int64_t                nextblocknum = data->m_blocknum + 1;
+
+  if (data->m_blocknum > data->m_req_range.firstBlockFor(data->m_config->m_blockbytes) + 1) {
+    nextblocknum = data->m_blocknum + data->m_config->m_prefetchcount;
+  }
+
+  int64_t const lastblocknum = data->m_blocknum + data->m_config->m_prefetchcount;
+
+  // Skip blocks already scheduled this request; re-issuing them races the inline reads.
+  if (nextblocknum <= data->m_prefetch_hwm) {
+    nextblocknum = data->m_prefetch_hwm + 1;
+  }
+
+  for (int64_t i = nextblocknum; i <= lastblocknum; i++) {
+    if (data->m_req_range.blockIsInside(data->m_config->m_blockbytes, i)) {
+      if (BgBlockFetch::schedule(data, static_cast<int>(i), url)) {
+        DEBUG_LOG("Background fetch requested");
+      } else {
+        DEBUG_LOG("Background fetch not requested");
+      }
+    }
+  }
+
+  if (lastblocknum > data->m_prefetch_hwm) {
+    data->m_prefetch_hwm = lastblocknum;
+  }
+
+  TSfree(urlstr);
+}
+
 // create and issue a block request
 bool
 request_block(TSCont contp, Data *const data)
@@ -57,7 +103,6 @@ request_block(TSCont contp, Data *const data)
 
   switch (data->m_blockstate) {
   case BlockState::Pending:
-  case BlockState::PendingInt:
   case BlockState::PendingRef:
     break;
   default:
@@ -76,7 +121,7 @@ request_block(TSCont contp, Data *const data)
 
   DEBUG_LOG("requestBlock: %s", rangestr);
 
-  // reuse the incoming client header, just change the range
+  // reuse the original client request header, just change the range
   HttpHeader header(data->m_req_hdrmgr.m_buffer, data->m_req_hdrmgr.m_lochdr);
 
   // if configured, remove range header from head requests
@@ -96,6 +141,35 @@ request_block(TSCont contp, Data *const data)
   if (data->m_config->m_prefetchcount > 0 && data->m_req_range.m_beg >= 0 &&
       data->m_blocknum == data->m_req_range.firstBlockFor(data->m_config->m_blockbytes)) {
     header.setKeyVal(SLICE_CRR_HEADER.data(), SLICE_CRR_HEADER.size(), SLICE_CRR_VAL.data(), SLICE_CRR_VAL.size());
+  }
+
+  // Attach the identifier header
+  // The cache_range_requests plugin will:
+  //   mark a fresh block stale if the identifiers mismatch
+  //   mark a stale block fresh if the identifiers match.
+  Config const *const cfg = data->m_config;
+  if (!cfg->m_crr_ident_header.empty()) {
+    // Set ident header if header not set or if refetch reference slice
+    if (BlockState::PendingRef == data->m_blockstate ||
+        !header.hasKey(cfg->m_crr_ident_header.data(), cfg->m_crr_ident_header.size())) {
+      swoc::LocalBufferWriter<8192> idbuf;
+      if (0 < data->m_etaglen) {
+        idbuf.write(TS_MIME_FIELD_ETAG, TS_MIME_LEN_ETAG);
+        idbuf.write(" ");
+        idbuf.write(data->m_etag, data->m_etaglen);
+      } else if (0 < data->m_lastmodifiedlen) {
+        idbuf.write(TS_MIME_FIELD_LAST_MODIFIED, TS_MIME_LEN_LAST_MODIFIED);
+        idbuf.write(" ");
+        idbuf.write(data->m_lastmodified, data->m_lastmodifiedlen);
+      } else if (BlockState::PendingRef == data->m_blockstate) {
+        idbuf.write("Stale");
+      }
+
+      if (0 < idbuf.size()) {
+        DEBUG_LOG("Adding identity '%.*s'", (int)idbuf.size(), idbuf.data());
+        header.setKeyVal(cfg->m_crr_ident_header.data(), cfg->m_crr_ident_header.size(), idbuf.data(), idbuf.size());
+      }
+    }
   }
 
   // create virtual connection back into ATS
@@ -123,22 +197,11 @@ request_block(TSCont contp, Data *const data)
     DEBUG_LOG("Headers\n%s", headerstr.c_str());
   }
 
-  // if prefetch config set, schedule next block requests in background
-  if (data->m_prefetchable && data->m_config->m_prefetchcount > 0) {
-    int nextblocknum = data->m_blocknum + 1;
-    if (data->m_blocknum > data->m_req_range.firstBlockFor(data->m_config->m_blockbytes) + 1) {
-      nextblocknum = data->m_blocknum + data->m_config->m_prefetchcount;
-    }
-    for (int i = nextblocknum; i <= data->m_blocknum + data->m_config->m_prefetchcount; i++) {
-      if (data->m_req_range.blockIsInside(data->m_config->m_blockbytes, i)) {
-        if (BgBlockFetch::schedule(data, i)) {
-          DEBUG_LOG("Background fetch requested");
-        } else {
-          DEBUG_LOG("Background fetch not requested");
-        }
-      }
-    }
+  // Extend prefetch sliding window past the initial burst
+  if (data->m_blocknum > data->m_req_range.firstBlockFor(data->m_config->m_blockbytes) + 1) {
+    schedule_prefetch(data);
   }
+
   // get ready for data back from the server
   data->m_upstream.setupVioRead(contp, INT64_MAX);
 
@@ -154,15 +217,8 @@ request_block(TSCont contp, Data *const data)
   case BlockState::Pending:
     data->m_blockstate = BlockState::Active;
     break;
-  case BlockState::PendingInt: {
-    data->m_blockstate       = BlockState::ActiveInt;
-    Config const *const conf = data->m_config;
-    header.removeKey(conf->m_crr_ims_header.c_str(), conf->m_crr_ims_header.size());
-  } break;
   case BlockState::PendingRef: {
-    data->m_blockstate       = BlockState::ActiveRef;
-    Config const *const conf = data->m_config;
-    header.removeKey(conf->m_crr_ims_header.c_str(), conf->m_crr_ims_header.size());
+    data->m_blockstate = BlockState::ActiveRef;
   } break;
   default:
     ERROR_LOG("Invalid blockstate");

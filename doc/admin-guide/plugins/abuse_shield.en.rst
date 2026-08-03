@@ -66,7 +66,7 @@ To enable the plugin, add it to :file:`plugin.config`::
 
     abuse_shield.so abuse_shield.yaml
 
-Create the configuration file ``abuse_shield.yaml`` in the config directory.
+Create the configuration file :file:`abuse_shield.yaml` in the config directory.
 
 Configuration File Format
 -------------------------
@@ -272,7 +272,7 @@ Example                 Effect
 ``10.0.4.0/24``         Exempt a range of IP addresses specified by CIDR notation.
 ======================= ===========================================================
 
-Example ``abuse_shield_trusted.yaml``:
+Example :file:`abuse_shield_trusted.yaml`:
 
 .. code-block:: yaml
 
@@ -554,4 +554,4 @@ See Also
 ========
 
 * :ref:`admin-plugins-block_errors`
-* :ref:`admin-plugins-rate-limit`
+* :ref:`admin-plugins-rate_limit`

@@ -53,6 +53,22 @@ autest:
       - from: "http://example.com/"
         to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
 
+    logging_yaml:
+      logging:
+        formats:
+          - name: access
+            format: '%<{uuid}cqh> %<crc> %<pssc> %<sssc>'
+
+        logs:
+          - filename: access
+            format: access
+            mode: ascii
+
+    log_validation:
+      access_log:
+        filename: access.log
+        gold_file: gold/negative-revalidating-enabled-access.gold
+
 sessions:
 - transactions:
 
@@ -78,6 +94,29 @@ sessions:
         - [ Content-Length, 32 ]
         - [ Cache-Control, max-age=2 ]
         - [ ETag, C0FFEE ]
+
+    proxy-response:
+      status: 200
+
+  # Also populate cache with a zero-length response (for issue #6649).
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      scheme: "http"
+      url: /path/zero_length_item
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ uuid, 31 ]
+
+    # Populate the cache with a 200 response with zero-length content.
+    server-response:
+      status: 200
+      reason: "OK"
+      headers:
+        fields:
+        - [ Content-Length, 0 ]
+        - [ Cache-Control, max-age=2 ]
 
     proxy-response:
       status: 200
@@ -132,6 +171,29 @@ sessions:
     proxy-response:
       status: 304
 
+  # Verify zero-length is also served from cache when fresh.
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      scheme: "http"
+      url: /path/zero_length_item
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ uuid, 32 ]
+
+    # This should not reach the origin server.
+    server-response:
+      status: 503
+      reason: "Service Unavailable"
+      headers:
+        fields:
+        - [ Content-Length, 0 ]
+
+    # Again, we should serve this out of the cache.
+    proxy-response:
+      status: 200
+
   # Verify that with negative_revalidating enabled, we serve the 200 OK out of
   # the cache even though it is stale (but younger than max-age + max_stale_age).
   - client-request:
@@ -183,6 +245,54 @@ sessions:
     proxy-response:
       status: 304
 
+  # Test zero-length while stale - first request (regression test for issue #6649).
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      scheme: "http"
+      url: /path/zero_length_item
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ uuid, 33 ]
+
+    server-response:
+      status: 503
+      reason: "Service Unavailable"
+      headers:
+        fields:
+        - [ Content-Length, 0 ]
+
+    # With negative_revalidating enabled, the cached response should be served
+    # even though it is stale.
+    proxy-response:
+      status: 200
+
+  # Make a second consecutive stale request for zero-length to verify the bug scenario.
+  # Per issue #6649: "only the first get on a 0 length cached object comes back
+  # as stale and the second succeeds" (meaning the second might fail).
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      scheme: "http"
+      url: /path/zero_length_item
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ uuid, 34 ]
+
+    server-response:
+      status: 503
+      reason: "Service Unavailable"
+      headers:
+        fields:
+        - [ Content-Length, 0 ]
+
+    # This second consecutive stale request should also be served from cache.
+    # This is where the #6649 bug manifests - without the fix, it returns 503.
+    proxy-response:
+      status: 200
+
   # Verify that max_stale_age is respected.
   - client-request:
       method: "GET"
@@ -204,6 +314,29 @@ sessions:
       headers:
         fields:
         - [ Content-Length, 32 ]
+
+    # negative_revalidating is enabled, but now the cached item is older than
+    # max_stale_age.
+    proxy-response:
+      status: 503
+
+  # Verify max_stale_age is also respected for zero-length responses.
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      scheme: "http"
+      url: /path/zero_length_item
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ uuid, 35 ]
+
+    server-response:
+      status: 503
+      reason: "Service Unavailable"
+      headers:
+        fields:
+        - [ Content-Length, 0 ]
 
     # negative_revalidating is enabled, but now the cached item is older than
     # max_stale_age.

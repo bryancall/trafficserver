@@ -27,11 +27,11 @@
 #include "iocore/net/SSLTypes.h"
 #include "records/RecCore.h"
 #include "tsutil/Bravo.h"
+#include <mutex>
+#include <shared_mutex>
 
 #include <set>
 #include <openssl/ssl.h>
-#include <mutex>
-#include <shared_mutex>
 #include <unordered_map>
 #include <utility>
 
@@ -53,8 +53,8 @@ enum class SSLCertContextOption {
 struct SSLMultiCertConfigParams {
   SSLMultiCertConfigParams() : opt(SSLCertContextOption::OPT_NONE)
   {
-    REC_ReadConfigInt32(session_ticket_enabled, "proxy.config.ssl.server.session_ticket.enable");
-    REC_ReadConfigInt32(session_ticket_number, "proxy.config.ssl.server.session_ticket.number");
+    session_ticket_enabled = RecGetRecordInt("proxy.config.ssl.server.session_ticket.enable").value_or(0);
+    session_ticket_number  = RecGetRecordInt("proxy.config.ssl.server.session_ticket.number").value_or(0);
   }
 
   int                  session_ticket_enabled; ///< session ticket enabled
@@ -96,8 +96,8 @@ using shared_ssl_ticket_key_block = std::shared_ptr<ssl_ticket_key_block>;
 */
 struct SSLCertContext {
 private:
-  mutable std::mutex ctx_mutex;
-  shared_SSL_CTX     ctx;
+  mutable std::shared_mutex ctx_mutex;
+  shared_SSL_CTX            ctx;
 
 public:
   SSLCertContext() : ctx_mutex(), ctx(nullptr), opt(SSLCertContextOption::OPT_NONE), userconfig(nullptr), keyblock(nullptr) {}
@@ -133,8 +133,8 @@ public:
 };
 
 struct SSLCertLookup : public ConfigInfo {
-  SSLContextStorage *ssl_storage;
-  SSLContextStorage *ec_storage;
+  std::unique_ptr<SSLContextStorage> ssl_storage;
+  std::unique_ptr<SSLContextStorage> ec_storage;
 
   bool is_valid = true;
 

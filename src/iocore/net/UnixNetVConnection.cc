@@ -27,6 +27,7 @@
 #include "P_UnixNetVConnection.h"
 #include "iocore/net/ConnectionTracker.h"
 #include "iocore/net/NetHandler.h"
+#include "ts/ats_probe.h"
 #include "iocore/eventsystem/UnixSocket.h"
 #include "tscore/InkErrno.h"
 #include "tscore/ink_atomic.h"
@@ -169,20 +170,6 @@ write_signal_done(int event, NetHandler *nh, UnixNetVConnection *vc)
   }
 }
 
-static inline int
-read_signal_error(NetHandler *nh, UnixNetVConnection *vc, int lerrno)
-{
-  vc->lerrno = lerrno;
-  return read_signal_done(VC_EVENT_ERROR, nh, vc);
-}
-
-static inline int
-write_signal_error(NetHandler *nh, UnixNetVConnection *vc, int lerrno)
-{
-  vc->lerrno = lerrno;
-  return write_signal_done(VC_EVENT_ERROR, nh, vc);
-}
-
 bool
 UnixNetVConnection::get_data(int id, void *data)
 {
@@ -262,6 +249,7 @@ UnixNetVConnection::do_io_write(Continuation *c, int64_t nbytes, IOBufferReader 
 void
 UnixNetVConnection::do_io_close(int alerrno /* = -1 */)
 {
+  ATS_PROBE4(net_do_io_close, this->get_fd(), alerrno, read.vio.ndone, write.vio.ndone);
   // The vio continuations will be cleared in ::clear called from ::free_thread
   read.enabled    = 0;
   write.enabled   = 0;
@@ -354,6 +342,7 @@ UnixNetVConnection::reenable(VIO *vio)
     return;
   }
   set_enabled(vio);
+  ATS_PROBE3(net_reenable, this->get_fd(), (vio == &write.vio) ? 1 : 0, vio->ndone);
   if (!thread) {
     return;
   }
@@ -579,7 +568,7 @@ UnixNetVConnection::net_read_io(NetHandler *nh)
         return;
       }
       this->read.triggered = 0;
-      read_signal_error(nh, this, static_cast<int>(-r));
+      this->_readSignalError(nh, static_cast<int>(-r));
       return;
     }
     Metrics::Counter::increment(net_rsb.read_bytes, r);
@@ -593,6 +582,7 @@ UnixNetVConnection::net_read_io(NetHandler *nh)
     }
 #endif
     s->vio.ndone += r;
+    ATS_PROBE4(net_sock_read, this->get_fd(), r, s->vio.ndone, s->vio.nbytes);
     this->netActivity();
   } else {
     r = 0;
@@ -657,51 +647,9 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
     return;
   }
 
-  // This function will always return true unless
-  // this vc is an SSLNetVConnection.
-  if (!this->getSSLHandShakeComplete()) {
-    if (this->trackFirstHandshake()) {
-      // Eat the first write-ready.  Until the TLS handshake is complete,
-      // we should still be under the connect timeout and shouldn't bother
-      // the state machine until the TLS handshake is complete
-      this->write.triggered = 0;
-      nh->write_ready_list.remove(this);
-    }
-
-    int err, ret;
-
-    if (this->get_context() == NET_VCONNECTION_OUT) {
-      ret = this->sslStartHandShake(SSL_EVENT_CLIENT, err);
-    } else {
-      ret = this->sslStartHandShake(SSL_EVENT_SERVER, err);
-    }
-
-    if (ret == EVENT_ERROR) {
-      this->write.triggered = 0;
-      write_signal_error(nh, this, err);
-    } else if (ret == SSL_HANDSHAKE_WANT_READ || ret == SSL_HANDSHAKE_WANT_ACCEPT) {
-      this->read.triggered = 0;
-      nh->read_ready_list.remove(this);
-      read_reschedule(nh, this);
-    } else if (ret == SSL_HANDSHAKE_WANT_CONNECT || ret == SSL_HANDSHAKE_WANT_WRITE) {
-      this->write.triggered = 0;
-      nh->write_ready_list.remove(this);
-      write_reschedule(nh, this);
-    } else if (ret == EVENT_DONE) {
-      this->write.triggered = 1;
-      if (this->write.enabled) {
-        nh->write_ready_list.in_or_enqueue(this);
-      }
-      // If this was driven by a zero length read, signal complete when
-      // the handshake is complete. Otherwise set up for continuing read
-      // operations.
-      if (s->vio.ntodo() <= 0) {
-        this->readSignalDone(VC_EVENT_WRITE_COMPLETE, nh);
-      }
-    } else {
-      write_reschedule(nh, this);
-    }
-
+  // This is for extra processes such as TLS handshake.
+  if (!this->_isReadyToTransferData()) {
+    this->_beReadyToTransferData();
     return;
   }
 
@@ -768,6 +716,7 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
     Metrics::Counter::increment(net_rsb.write_bytes, total_written);
     Metrics::Counter::increment(net_rsb.write_bytes_count);
     s->vio.ndone += total_written;
+    ATS_PROBE4(net_sock_write, this->get_fd(), total_written, s->vio.ndone, s->vio.nbytes);
     this->netActivity();
   }
 
@@ -794,7 +743,7 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
     }
 
     this->write.triggered = 0;
-    write_signal_error(nh, this, static_cast<int>(-r));
+    this->_writeSignalError(nh, static_cast<int>(-r));
     return;
   } else {                                          // Wrote data.  Finished without error
     int wbe_event = this->write_buffer_empty_event; // save so we can clear if needed.
@@ -946,10 +895,18 @@ UnixNetVConnection::readDisable(NetHandler *nh)
   read_disable(nh, this);
 }
 
-void
-UnixNetVConnection::readSignalError(NetHandler *nh, int err)
+int
+UnixNetVConnection::_readSignalError(NetHandler *nh, int lerrno)
 {
-  read_signal_error(nh, this, err);
+  this->lerrno = lerrno;
+  return read_signal_done(VC_EVENT_ERROR, nh, this);
+}
+
+int
+UnixNetVConnection::_writeSignalError(NetHandler *nh, int lerrno)
+{
+  this->lerrno = lerrno;
+  return write_signal_done(VC_EVENT_ERROR, nh, this);
 }
 
 int

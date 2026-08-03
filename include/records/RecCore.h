@@ -24,10 +24,14 @@
 #pragma once
 
 #include <functional>
+#include <optional>
+#include <string>
+#include <utility>
 
 #include "tscore/Diags.h"
 
 #include "records/RecDefs.h"
+#include "mgmt/config/ConfigContext.h"
 #include "swoc/MemSpan.h"
 
 struct RecRecord;
@@ -68,9 +72,34 @@ std::string RecConfigReadConfigPath(const char *file_variable, const char *defau
 // Return a copy of the persistent stats file. This is $RUNTIMEDIR/records.snap.
 std::string RecConfigReadPersistentStatsPath();
 
-// Test whether the named configuration value is overridden by an environment variable. Return either
-// the overridden value, or the original value. Caller MUST NOT free the result.
-const char *RecConfigOverrideFromEnvironment(const char *name, const char *value);
+/// Indicates why RecConfigOverrideFromEnvironment() chose its returned value.
+enum class RecConfigOverrideSource {
+  NONE,    ///< No override — the original value was kept.
+  ENV,     ///< Overridden by a PROXY_CONFIG_* environment variable.
+  RUNROOT, ///< Overridden with the resolved Layout path because runroot manages this record.
+};
+
+/// Label for the override source (for logging).
+constexpr const char *
+RecConfigOverrideSourceName(RecConfigOverrideSource src)
+{
+  switch (src) {
+  case RecConfigOverrideSource::ENV:
+    return "environment variable";
+  case RecConfigOverrideSource::RUNROOT:
+    return "runroot";
+  case RecConfigOverrideSource::NONE:
+    return "none";
+  default:
+    return "unknown";
+  }
+}
+
+// Test whether the named configuration value is overridden by the execution
+// environment — either a PROXY_CONFIG_* environment variable or the runroot
+// mechanism.  Returns the resolved value together with the source that
+// produced it.
+std::pair<std::string, RecConfigOverrideSource> RecConfigOverrideFromEnvironment(const char *name, const char *value);
 
 //-------------------------------------------------------------------------
 // Stat Registration
@@ -82,10 +111,6 @@ RecErrT _RecRegisterStatInt(RecT rec_type, const char *name, RecInt data_default
 RecErrT _RecRegisterStatFloat(RecT rec_type, const char *name, RecFloat data_default, RecPersistT persist_type);
 #define RecRegisterStatFloat(rec_type, name, data_default, persist_type) \
   _RecRegisterStatFloat((rec_type), (name), (data_default), REC_PERSISTENCE_TYPE(persist_type))
-
-RecErrT _RecRegisterStatString(RecT rec_type, const char *name, RecStringConst data_default, RecPersistT persist_type);
-#define RecRegisterStatString(rec_type, name, data_default, persist_type) \
-  _RecRegisterStatString((rec_type), (name), (data_default), REC_PERSISTENCE_TYPE(persist_type))
 
 RecErrT _RecRegisterStatCounter(RecT rec_type, const char *name, RecCounter data_default, RecPersistT persist_type);
 #define RecRegisterStatCounter(rec_type, name, data_default, persist_type) \
@@ -160,18 +185,78 @@ void Enable_Config_Var(std::string_view const &name, RecContextCb record_cb, Rec
 
 RecErrT RecSetRecordInt(const char *name, RecInt rec_int, RecSourceT source, bool lock = true);
 RecErrT RecSetRecordFloat(const char *name, RecFloat rec_float, RecSourceT source, bool lock = true);
-RecErrT RecSetRecordString(const char *name, const RecString rec_string, RecSourceT source, bool lock = true);
+RecErrT RecSetRecordString(const char *name, RecStringConst rec_string, RecSourceT source, bool lock = true);
 RecErrT RecSetRecordCounter(const char *name, RecCounter rec_counter, RecSourceT source, bool lock = true);
 
-RecErrT RecGetRecordInt(const char *name, RecInt *rec_int, bool lock = true);
-RecErrT RecGetRecordFloat(const char *name, RecFloat *rec_float, bool lock = true);
-RecErrT RecGetRecordString(const char *name, char *buf, int buf_len, bool lock = true);
-RecErrT RecGetRecordString_Xmalloc(const char *name, RecString *rec_string, bool lock = true);
-RecErrT RecGetRecordCounter(const char *name, RecCounter *rec_counter, bool lock = true);
-// Convenience to allow us to treat the RecInt as a single byte internally
-RecErrT RecGetRecordByte(const char *name, RecByte *rec_byte, bool lock = true);
-// Convenience to allow us to treat the RecInt as a bool internally
-RecErrT RecGetRecordBool(const char *name, RecBool *rec_byte, bool lock = true);
+std::optional<RecInt>           RecGetRecordInt(const char *name, bool lock = true);
+std::optional<RecFloat>         RecGetRecordFloat(const char *name, bool lock = true);
+std::optional<std::string_view> RecGetRecordString(const char *name, char *buf, int buf_len, bool lock = true);
+std::optional<std::string>      RecGetRecordStringAlloc(const char *name, bool lock = true);
+std::optional<RecCounter>       RecGetRecordCounter(const char *name, bool lock = true);
+
+// Convinience to link and get a config of RecInt type
+inline RecErrT
+RecEstablishStaticConfigInt(RecInt &rec_int, const char *name, bool lock = true)
+{
+  RecLinkConfigInt(name, &rec_int);
+  auto tmp{RecGetRecordInt(name, lock)};
+  rec_int = tmp.value_or(0);
+  return tmp ? REC_ERR_OKAY : REC_ERR_FAIL;
+}
+
+// Convinience to link and get a config of int32_t type
+inline RecErrT
+RecEstablishStaticConfigInt32(int32_t &rec_int, const char *name, bool lock = true)
+{
+  RecLinkConfigInt32(name, &rec_int);
+  auto tmp{RecGetRecordInt(name, lock)};
+  rec_int = static_cast<int32_t>(tmp.value_or(0));
+  return tmp ? REC_ERR_OKAY : REC_ERR_FAIL;
+}
+
+// Convinience to link and get a config of uint32_t type
+inline RecErrT
+RecEstablishStaticConfigUInt32(uint32_t &rec_int, const char *name, bool lock = true)
+{
+  RecLinkConfigUInt32(name, &rec_int);
+  auto tmp{RecGetRecordInt(name, lock)};
+  rec_int = static_cast<uint32_t>(tmp.value_or(0));
+  return tmp ? REC_ERR_OKAY : REC_ERR_FAIL;
+}
+
+// Convenience to link and get a config of string type
+inline RecErrT
+RecEstablishStaticConfigString(RecString &rec_string, const char *name, bool lock = true)
+{
+  if (RecLinkConfigString(name, &rec_string) == REC_ERR_OKAY) {
+    ats_free(rec_string);
+  }
+  auto tmp{RecGetRecordStringAlloc(name, lock)};
+  rec_string = ats_stringdup(tmp);
+  return tmp ? REC_ERR_OKAY : REC_ERR_FAIL;
+}
+
+// Convenience to link and get a config of float type
+inline RecErrT
+RecEstablishStaticConfigFloat(RecFloat &rec_float, const char *name, bool lock = true)
+{
+  RecLinkConfigFloat(name, &rec_float);
+  auto tmp{RecGetRecordFloat(name, lock)};
+  rec_float = tmp.value_or(0);
+  return tmp ? REC_ERR_OKAY : REC_ERR_FAIL;
+}
+
+// Convenience to link and get a config of byte type
+// Allow to treat our "INT" configs as a byte type internally. Note
+// that the byte type is just a wrapper around RECD_INT.
+inline RecErrT
+RecEstablishStaticConfigByte(RecByte &rec_byte, const char *name, bool lock = true)
+{
+  RecLinkConfigByte(name, &rec_byte);
+  auto tmp{RecGetRecordInt(name, lock)};
+  rec_byte = static_cast<RecByte>(tmp.value_or(0));
+  return tmp ? REC_ERR_OKAY : REC_ERR_FAIL;
+}
 
 //------------------------------------------------------------------------
 // Record Attributes Reading
@@ -187,95 +272,17 @@ RecErrT RecGetRecordPersistenceType(const char *name, RecPersistT *persist_type,
 RecErrT RecGetRecordSource(const char *name, RecSourceT *source, bool lock = true);
 
 /// Generate a warning if any configuration name/value is not registered.
-void RecConfigWarnIfUnregistered();
-
-//-------------------------------------------------------------------------
-// Backwards Compatibility Items (REC_ prefix)
-//-------------------------------------------------------------------------
-#define REC_ReadConfigInt32(_var, _config_var_name)    \
-  do {                                                 \
-    RecInt tmp = 0;                                    \
-    RecGetRecordInt(_config_var_name, (RecInt *)&tmp); \
-    _var = (int32_t)tmp;                               \
-  } while (0)
-
-#define REC_ReadConfigInteger(_var, _config_var_name) \
-  do {                                                \
-    RecInt tmp = 0;                                   \
-    RecGetRecordInt(_config_var_name, &tmp);          \
-    _var = tmp;                                       \
-  } while (0)
-
-#define REC_ReadConfigFloat(_var, _config_var_name) \
-  do {                                              \
-    RecFloat tmp = 0;                               \
-    RecGetRecordFloat(_config_var_name, &tmp);      \
-    _var = tmp;                                     \
-  } while (0)
-
-#define REC_ReadConfigStringAlloc(_var, _config_var_name) RecGetRecordString_Xmalloc(_config_var_name, (RecString *)&_var)
-
-#define REC_ReadConfigString(_var, _config_var_name, _len) RecGetRecordString(_config_var_name, _var, _len)
-
-#define REC_RegisterConfigUpdateFunc(_config_var_name, func, flag) RecRegisterConfigUpdateCb(_config_var_name, func, flag)
-
-#define REC_EstablishStaticConfigInteger(_var, _config_var_name) \
-  do {                                                           \
-    RecLinkConfigInt(_config_var_name, &_var);                   \
-    _var = (int64_t)REC_ConfigReadInteger(_config_var_name);     \
-  } while (0)
-
-#define REC_EstablishStaticConfigInt32(_var, _config_var_name) \
-  do {                                                         \
-    RecLinkConfigInt32(_config_var_name, &_var);               \
-    _var = (int32_t)REC_ConfigReadInteger(_config_var_name);   \
-  } while (0)
-
-#define REC_EstablishStaticConfigInt32U(_var, _config_var_name) \
-  do {                                                          \
-    RecLinkConfigUInt32(_config_var_name, &_var);               \
-    _var = (int32_t)REC_ConfigReadInteger(_config_var_name);    \
-  } while (0)
-
-/*
- * RecLinkConfigString allocates the RecString and stores the ptr to it (&var).
- * So before changing _var (the RecString) we have to free the original one.
- * Really, we somehow need to know whether RecLinkConfigString allocated _var.
- * For now, we're using the return value to indicate this, even though it's
- * not always the case.  If we're wrong, we'll leak the RecString.
- */
-#define REC_EstablishStaticConfigStringAlloc(_var, _config_var_name)  \
-  do {                                                                \
-    if (RecLinkConfigString(_config_var_name, &_var) == REC_ERR_OKAY) \
-      ats_free(_var);                                                 \
-    _var = (RecString)REC_ConfigReadString(_config_var_name);         \
-  } while (0)
-
-#define REC_EstablishStaticConfigFloat(_var, _config_var_name) \
-  do {                                                         \
-    RecLinkConfigFloat(_config_var_name, &_var);               \
-    _var = (RecFloat)REC_ConfigReadFloat(_config_var_name);    \
-  } while (0)
-
-// Allow to treat our "INT" configs as a byte type internally. Note
-// that the byte type is just a wrapper around RECD_INT.
-#define REC_EstablishStaticConfigByte(_var, _config_var_name) \
-  do {                                                        \
-    RecLinkConfigByte(_config_var_name, &_var);               \
-    _var = (RecByte)REC_ConfigReadInteger(_config_var_name);  \
-  } while (0)
-
-RecInt   REC_ConfigReadInteger(const char *name);
-char    *REC_ConfigReadString(const char *name);
-RecFloat REC_ConfigReadFloat(const char *name);
-
-// MGMT2 Marco's -- converting lmgmt->record_data->readXXX
-RecInt     REC_readInteger(const char *name, bool *found, bool lock = true);
-RecFloat   REC_readFloat(char *name, bool *found, bool lock = true);
-RecCounter REC_readCounter(char *name, bool *found, bool lock = true);
-RecString  REC_readString(const char *name, bool *found, bool lock = true);
+// void RecConfigWarnIfUnregistered();
+/// Generate a warning if any configuration name/value is not registered.
+void RecConfigWarnIfUnregistered(ConfigContext ctx = {});
 
 //------------------------------------------------------------------------
 // Set RecRecord attributes
 //------------------------------------------------------------------------
 RecErrT RecSetSyncRequired(const char *name, bool lock = true);
+
+/// Flush pending record config-update callbacks (those marked sync-required).
+/// This forces immediate execution of RecConfigUpdateCb callbacks for dirty records,
+/// rather than waiting for the next config_update_cont timer tick (~3s).
+/// After this call the sync-required flag on those records is cleared.
+void RecFlushConfigUpdateCbs();

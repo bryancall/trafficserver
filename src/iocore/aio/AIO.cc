@@ -85,6 +85,11 @@ AIOCallback::io_complete(int event, void *data)
 {
   (void)event;
   (void)data;
+  // Store from_api's value ahead of time because handling the event in the
+  // midst of this function may delete `this`, making using from_api itself a
+  // use-after-free later.
+  bool const should_delete_self = from_ts_api;
+
   if (aio_err_callback && !ok()) {
     AIOCallback *err_op          = new AIOCallback();
     err_op->aiocb.aio_fildes     = this->aiocb.aio_fildes;
@@ -99,6 +104,9 @@ AIOCallback::io_complete(int event, void *data)
   if (!action.cancelled && action.continuation) {
     action.continuation->handleEvent(AIO_EVENT_DONE, this);
   }
+  if (should_delete_self) {
+    delete this;
+  }
   return EVENT_DONE;
 }
 
@@ -109,7 +117,6 @@ struct AIO_Reqs {
   ASLL(AIOCallback, alink) aio_temp_list;
   ink_mutex aio_mutex;
   ink_cond  aio_cond;
-  int       index           = 0;  /* position of this struct in the aio_reqs array */
   int       pending         = 0;  /* number of outstanding requests on the disk */
   int       queued          = 0;  /* total number of aio_todo requests */
   int       filedes         = -1; /* the file descriptor for the requests or status IO_NOT_IN_PROGRESS */
@@ -194,27 +201,24 @@ ink_aio_init(ts::ModuleVersion v, [[maybe_unused]] AIOBackend backend)
   memset(&aio_reqs, 0, MAX_DISKS_POSSIBLE * sizeof(AIO_Reqs *));
   ink_mutex_init(&insert_mutex);
 
-  REC_ReadConfigInteger(cache_config_threads_per_disk, "proxy.config.cache.threads_per_disk");
+  cache_config_threads_per_disk = RecGetRecordInt("proxy.config.cache.threads_per_disk").value_or(0);
 
 #if TS_USE_LINUX_IO_URING
   // If the caller specified auto backend, check for config to force a backend
   if (backend == AIOBackend::AIO_BACKEND_AUTO) {
-    RecString aio_mode = nullptr;
-    REC_ReadConfigStringAlloc(aio_mode, "proxy.config.aio.mode");
-    if (aio_mode) {
-      if (strcasecmp(aio_mode, "auto") == 0) {
+    auto aio_mode{RecGetRecordStringAlloc("proxy.config.aio.mode")};
+    if (aio_mode && !aio_mode->empty()) {
+      if (strcasecmp(*aio_mode, "auto") == 0) {
         backend = AIOBackend::AIO_BACKEND_AUTO;
-      } else if (strcasecmp(aio_mode, "thread") == 0) {
+      } else if (strcasecmp(*aio_mode, "thread") == 0) {
         // force thread mode
         backend = AIOBackend::AIO_BACKEND_THREAD;
-      } else if (strcasecmp(aio_mode, "io_uring") == 0) {
+      } else if (strcasecmp(*aio_mode, "io_uring") == 0) {
         // force io_uring mode
         backend = AIOBackend::AIO_BACKEND_IO_URING;
       } else {
-        Warning("Invalid value '%s' for proxy.config.aio.mode.  autodetecting", aio_mode);
+        Warning("Invalid value '%s' for proxy.config.aio.mode.  autodetecting", aio_mode->c_str());
       }
-
-      ats_free(aio_mode);
     }
   }
 
@@ -301,13 +305,11 @@ aio_init_fildes(int fildes, int fromAPI = 0)
   RecInt thread_num;
 
   if (fromAPI) {
-    request->index    = 0;
     request->filedes  = -1;
     aio_reqs[0]       = request;
     thread_is_created = 1;
     thread_num        = api_config_threads_per_disk;
   } else {
-    request->index   = num_filedes;
     request->filedes = fildes;
     ink_release_assert(num_filedes < MAX_DISKS_POSSIBLE);
     aio_reqs[num_filedes] = request;
@@ -318,7 +320,7 @@ aio_init_fildes(int fildes, int fromAPI = 0)
   AIOThreadInfo *thr_info;
   size_t         stacksize;
 
-  REC_ReadConfigInteger(stacksize, "proxy.config.thread.default.stacksize");
+  stacksize = RecGetRecordInt("proxy.config.thread.default.stacksize").value_or(0);
   for (i = 0; i < thread_num; i++) {
     if (i == (thread_num - 1)) {
       thr_info = new AIOThreadInfo(request, 1);

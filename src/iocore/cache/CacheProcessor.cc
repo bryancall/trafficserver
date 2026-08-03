@@ -35,8 +35,7 @@
 #include "iocore/eventsystem/Action.h"
 #include "iocore/eventsystem/Continuation.h"
 
-#include "../../records/P_RecProcess.h"
-
+#include "iocore/eventsystem/Freer.h"
 #include "tscore/Diags.h"
 #include "tscore/Filenames.h"
 #include "tscore/ink_assert.h"
@@ -48,14 +47,17 @@
 #include "tsutil/DbgCtl.h"
 #include "tsutil/Metrics.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <numeric>
 #include <string>
 #include <system_error>
 #include <unordered_set>
+#include <vector>
 
 static void    CachePeriodicMetricsUpdate();
 static int64_t cache_bytes_used(int index);
@@ -66,7 +68,7 @@ int            cplist_reconfigure();
 void           cplist_init();
 void           register_cache_stats(CacheStatsBlock *rsb, const std::string &prefix);
 static void    cplist_update();
-static int     create_volume(int volume_number, off_t size_in_blocks, int scheme, CacheVol *cp);
+static int     create_volume(int volume_number, off_t size_in_blocks, CacheType scheme, CacheVol *cp);
 static int     fillExclusiveDisks(CacheVol *cp);
 static void    cplist_apply_config_settings(CacheVol *cp, const ConfigVol *config_vol);
 
@@ -80,20 +82,20 @@ extern int     cache_config_persist_bad_disks;
 
 // Globals
 
-extern CacheDisk                     **gdisks;
-extern int                             gndisks;
-static std::atomic<int>                initialize_disk;
-extern Store                           theCacheStore;
-int                                    CacheProcessor::initialized          = CACHE_INITIALIZING;
-uint32_t                               CacheProcessor::cache_ready          = 0;
-int                                    CacheProcessor::start_done           = 0;
-bool                                   CacheProcessor::clear                = false;
-bool                                   CacheProcessor::fix                  = false;
-bool                                   CacheProcessor::check                = false;
-int                                    CacheProcessor::start_internal_flags = 0;
-int                                    CacheProcessor::auto_clear_flag      = 0;
-CacheProcessor                         cacheProcessor;
-extern std::unordered_set<std::string> known_bad_disks;
+extern std::vector<std::unique_ptr<CacheDisk>> gdisks;
+extern int                                     gndisks;
+static std::atomic<int>                        initialize_disk;
+extern Store                                   theCacheStore;
+CacheInitState                                 CacheProcessor::initialized          = CacheInitState::INITIALIZING;
+uint32_t                                       CacheProcessor::cache_ready          = 0;
+int                                            CacheProcessor::start_done           = 0;
+bool                                           CacheProcessor::clear                = false;
+bool                                           CacheProcessor::fix                  = false;
+bool                                           CacheProcessor::check                = false;
+int                                            CacheProcessor::start_internal_flags = 0;
+int                                            CacheProcessor::auto_clear_flag      = 0;
+CacheProcessor                                 cacheProcessor;
+extern std::unordered_set<std::string>         known_bad_disks;
 
 namespace
 {
@@ -129,7 +131,7 @@ CacheProcessor::start(int, size_t)
 void
 CachePeriodicMetricsUpdate()
 {
-  if (cacheProcessor.initialized != CACHE_INITIALIZED) {
+  if (cacheProcessor.initialized != CacheInitState::INITIALIZED) {
     return;
   }
 
@@ -183,7 +185,7 @@ CacheProcessor::start_internal(int flags)
 
   /* Read the config file and create the data structures corresponding to the file. */
   gndisks = theCacheStore.n_spans;
-  gdisks  = static_cast<CacheDisk **>(ats_malloc(gndisks * sizeof(CacheDisk *)));
+  gdisks.resize(gndisks);
 
   // Temporaries to carry values between loops
   char **paths = static_cast<char **>(alloca(sizeof(char *) * gndisks));
@@ -274,7 +276,7 @@ CacheProcessor::start_internal(int flags)
       if (diskok) {
         int sector_size = span->hw_sector_size;
 
-        CacheDisk *cache_disk = new CacheDisk();
+        auto cache_disk = std::make_unique<CacheDisk>();
         if (check) {
           cache_disk->read_only_p = true;
         }
@@ -295,7 +297,7 @@ CacheProcessor::start_internal(int flags)
           sector_size = STORE_BLOCK_SIZE;
         }
 
-        gdisks[gndisks]       = cache_disk;
+        gdisks[gndisks]       = std::move(cache_disk);
         sector_sizes[gndisks] = sector_size;
         fds[gndisks]          = fd;
         spans[gndisks]        = span;
@@ -319,7 +321,7 @@ CacheProcessor::start_internal(int flags)
   start_done = 1;
 
   if (gndisks == 0) {
-    CacheProcessor::initialized = CACHE_INIT_FAILED;
+    CacheProcessor::initialized = CacheInitState::FAILED;
     // Have to do this here because no IO events were scheduled and so @c diskInitialized() won't be called.
     if (cb_after_init) {
       cb_after_init();
@@ -332,7 +334,7 @@ CacheProcessor::start_internal(int flags)
       return -1; // pointless, AFAICT this is ignored.
     }
   } else if (this->waitForCache() == 3 && static_cast<unsigned int>(gndisks) < theCacheStore.n_spans_in_config) {
-    CacheProcessor::initialized = CACHE_INIT_FAILED;
+    CacheProcessor::initialized = CacheInitState::FAILED;
     if (cb_after_init) {
       cb_after_init();
     }
@@ -371,55 +373,55 @@ CacheProcessor::dir_check(bool /* afix ATS_UNUSED */)
 }
 
 Action *
-CacheProcessor::lookup(Continuation *cont, const CacheKey *key, CacheFragType frag_type, const char *hostname, int host_len)
+CacheProcessor::lookup(Continuation *cont, const CacheKey *key, CacheFragType frag_type, std::string_view hostname)
 {
-  return caches[frag_type]->lookup(cont, key, frag_type, hostname, host_len);
+  return caches[frag_type]->lookup(cont, key, frag_type, hostname);
 }
 
 Action *
-CacheProcessor::open_read(Continuation *cont, const CacheKey *key, CacheFragType frag_type, const char *hostname, int hostlen)
+CacheProcessor::open_read(Continuation *cont, const CacheKey *key, CacheFragType frag_type, std::string_view hostname)
 {
-  return caches[frag_type]->open_read(cont, key, frag_type, hostname, hostlen);
+  return caches[frag_type]->open_read(cont, key, frag_type, hostname);
 }
 
 Action *
 CacheProcessor::open_write(Continuation *cont, CacheKey *key, CacheFragType frag_type, int expected_size ATS_UNUSED, int options,
-                           time_t pin_in_cache, char *hostname, int host_len)
+                           time_t pin_in_cache, std::string_view hostname)
 {
-  return caches[frag_type]->open_write(cont, key, frag_type, options, pin_in_cache, hostname, host_len);
+  return caches[frag_type]->open_write(cont, key, frag_type, options, pin_in_cache, hostname);
 }
 
 Action *
-CacheProcessor::remove(Continuation *cont, const CacheKey *key, CacheFragType frag_type, const char *hostname, int host_len)
+CacheProcessor::remove(Continuation *cont, const CacheKey *key, CacheFragType frag_type, std::string_view hostname)
 {
   Dbg(dbg_ctl_cache_remove, "[CacheProcessor::remove] Issuing cache delete for %u", cache_hash(*key));
-  return caches[frag_type]->remove(cont, key, frag_type, hostname, host_len);
+  return caches[frag_type]->remove(cont, key, frag_type, hostname);
 }
 
 Action *
-CacheProcessor::scan(Continuation *cont, char *hostname, int host_len, int KB_per_second)
+CacheProcessor::scan(Continuation *cont, std::string_view hostname, int KB_per_second)
 {
-  return caches[CACHE_FRAG_TYPE_HTTP]->scan(cont, hostname, host_len, KB_per_second);
+  return caches[CACHE_FRAG_TYPE_HTTP]->scan(cont, hostname, KB_per_second);
 }
 
 Action *
 CacheProcessor::lookup(Continuation *cont, const HttpCacheKey *key, CacheFragType frag_type)
 {
-  return lookup(cont, &key->hash, frag_type, key->hostname, key->hostlen);
+  return lookup(cont, &key->hash, frag_type, key->hostname);
 }
 
 Action *
 CacheProcessor::open_read(Continuation *cont, const HttpCacheKey *key, CacheHTTPHdr *request, const HttpConfigAccessor *params,
-                          CacheFragType type)
+                          CacheFragType frag_type, const CacheHostRecord *volume_host_rec)
 {
-  return caches[type]->open_read(cont, &key->hash, request, params, type, key->hostname, key->hostlen);
+  return caches[frag_type]->open_read(cont, &key->hash, request, params, frag_type, key->hostname, volume_host_rec);
 }
 
 Action *
 CacheProcessor::open_write(Continuation *cont, const HttpCacheKey *key, CacheHTTPInfo *old_info, time_t pin_in_cache,
-                           CacheFragType type)
+                           CacheFragType frag_type, const CacheHostRecord *volume_host_rec)
 {
-  return caches[type]->open_write(cont, &key->hash, old_info, pin_in_cache, type, key->hostname, key->hostlen);
+  return caches[frag_type]->open_write(cont, &key->hash, old_info, pin_in_cache, frag_type, key->hostname, volume_host_rec);
 }
 
 //----------------------------------------------------------------------------
@@ -428,7 +430,7 @@ CacheProcessor::open_write(Continuation *cont, const HttpCacheKey *key, CacheHTT
 Action *
 CacheProcessor::remove(Continuation *cont, const HttpCacheKey *key, CacheFragType frag_type)
 {
-  return caches[frag_type]->remove(cont, &key->hash, frag_type, key->hostname, key->hostlen);
+  return caches[frag_type]->remove(cont, &key->hash, frag_type, key->hostname);
 }
 
 /** Set the state of a disk programmatically.
@@ -457,7 +459,7 @@ CacheProcessor::mark_storage_offline(CacheDisk *d, ///< Target disk
   for (p = 0; p < gnstripes; p++) {
     if (d->fd == gstripes[p]->fd) {
       total_dir_delete   += gstripes[p]->directory.entries();
-      used_dir_delete    += dir_entries_used(gstripes[p]);
+      used_dir_delete    += gstripes[p]->directory.entries_used();
       total_bytes_delete += gstripes[p]->len - gstripes[p]->dirlen();
     }
   }
@@ -482,7 +484,7 @@ CacheProcessor::mark_storage_offline(CacheDisk *d, ///< Target disk
   } else { // check cache types specifically
     if (theCache) {
       ReplaceablePtr<CacheHostTable>::ScopedReader hosttable(&theCache->hosttable);
-      if (!hosttable->gen_host_rec.vol_hash_table) {
+      if (!hosttable->getGenHostRec()->vol_hash_table) {
         unsigned int caches_ready    = 0;
         caches_ready                 = caches_ready | (1 << CACHE_FRAG_TYPE_HTTP);
         caches_ready                 = caches_ready | (1 << CACHE_FRAG_TYPE_NONE);
@@ -505,8 +507,8 @@ void
 rebuild_host_table(Cache *cache)
 {
   ReplaceablePtr<CacheHostTable>::ScopedWriter hosttable(&cache->hosttable);
-  build_vol_hash_table(&hosttable->gen_host_rec);
-  if (hosttable->m_numEntries != 0) {
+  build_vol_hash_table(const_cast<CacheHostRecord *>(hosttable->getGenHostRec()));
+  if (hosttable->getNumEntries() != 0) {
     CacheHostMatcher *hm        = hosttable->getHostMatcher();
     CacheHostRecord  *h_rec     = hm->getDataArray();
     int               h_rec_len = hm->getNumElements();
@@ -668,17 +670,12 @@ persist_bad_disks()
 }
 
 CacheDisk *
-CacheProcessor::find_by_path(const char *path, int len)
+CacheProcessor::find_by_path(std::string_view path)
 {
-  if (CACHE_INITIALIZED == initialized) {
-    // If no length is passed in, assume it's null terminated.
-    if (0 >= len && 0 != *path) {
-      len = strlen(path);
-    }
-
+  if (CacheInitState::INITIALIZED == initialized) {
     for (int i = 0; i < gndisks; ++i) {
-      if (0 == strncmp(path, gdisks[i]->path, len)) {
-        return gdisks[i];
+      if (0 == strncmp(path.data(), gdisks[i]->path, path.length())) {
+        return gdisks[i].get();
       }
     }
   }
@@ -689,16 +686,10 @@ CacheProcessor::find_by_path(const char *path, int len)
 bool
 CacheProcessor::has_online_storage() const
 {
-  CacheDisk **dptr = gdisks;
-  for (int disk_no = 0; disk_no < gndisks; ++disk_no, ++dptr) {
-    if (!DISK_BAD(*dptr) && (*dptr)->online) {
-      return true;
-    }
-  }
-  return false;
+  return std::any_of(gdisks.begin(), gdisks.end(), [](auto &disk) { return !DISK_BAD(disk) && disk->online; });
 }
 
-int
+CacheInitState
 CacheProcessor::IsCacheEnabled()
 {
   return CacheProcessor::initialized;
@@ -707,7 +698,7 @@ CacheProcessor::IsCacheEnabled()
 bool
 CacheProcessor::IsCacheReady(CacheFragType type)
 {
-  if (IsCacheEnabled() != CACHE_INITIALIZED) {
+  if (IsCacheEnabled() != CacheInitState::INITIALIZED) {
     return false;
   }
   return static_cast<bool>(cache_ready & (1 << type));
@@ -729,12 +720,10 @@ CacheProcessor::diskInitialized()
   // Check and remove bad disks from gdisks[]
   for (i = 0; i < gndisks; i++) {
     if (DISK_BAD(gdisks[i])) {
-      delete gdisks[i];
-      gdisks[i] = nullptr;
+      gdisks[i].reset();
       bad_disks++;
     } else if (bad_disks > 0) {
-      gdisks[i - bad_disks] = gdisks[i];
-      gdisks[i]             = nullptr;
+      gdisks[i - bad_disks] = std::move(gdisks[i]);
     }
   }
   if (bad_disks > 0) {
@@ -744,7 +733,7 @@ CacheProcessor::diskInitialized()
     if (this->waitForCache() == 3 || (0 == gndisks && this->waitForCache() == 2)) {
       // This could be passed off to @c cacheInitialized (as with volume config problems) but I
       // think the more specific error message here is worth the extra code.
-      CacheProcessor::initialized = CACHE_INIT_FAILED;
+      CacheProcessor::initialized = CacheInitState::FAILED;
       if (cb_after_init) {
         cb_after_init();
       }
@@ -791,7 +780,7 @@ CacheProcessor::diskInitialized()
   memset(gstripes, 0, gnstripes * sizeof(StripeSM *));
   gnstripes = 0;
   for (i = 0; i < gndisks; i++) {
-    CacheDisk *d = gdisks[i];
+    CacheDisk *d = gdisks[i].get();
     if (dbg_ctl_cache_hosting.on()) {
       int j;
       DbgPrint(dbg_ctl_cache_hosting, "Disk: %d:%s: Stripe Blocks: %u: Free space: %" PRIu64, i, d->path,
@@ -810,13 +799,13 @@ CacheProcessor::diskInitialized()
   }
   if (config_volumes.num_volumes == 0) {
     theCache         = new Cache();
-    theCache->scheme = CACHE_HTTP_TYPE;
+    theCache->scheme = CacheType::HTTP;
     theCache->open(clear, fix);
     return;
   }
   if (config_volumes.num_http_volumes != 0) {
     theCache         = new Cache();
-    theCache->scheme = CACHE_HTTP_TYPE;
+    theCache->scheme = CacheType::HTTP;
     theCache->open(clear, fix);
   }
 }
@@ -834,7 +823,7 @@ cplist_reconfigure()
     /* only the http cache */
     CacheVol *cp     = new CacheVol();
     cp->vol_number   = 0;
-    cp->scheme       = CACHE_HTTP_TYPE;
+    cp->scheme       = CacheType::HTTP;
     cp->disk_stripes = static_cast<DiskStripe **>(ats_malloc(gndisks * sizeof(DiskStripe *)));
     memset(cp->disk_stripes, 0, gndisks * sizeof(DiskStripe *));
     cp_list.enqueue(cp);
@@ -852,7 +841,7 @@ cplist_reconfigure()
         for (int p = 0; p < vols; p++) {
           off_t b = gdisks[i]->free_space / (vols - p);
           Dbg(dbg_ctl_cache_hosting, "blocks = %" PRId64, (int64_t)b);
-          DiskStripeBlock *dpb = gdisks[i]->create_volume(0, b, CACHE_HTTP_TYPE);
+          DiskStripeBlock *dpb = gdisks[i]->create_volume(0, b, CacheType::HTTP);
           ink_assert(dpb && dpb->len == (uint64_t)b);
         }
         ink_assert(gdisks[i]->free_space == 0);
@@ -928,11 +917,11 @@ cplist_reconfigure()
       }
       if (config_vol->size < 128) {
         Warning("the size of volume %d (%" PRId64 ") is less than the minimum required volume size %d", config_vol->number,
-                (int64_t)config_vol->size, 128);
+                static_cast<int64_t>(config_vol->size), 128);
         Warning("volume %d is not created", config_vol->number);
       }
-      Dbg(dbg_ctl_cache_hosting, "Volume: %d Size: %" PRId64 " Ramcache: %d", config_vol->number, (int64_t)config_vol->size,
-          config_vol->ramcache_enabled);
+      Dbg(dbg_ctl_cache_hosting, "Volume: %d Size: %" PRId64 " Ramcache: %d", config_vol->number,
+          static_cast<int64_t>(config_vol->size), config_vol->ramcache_enabled);
     }
     cplist_update();
 
@@ -980,10 +969,8 @@ cplist_reconfigure()
       // else the size is greater...
       /* search the cp_list */
 
-      int *sorted_vols = new int[gndisks];
-      for (int i = 0; i < gndisks; i++) {
-        sorted_vols[i] = i;
-      }
+      std::vector<int> sorted_vols(gndisks);
+      std::iota(sorted_vols.begin(), sorted_vols.end(), 0);
       for (int i = 0; i < gndisks - 1; i++) {
         int smallest     = sorted_vols[i];
         int smallest_ndx = i;
@@ -1043,8 +1030,6 @@ cplist_reconfigure()
         size_to_alloc = size_in_blocks - cp->size;
       }
 
-      delete[] sorted_vols;
-
       if (size_to_alloc) {
         if (create_volume(volume_number, size_to_alloc, cp->scheme, cp)) {
           return -1;
@@ -1072,7 +1057,7 @@ cplist_init()
 {
   cp_list_len = 0;
   for (int i = 0; i < gndisks; i++) {
-    CacheDisk *d = gdisks[i];
+    CacheDisk *d = gdisks[i].get();
     ink_assert(d != nullptr);
     DiskStripe **dp = d->disk_stripes;
     for (unsigned int j = 0; j < d->header->num_volumes; j++) {
@@ -1080,7 +1065,7 @@ cplist_init()
       CacheVol *p = cp_list.head;
       while (p) {
         if (p->vol_number == dp[j]->vol_number) {
-          ink_assert(p->scheme == static_cast<int>(dp[j]->dpb_queue.head->b->type));
+          ink_assert(p->scheme == static_cast<CacheType>(dp[j]->dpb_queue.head->b->type));
           p->size            += dp[j]->size;
           p->num_vols        += dp[j]->num_volblocks;
           p->disk_stripes[i]  = dp[j];
@@ -1095,7 +1080,7 @@ cplist_init()
         new_p->vol_number   = dp[j]->vol_number;
         new_p->num_vols     = dp[j]->num_volblocks;
         new_p->size         = dp[j]->size;
-        new_p->scheme       = dp[j]->dpb_queue.head->b->type;
+        new_p->scheme       = static_cast<CacheType>(dp[j]->dpb_queue.head->b->type);
         new_p->disk_stripes = static_cast<DiskStripe **>(ats_malloc(gndisks * sizeof(DiskStripe *)));
         memset(new_p->disk_stripes, 0, gndisks * sizeof(DiskStripe *));
         new_p->disk_stripes[i] = dp[j];
@@ -1139,38 +1124,43 @@ register_cache_stats(CacheStatsBlock *rsb, const std::string &prefix)
   rsb->fragment_document_count[2] = ts::Metrics::Counter::createPtr(prefix + ".frags_per_doc.3+");
 
   // And then everything else
-  rsb->bytes_used            = ts::Metrics::Gauge::createPtr(prefix + ".bytes_used");
-  rsb->bytes_total           = ts::Metrics::Gauge::createPtr(prefix + ".bytes_total");
-  rsb->stripes               = ts::Metrics::Gauge::createPtr(prefix + ".stripes");
-  rsb->ram_cache_bytes_total = ts::Metrics::Gauge::createPtr(prefix + ".ram_cache.total_bytes");
-  rsb->ram_cache_bytes       = ts::Metrics::Gauge::createPtr(prefix + ".ram_cache.bytes_used");
-  rsb->ram_cache_hits        = ts::Metrics::Counter::createPtr(prefix + ".ram_cache.hits");
-  rsb->ram_cache_misses      = ts::Metrics::Counter::createPtr(prefix + ".ram_cache.misses");
-  rsb->pread_count           = ts::Metrics::Counter::createPtr(prefix + ".pread_count");
-  rsb->percent_full          = ts::Metrics::Gauge::createPtr(prefix + ".percent_full");
-  rsb->read_seek_fail        = ts::Metrics::Counter::createPtr(prefix + ".read.seek.failure");
-  rsb->read_invalid          = ts::Metrics::Counter::createPtr(prefix + ".read.invalid");
-  rsb->write_backlog_failure = ts::Metrics::Counter::createPtr(prefix + ".write.backlog.failure");
-  rsb->direntries_total      = ts::Metrics::Gauge::createPtr(prefix + ".direntries.total");
-  rsb->direntries_used       = ts::Metrics::Gauge::createPtr(prefix + ".direntries.used");
-  rsb->directory_collision   = ts::Metrics::Counter::createPtr(prefix + ".directory_collision");
-  rsb->read_busy_success     = ts::Metrics::Counter::createPtr(prefix + ".read_busy.success");
-  rsb->read_busy_failure     = ts::Metrics::Counter::createPtr(prefix + ".read_busy.failure");
-  rsb->write_bytes           = ts::Metrics::Counter::createPtr(prefix + ".write_bytes_stat");
-  rsb->hdr_vector_marshal    = ts::Metrics::Counter::createPtr(prefix + ".vector_marshals");
-  rsb->hdr_marshal           = ts::Metrics::Counter::createPtr(prefix + ".hdr_marshals");
-  rsb->hdr_marshal_bytes     = ts::Metrics::Counter::createPtr(prefix + ".hdr_marshal_bytes");
-  rsb->gc_bytes_evacuated    = ts::Metrics::Counter::createPtr(prefix + ".gc_bytes_evacuated");
-  rsb->gc_frags_evacuated    = ts::Metrics::Counter::createPtr(prefix + ".gc_frags_evacuated");
-  rsb->directory_wrap        = ts::Metrics::Counter::createPtr(prefix + ".wrap_count");
-  rsb->directory_sync_count  = ts::Metrics::Counter::createPtr(prefix + ".sync.count");
-  rsb->directory_sync_bytes  = ts::Metrics::Counter::createPtr(prefix + ".sync.bytes");
-  rsb->directory_sync_time   = ts::Metrics::Counter::createPtr(prefix + ".sync.time");
-  rsb->span_errors_read      = ts::Metrics::Counter::createPtr(prefix + ".span.errors.read");
-  rsb->span_errors_write     = ts::Metrics::Counter::createPtr(prefix + ".span.errors.write");
-  rsb->span_failing          = ts::Metrics::Gauge::createPtr(prefix + ".span.failing");
-  rsb->span_offline          = ts::Metrics::Gauge::createPtr(prefix + ".span.offline");
-  rsb->span_online           = ts::Metrics::Gauge::createPtr(prefix + ".span.online");
+  rsb->bytes_used             = ts::Metrics::Gauge::createPtr(prefix + ".bytes_used");
+  rsb->bytes_total            = ts::Metrics::Gauge::createPtr(prefix + ".bytes_total");
+  rsb->stripes                = ts::Metrics::Gauge::createPtr(prefix + ".stripes");
+  rsb->ram_cache_bytes_total  = ts::Metrics::Gauge::createPtr(prefix + ".ram_cache.total_bytes");
+  rsb->ram_cache_bytes        = ts::Metrics::Gauge::createPtr(prefix + ".ram_cache.bytes_used");
+  rsb->ram_cache_hits         = ts::Metrics::Counter::createPtr(prefix + ".ram_cache.hits");
+  rsb->last_open_read_hits    = ts::Metrics::Counter::createPtr(prefix + ".last_open_read.hits");
+  rsb->agg_buffer_hits        = ts::Metrics::Counter::createPtr(prefix + ".aggregation_buffer.hits");
+  rsb->ram_cache_misses       = ts::Metrics::Counter::createPtr(prefix + ".ram_cache.misses");
+  rsb->all_mem_misses         = ts::Metrics::Counter::createPtr(prefix + ".all_memory_caches.misses");
+  rsb->pread_count            = ts::Metrics::Counter::createPtr(prefix + ".pread_count");
+  rsb->percent_full           = ts::Metrics::Gauge::createPtr(prefix + ".percent_full");
+  rsb->read_seek_fail         = ts::Metrics::Counter::createPtr(prefix + ".read.seek.failure");
+  rsb->read_invalid           = ts::Metrics::Counter::createPtr(prefix + ".read.invalid");
+  rsb->write_backlog_failure  = ts::Metrics::Counter::createPtr(prefix + ".write.backlog.failure");
+  rsb->direntries_total       = ts::Metrics::Gauge::createPtr(prefix + ".direntries.total");
+  rsb->direntries_used        = ts::Metrics::Gauge::createPtr(prefix + ".direntries.used");
+  rsb->directory_collision    = ts::Metrics::Counter::createPtr(prefix + ".directory_collision");
+  rsb->read_busy_success      = ts::Metrics::Counter::createPtr(prefix + ".read_busy.success");
+  rsb->read_busy_failure      = ts::Metrics::Counter::createPtr(prefix + ".read_busy.failure");
+  rsb->write_bytes            = ts::Metrics::Counter::createPtr(prefix + ".write_bytes_stat");
+  rsb->hdr_vector_marshal     = ts::Metrics::Counter::createPtr(prefix + ".vector_marshals");
+  rsb->hdr_marshal            = ts::Metrics::Counter::createPtr(prefix + ".hdr_marshals");
+  rsb->hdr_marshal_bytes      = ts::Metrics::Counter::createPtr(prefix + ".hdr_marshal_bytes");
+  rsb->gc_bytes_evacuated     = ts::Metrics::Counter::createPtr(prefix + ".gc_bytes_evacuated");
+  rsb->gc_frags_evacuated     = ts::Metrics::Counter::createPtr(prefix + ".gc_frags_evacuated");
+  rsb->directory_wrap         = ts::Metrics::Counter::createPtr(prefix + ".wrap_count");
+  rsb->directory_sync_count   = ts::Metrics::Counter::createPtr(prefix + ".sync.count");
+  rsb->directory_sync_bytes   = ts::Metrics::Counter::createPtr(prefix + ".sync.bytes");
+  rsb->directory_sync_time    = ts::Metrics::Counter::createPtr(prefix + ".sync.time");
+  rsb->span_errors_read       = ts::Metrics::Counter::createPtr(prefix + ".span.errors.read");
+  rsb->span_errors_write      = ts::Metrics::Counter::createPtr(prefix + ".span.errors.write");
+  rsb->span_failing           = ts::Metrics::Gauge::createPtr(prefix + ".span.failing");
+  rsb->span_offline           = ts::Metrics::Gauge::createPtr(prefix + ".span.offline");
+  rsb->span_online            = ts::Metrics::Gauge::createPtr(prefix + ".span.online");
+  rsb->stripe_lock_contention = ts::Metrics::Counter::createPtr(prefix + ".stripe.lock_contention");
+  rsb->writer_lock_contention = ts::Metrics::Counter::createPtr(prefix + ".writer.lock_contention");
 }
 
 // Copy the per-volume tuning fields from the volume config onto the CacheVol.
@@ -1180,6 +1170,8 @@ cplist_apply_config_settings(CacheVol *cp, const ConfigVol *config_vol)
   cp->ramcache_enabled = config_vol->ramcache_enabled;
   cp->avg_obj_size     = config_vol->avg_obj_size;
   cp->fragment_size    = config_vol->fragment_size;
+  cp->ram_cache_size   = config_vol->ram_cache_size;
+  cp->ram_cache_cutoff = config_vol->ram_cache_cutoff;
 }
 
 void
@@ -1264,6 +1256,7 @@ cplist_update()
             config_vol->cachep = new_cp;
             fillExclusiveDisks(config_vol->cachep);
             cp_list.enqueue(new_cp);
+            cp_list_len++;
           } else {
             delete new_cp;
           }
@@ -1278,7 +1271,7 @@ cplist_update()
 
 // This is some really bad code, and needs to be rewritten!
 int
-create_volume(int volume_number, off_t size_in_blocks, int scheme, CacheVol *cp)
+create_volume(int volume_number, off_t size_in_blocks, CacheType scheme, CacheVol *cp)
 {
   static int curr_vol       = 0; // FIXME: this will not reinitialize correctly
   off_t      to_create      = size_in_blocks;
@@ -1305,7 +1298,7 @@ create_volume(int volume_number, off_t size_in_blocks, int scheme, CacheVol *cp)
       full_disks += 1;
       if (full_disks == gndisks) {
         char config_file[PATH_NAME_MAX];
-        REC_ReadConfigString(config_file, "proxy.config.cache.volume_filename", PATH_NAME_MAX);
+        RecGetRecordString("proxy.config.cache.volume_filename", config_file, PATH_NAME_MAX);
         if (cp->size) {
           Warning("not enough space to increase volume: [%d] to size: [%" PRId64 "]", volume_number,
                   (int64_t)((to_create + cp->size) >> (20 - STORE_BLOCK_SHIFT)));
@@ -1408,7 +1401,7 @@ CacheProcessor::cacheInitialized()
     return;
   }
 
-  if (theCache->ready == CACHE_INITIALIZING) {
+  if (theCache->ready == CacheInitState::INITIALIZING) {
     Dbg(dbg_ctl_cache_init, "theCache is initializing");
     return;
   }
@@ -1422,7 +1415,7 @@ CacheProcessor::cacheInitialized()
   total_size += theCache->cache_size;
   Dbg(dbg_ctl_cache_init, "theCache, total_size = %" PRId64 " = %" PRId64 " MB", total_size,
       total_size / ((1024 * 1024) / STORE_BLOCK_SIZE));
-  if (theCache->ready == CACHE_INIT_FAILED) {
+  if (theCache->ready == CacheInitState::FAILED) {
     Dbg(dbg_ctl_cache_init, "failed to initialize the cache for http: cache disabled");
     Warning("failed to initialize the cache for http: cache disabled\n");
   } else {
@@ -1472,9 +1465,32 @@ CacheProcessor::cacheInitialized()
         }
       }
 
+      // Calculate total private RAM allocations from per-volume configurations
       int64_t http_ram_cache_size = 0;
+      int64_t total_private_ram   = 0;
 
-      // let us calculate the Size
+      if (cache_config_ram_cache_size != AUTO_SIZE_RAM_CACHE) {
+        CacheVol *cp = cp_list.head;
+
+        for (; cp; cp = cp->link.next) {
+          if (cp->ram_cache_size > 0 && !cp->ramcache_enabled) {
+            Warning("Volume %d has ram_cache_size=%" PRId64 " but ramcache=false, ignoring ram_cache_size", cp->vol_number,
+                    cp->ram_cache_size);
+            cp->ram_cache_size = -1;
+          }
+          if (cp->ram_cache_size > 0) {
+            total_private_ram += cp->ram_cache_size;
+            Dbg(dbg_ctl_cache_init, "Volume %d has private RAM allocation: %" PRId64 " bytes (%" PRId64 " MB)", cp->vol_number,
+                cp->ram_cache_size, cp->ram_cache_size / (1024 * 1024));
+          }
+        }
+
+        if (total_private_ram > 0) {
+          Dbg(dbg_ctl_cache_init, "Total private RAM allocations: %" PRId64 " bytes (%" PRId64 " MB)", total_private_ram,
+              total_private_ram / (1024 * 1024));
+        }
+      }
+
       if (cache_config_ram_cache_size == AUTO_SIZE_RAM_CACHE) {
         Dbg(dbg_ctl_cache_init, "cache_config_ram_cache_size == AUTO_SIZE_RAM_CACHE");
       } else {
@@ -1482,12 +1498,24 @@ CacheProcessor::cacheInitialized()
         // TODO, should we check the available system memories, or you will
         //   OOM or swapout, that is not a good situation for the server
         Dbg(dbg_ctl_cache_init, "%" PRId64 " != AUTO_SIZE_RAM_CACHE", cache_config_ram_cache_size);
-        http_ram_cache_size =
-          static_cast<int64_t>((static_cast<double>(theCache->cache_size) / total_size) * cache_config_ram_cache_size);
+
+        // Calculate shared pool: global RAM cache size minus private allocations
+        int64_t shared_pool = cache_config_ram_cache_size - total_private_ram;
+
+        if (shared_pool < 0) {
+          Fatal("Total private RAM cache allocations (%" PRId64 " bytes) exceed global ram_cache.size (%" PRId64 " bytes). "
+                "Increase proxy.config.cache.ram_cache.size or reduce per-volume ram_cache_size allocations.",
+                total_private_ram, cache_config_ram_cache_size);
+        } else if (total_private_ram > 0) {
+          Dbg(dbg_ctl_cache_init, "Shared RAM cache pool (after private allocations): %" PRId64 " bytes (%" PRId64 " MB)",
+              shared_pool, shared_pool / (1024 * 1024));
+        }
+
+        http_ram_cache_size = static_cast<int64_t>((static_cast<double>(theCache->cache_size) / total_size) * shared_pool);
 
         Dbg(dbg_ctl_cache_init, "http_ram_cache_size = %" PRId64 " = %" PRId64 "Mb", http_ram_cache_size,
             http_ram_cache_size / (1024 * 1024));
-        int64_t stream_ram_cache_size = cache_config_ram_cache_size - http_ram_cache_size;
+        int64_t stream_ram_cache_size = shared_pool - http_ram_cache_size;
 
         Dbg(dbg_ctl_cache_init, "stream_ram_cache_size = %" PRId64 " = %" PRId64 "Mb", stream_ram_cache_size,
             stream_ram_cache_size / (1024 * 1024));
@@ -1500,23 +1528,55 @@ CacheProcessor::cacheInitialized()
       uint64_t total_cache_bytes     = 0; // bytes that can used in total_size
       uint64_t total_direntries      = 0; // all the direntries in the cache
       uint64_t used_direntries       = 0; //   and used
-      uint64_t total_ram_cache_bytes = 0;
+      uint64_t total_ram_cache_bytes = 0; // Total RAM cache size across all volumes
+      uint64_t shared_cache_size     = 0; // Total cache size of volumes without explicit RAM allocations
+
+      // Calculate total cache size of volumes without explicit RAM allocations
+      if (http_ram_cache_size > 0) {
+        for (int i = 0; i < gnstripes; i++) {
+          if (gstripes[i]->cache_vol->ram_cache_size <= 0) {
+            shared_cache_size += (gstripes[i]->len >> STORE_BLOCK_SHIFT);
+          }
+        }
+        Dbg(dbg_ctl_cache_init, "Shared cache size (for RAM pool distribution): %" PRId64 " blocks", shared_cache_size);
+      }
 
       for (int i = 0; i < gnstripes; i++) {
         StripeSM *stripe          = gstripes[i];
         int64_t   ram_cache_bytes = 0;
 
-        if (stripe->cache_vol->ramcache_enabled) {
-          if (http_ram_cache_size == 0) {
+        // If RAM cache enabled, check if this volume has a private RAM cache allocation
+        if (stripe->cache_vol->ramcache_enabled && stripe->cache_vol->ram_cache_size != 0) {
+          if (stripe->cache_vol->ram_cache_size > 0) {
+            int64_t volume_stripe_count = 0;
+
+            for (int j = 0; j < gnstripes; j++) {
+              if (gstripes[j]->cache_vol == stripe->cache_vol) {
+                volume_stripe_count++;
+              }
+            }
+
+            if (volume_stripe_count > 0) {
+              ram_cache_bytes = stripe->cache_vol->ram_cache_size / volume_stripe_count;
+              Dbg(dbg_ctl_cache_init, "Volume %d stripe %d using private RAM allocation: %" PRId64 " bytes (%" PRId64 " MB)",
+                  stripe->cache_vol->vol_number, i, ram_cache_bytes, ram_cache_bytes / (1024 * 1024));
+            }
+          } else if (http_ram_cache_size == 0) {
             // AUTO_SIZE_RAM_CACHE
             ram_cache_bytes = stripe->dirlen() * DEFAULT_RAM_CACHE_MULTIPLIER;
           } else {
-            ink_assert(stripe->cache != nullptr);
+            // Use shared pool allocation - distribute only among volumes without explicit allocations
+            if (shared_cache_size > 0) {
+              ink_assert(stripe->cache != nullptr);
+              double factor = static_cast<double>(static_cast<int64_t>(stripe->len >> STORE_BLOCK_SHIFT)) / shared_cache_size;
 
-            double factor = static_cast<double>(static_cast<int64_t>(stripe->len >> STORE_BLOCK_SHIFT)) / theCache->cache_size;
-            Dbg(dbg_ctl_cache_init, "factor = %f", factor);
-
-            ram_cache_bytes = static_cast<int64_t>(http_ram_cache_size * factor);
+              Dbg(dbg_ctl_cache_init, "factor = %f (divisor = %" PRId64 ")", factor, shared_cache_size);
+              ram_cache_bytes = static_cast<int64_t>(http_ram_cache_size * factor);
+            } else {
+              ram_cache_bytes = 0;
+              Dbg(dbg_ctl_cache_init, "Volume %d stripe has no explicit RAM allocation, but shared pool is empty",
+                  stripe->cache_vol->vol_number);
+            }
           }
 
           stripe->ram_cache->init(ram_cache_bytes, stripe);
@@ -1527,19 +1587,19 @@ CacheProcessor::cacheInitialized()
               ram_cache_bytes, ram_cache_bytes / (1024 * 1024));
         }
 
-        uint64_t vol_total_cache_bytes  = stripe->len - stripe->dirlen();
-        total_cache_bytes              += vol_total_cache_bytes;
+        uint64_t vol_total_cache_bytes = stripe->len - stripe->dirlen();
+        uint64_t vol_total_direntries  = stripe->directory.entries();
+        uint64_t vol_used_direntries   = stripe->directory.entries_used();
+
+        total_cache_bytes += vol_total_cache_bytes;
         ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.bytes_total, vol_total_cache_bytes);
         ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.stripes);
 
         Dbg(dbg_ctl_cache_init, "total_cache_bytes = %" PRId64 " = %" PRId64 "Mb", total_cache_bytes,
             total_cache_bytes / (1024 * 1024));
 
-        uint64_t vol_total_direntries  = stripe->directory.entries();
-        total_direntries              += vol_total_direntries;
+        total_direntries += vol_total_direntries;
         ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.direntries_total, vol_total_direntries);
-
-        uint64_t vol_used_direntries = dir_entries_used(stripe);
         ts::Metrics::Gauge::increment(stripe->cache_vol->vol_rsb.direntries_used, vol_used_direntries);
         used_direntries += vol_used_direntries;
       }
@@ -1584,11 +1644,11 @@ CacheProcessor::cacheInitialized()
   }
   if (cache_init_ok) {
     // Initialize virtual cache
-    CacheProcessor::initialized = CACHE_INITIALIZED;
+    CacheProcessor::initialized = CacheInitState::INITIALIZED;
     CacheProcessor::cache_ready = caches_ready;
     Note("cache enabled");
   } else {
-    CacheProcessor::initialized = CACHE_INIT_FAILED;
+    CacheProcessor::initialized = CacheInitState::FAILED;
     Note("cache disabled");
   }
 
@@ -1598,7 +1658,7 @@ CacheProcessor::cacheInitialized()
   }
 
   // TS-3848
-  if (CACHE_INIT_FAILED == CacheProcessor::initialized && cacheProcessor.waitForCache() > 1) {
+  if (CacheInitState::FAILED == CacheProcessor::initialized && cacheProcessor.waitForCache() > 1) {
     Emergency("Cache initialization failed with cache required, exiting.");
   }
 }

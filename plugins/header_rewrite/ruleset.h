@@ -30,61 +30,69 @@
 #include "resources.h"
 #include "parser.h"
 #include "conditions.h"
+#include "operators.h"
 
 ///////////////////////////////////////////////////////////////////////////////
-// Class holding one ruleset. A ruleset is one (or more) pre-conditions, and
-// one (or more) operators.
+// RuleSet: Represents a complete wrapping a single OperatorIf.
 //
 class RuleSet
 {
 public:
-  // Holding the IF and ELSE operators and mods, in two separate linked lists.
-  struct OperatorPair {
-    OperatorPair() = default;
-
-    OperatorPair(const OperatorPair &)            = delete;
-    OperatorPair &operator=(const OperatorPair &) = delete;
-
-    Operator     *oper      = nullptr;
-    OperModifiers oper_mods = OPER_NONE;
-  };
-
-  RuleSet() { Dbg(dbg_ctl, "RuleSet CTOR"); }
-
-  ~RuleSet()
-  {
-    Dbg(dbg_ctl, "RulesSet DTOR");
-    delete _operators[0].oper; // These are pointers
-    delete _operators[1].oper;
-    delete next;
-  }
+  RuleSet();
+  ~RuleSet();
 
   // noncopyable
   RuleSet(const RuleSet &)        = delete;
   void operator=(const RuleSet &) = delete;
 
-  // No reason to inline these
-  void        append(RuleSet *rule);
+  void        append(std::unique_ptr<RuleSet> rule);
   Condition  *make_condition(Parser &p, const char *filename, int lineno);
-  bool        add_operator(Parser &p, const char *filename, int lineno);
   ResourceIDs get_all_resource_ids() const;
+  bool        add_operator(Parser &p, const char *filename, int lineno);
+  bool        add_operator(Operator *op);
+
+  ConditionGroup *
+  get_group()
+  {
+    return _op_if.get_group();
+  }
+
+  Parser::CondClause
+  get_clause() const
+  {
+    return _op_if.get_clause();
+  }
+
+  ConditionGroup *
+  new_section(Parser::CondClause clause)
+  {
+    return _op_if.new_section(clause);
+  }
 
   bool
   has_operator() const
   {
-    return (nullptr != _operators[0].oper) || (nullptr != _operators[1].oper);
+    return _op_if.has_operator();
+  }
+
+  bool
+  section_has_condition() const
+  {
+    auto *sec = _op_if.cur_section();
+    return sec ? sec->group.has_conditions() : false;
+  }
+
+  bool
+  section_has_operator() const
+  {
+    auto *sec = _op_if.cur_section();
+    return sec ? sec->has_operator() : false;
   }
 
   void
   set_hook(TSHttpHookID hook)
   {
     _hook = hook;
-  }
-
-  ConditionGroup *
-  get_group()
-  {
-    return &_group;
   }
 
   TSHttpHookID
@@ -105,48 +113,14 @@ public:
     return _last;
   }
 
-  void
-  switch_branch()
-  {
-    _is_else = !_is_else;
-  }
+  OperModifiers exec(const Resources &res) const;
 
-  OperModifiers
-  exec(const OperatorPair &ops, const Resources &res) const
-  {
-    if (nullptr == ops.oper) {
-      return ops.oper_mods;
-    }
-
-    auto no_reenable_count{ops.oper->do_exec(res)};
-
-    ink_assert(no_reenable_count < 2);
-    if (no_reenable_count) {
-      return static_cast<OperModifiers>(ops.oper_mods | OPER_NO_REENABLE);
-    }
-
-    return ops.oper_mods;
-  }
-
-  const OperatorPair &
-  eval(const Resources &res)
-  {
-    if (_group.eval(res)) {
-      return _operators[0]; // IF conditions
-    } else {
-      return _operators[1]; // ELSE conditions
-    }
-  }
-
-  RuleSet *next = nullptr; // Linked list
+  // Linked list of RuleSets
+  std::unique_ptr<RuleSet> next;
 
 private:
-  ConditionGroup _group;        // All conditions are now wrapped in a group
-  OperatorPair   _operators[2]; // Holds both the IF and the ELSE set of operators
-
-  // State values (updated when conds / operators are added)
-  TSHttpHookID _hook    = TS_HTTP_READ_RESPONSE_HDR_HOOK; // Which hook is this rule for
-  ResourceIDs  _ids     = RSRC_NONE;
-  bool         _last    = false;
-  bool         _is_else = false; // Are we in the else clause of the new rule? For parsing.
+  OperatorIf   _op_if;
+  TSHttpHookID _hook = TS_HTTP_READ_RESPONSE_HDR_HOOK; // Which hook is this rule for
+  ResourceIDs  _ids  = RSRC_NONE;
+  bool         _last = false;
 };

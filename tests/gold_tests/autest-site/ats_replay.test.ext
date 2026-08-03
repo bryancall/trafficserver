@@ -70,6 +70,15 @@ def _format_plugin_config_entry(plugin_entry) -> str:
     raise TypeError(f'Unsupported plugin_config entry type: {type(plugin_entry)}')
 
 
+def _contains_expression(contains_entry: dict, default_description: str):
+    '''Create a ContainsExpression tester from a log validation entry.'''
+    expression = contains_entry['expression']
+    description = contains_entry.get('description', default_description)
+    reflags = re.S | re.M if contains_entry.get('multiline', False) else 0
+
+    return Testers.ContainsExpression(expression, description, reflags=reflags)
+
+
 def configure_ats(obj: 'TestRun', server: 'Process', ats_config: dict, dns: Optional['Process'] = None, enable_tls: bool = False):
     '''Configure ATS per the configuration in the replay file.
 
@@ -81,13 +90,13 @@ def configure_ats(obj: 'TestRun', server: 'Process', ats_config: dict, dns: Opti
     :returns: The ATS process object.
     '''
     name = ats_config.get('name', 'ts')
-    process_config = ats_config.get('process_config', {}).copy()
-    disable_log_checks = process_config.pop('disable_log_checks', False)
+    process_config = ats_config.get('process_config', {})
+    process_config = dict(process_config)
     if enable_tls:
         process_config['enable_tls'] = True
     ts = obj.MakeATSProcess(name, **process_config)
-    if disable_log_checks:
-        ts.Disk.diags_log.Content = Testers.ExcludesExpression(r'(?!)', 'Default diags log checks are disabled.')
+    if 'startup_timeout' in ats_config:
+        ts.StartupTimeout = ats_config['startup_timeout']
 
     # Cripts are compiled with clang at TS startup (during remap load), which is
     # slow and scales with the number of cripts.
@@ -98,15 +107,26 @@ def configure_ats(obj: 'TestRun', server: 'Process', ats_config: dict, dns: Opti
     records_config = ats_config.get('records_config', {})
     ts.Disk.records_config.update(records_config)
 
-    # Set up TLS configuration.
+    # TLS configs
+    enable_tls = process_config.get('enable_tls', False)
     if enable_tls:
-        ts.addDefaultSSLFiles()
-        ts.Disk.ssl_multicert_config.AddLine('dest_ip=* ssl_cert_name=server.pem ssl_key_name=server.key')
-        ts.Disk.records_config.update(
-            {
-                'proxy.config.ssl.server.cert.path': ts.Variables.SSLDir,
-                'proxy.config.ssl.server.private_key.path': ts.Variables.SSLDir,
-            })
+        # Configure ssl_multicert.config if specified.
+        ssl_multicert_config = ats_config.get('ssl_multicert_config', [])
+
+        # setup default cert and key ssl_multicert_config is empty
+        if ssl_multicert_config == []:
+            ts.addDefaultSSLFiles()
+
+            ts.Disk.records_config.update(
+                {
+                    'proxy.config.ssl.server.cert.path': ts.Variables.SSLDir,
+                    'proxy.config.ssl.server.private_key.path': ts.Variables.SSLDir,
+                })
+
+            ssl_multicert_config = ["dest_ip=* ssl_cert_name=server.pem ssl_key_name=server.key"]
+
+        for line in ssl_multicert_config:
+            ts.Disk.ssl_multicert_config.AddLine(line)
 
     # Configure plugin_config if specified.
     plugin_config = ats_config.get('plugin_config', [])
@@ -124,6 +144,20 @@ def configure_ats(obj: 'TestRun', server: 'Process', ats_config: dict, dns: Opti
         parent_line = parent_line.replace('{SERVER_HTTPS_PORT}', str(server.Variables.https_port))
         ts.Disk.parent_config.AddLine(parent_line)
 
+    # Configure logging.yaml if specified.
+    logging_yaml = ats_config.get('logging_yaml')
+    if logging_yaml != None:
+        ts.Disk.logging_yaml.AddLines(yaml.dump(logging_yaml).split('\n'))
+
+    # Configure volume.config if specified.
+    volume_config = ats_config.get('volume_config', [])
+    for vol in volume_config:
+        parts = [f"volume={vol['volume']}", f"scheme={vol['scheme']}", f"size={vol['size']}"]
+        for opt_key in ('ramcache', 'ram_cache_size', 'ram_cache_cutoff', 'avg_obj_size', 'fragment_size'):
+            if opt_key in vol:
+                parts.append(f"{opt_key}={vol[opt_key]}")
+        ts.Disk.volume_config.AddLine(' '.join(parts))
+
     remap_config = ats_config.get('remap_config', [])
     for remap_entry in remap_config:
         if isinstance(remap_entry, str):
@@ -136,11 +170,14 @@ def configure_ats(obj: 'TestRun', server: 'Process', ats_config: dict, dns: Opti
             to_url = to_url.replace('{SERVER_HTTP_PORT}', str(server.Variables.http_port))
             to_url = to_url.replace('{SERVER_HTTPS_PORT}', str(server.Variables.https_port))
             plugins = remap_entry.get('plugins', [])
+            options = remap_entry.get('options', [])
             line = f'map {from_url} {to_url}'
             for plugin in plugins:
                 line += f' @plugin={plugin["name"]}'
                 for arg in plugin["args"]:
                     line += f' @pparam={arg}'
+            for option in options:
+                line += f' {option}'
             ts.Disk.remap_config.AddLine(line)
     if dns:
         ts.Disk.records_config.update(
@@ -177,8 +214,7 @@ def configure_ats(obj: 'TestRun', server: 'Process', ats_config: dict, dns: Opti
         traffic_out = log_validation.get('traffic_out', {})
         for contains_entry in traffic_out.get('contains', []):
             expression = contains_entry['expression']
-            description = contains_entry.get('description', f'Verify traffic_out contains: {expression}')
-            ts.Disk.traffic_out.Content += Testers.ContainsExpression(expression, description)
+            ts.Disk.traffic_out.Content += _contains_expression(contains_entry, f'Verify traffic_out contains: {expression}')
         for excludes_entry in traffic_out.get('excludes', []):
             expression = excludes_entry['expression']
             description = excludes_entry.get('description', f'Verify traffic_out excludes: {expression}')
@@ -192,8 +228,7 @@ def configure_ats(obj: 'TestRun', server: 'Process', ats_config: dict, dns: Opti
         diags_log = log_validation.get('diags_log', {})
         for contains_entry in diags_log.get('contains', []):
             expression = contains_entry['expression']
-            description = contains_entry.get('description', f'Verify diags_log contains: {expression}')
-            ts.Disk.diags_log.Content += Testers.ContainsExpression(expression, description)
+            ts.Disk.diags_log.Content += _contains_expression(contains_entry, f'Verify diags_log contains: {expression}')
         for excludes_entry in diags_log.get('excludes', []):
             expression = excludes_entry['expression']
             description = excludes_entry.get('description', f'Verify diags_log excludes: {expression}')
@@ -202,6 +237,25 @@ def configure_ats(obj: 'TestRun', server: 'Process', ats_config: dict, dns: Opti
         if 'gold_file' in diags_log:
             gold_file = diags_log['gold_file']
             ts.Disk.diags_log.Content += gold_file
+
+        # error_log validation.
+        error_log = log_validation.get('error_log', {})
+        for contains_entry in error_log.get('contains', []):
+            expression = contains_entry['expression']
+            ts.Disk.error_log.Content += _contains_expression(contains_entry, f'Verify error_log contains: {expression}')
+        for excludes_entry in error_log.get('excludes', []):
+            expression = excludes_entry['expression']
+            description = excludes_entry.get('description', f'Verify error_log excludes: {expression}')
+            ts.Disk.error_log.Content += Testers.ExcludesExpression(expression, description)
+        # Gold file validation for error_log.
+        if 'gold_file' in error_log:
+            gold_file = error_log['gold_file']
+            ts.Disk.error_log.Content += gold_file
+
+        # access_log validation.
+        access_log = log_validation.get('access_log', {})
+        if 'gold_file' in access_log:
+            obj.Disk.File(os.path.join(ts.Variables.LOGDIR, access_log['filename']), exists=True, content=access_log['gold_file'])
 
     return ts
 
@@ -261,6 +315,8 @@ def ATSReplayTest(obj, replay_file: str):
             dns = tr.MakeDNServer(name, **process_config)
         else:
             dns = tr.MakeDNServer(name, default='127.0.0.1')
+        if 'records' in dns_config:
+            dns.addRecords(dns_config['records'])
 
     # Proxy Verifier Server configuration.
     if not 'server' in autest_config:
@@ -281,8 +337,7 @@ def ATSReplayTest(obj, replay_file: str):
     if server_log_validation:
         for contains_entry in server_log_validation.get('contains', []):
             expression = contains_entry['expression']
-            description = contains_entry.get('description', f'Verify server output contains: {expression}')
-            server.Streams.All += Testers.ContainsExpression(expression, description)
+            server.Streams.All += _contains_expression(contains_entry, f'Verify server output contains: {expression}')
         for excludes_entry in server_log_validation.get('excludes', []):
             expression = excludes_entry['expression']
             description = excludes_entry.get('description', f'Verify server output excludes: {expression}')
@@ -293,8 +348,10 @@ def ATSReplayTest(obj, replay_file: str):
         raise ValueError(f"Replay file {replay_file} does not contain 'autest.ats' section")
     ats_config = autest_config['ats']
     process_config = ats_config.get('process_config', {})
-    enable_tls = process_config.get('enable_tls', ats_config.get('enable_tls', False))
+    enable_tls = process_config.get('enable_tls', False)
+    enable_quic = process_config.get('enable_quic', False)
     metric_checks = ats_config.get('metric_checks', [])
+    log_validation = ats_config.get('log_validation', None)
 
     ats_owner = obj if _requires_persistent_ats(ats_config) else tr
     ts = configure_ats(ats_owner, server=server, ats_config=ats_config, dns=dns, enable_tls=enable_tls)
@@ -304,16 +361,29 @@ def ATSReplayTest(obj, replay_file: str):
         raise ValueError(f"Replay file {replay_file} does not contain 'autest.client' section")
     client_config = autest_config['client']
     name = client_config.get('name', 'client')
-    process_config = client_config.get('process_config', {})
-    https_ports = [ts.Variables.ssl_port] if enable_tls else None
+    process_config = client_config.get('process_config', {}).copy()
+    http_ports = process_config.pop('http_ports', [ts.Variables.port])
+    https_ports = process_config.pop('https_ports', [ts.Variables.ssl_port] if enable_tls else None)
+    http3_ports = process_config.pop('http3_ports', [ts.Variables.ssl_port] if enable_quic else None)
     client = tr.AddVerifierClientProcess(
-        name, replay_file, http_ports=[ts.Variables.port], https_ports=https_ports, **process_config)
+        name, replay_file, http_ports=http_ports, https_ports=https_ports, http3_ports=http3_ports, **process_config)
 
     # Set expected return code if specified. A list of codes is wrapped in
     # Any() so that any of the listed values is accepted.
     if 'return_code' in client_config:
         rc = client_config['return_code']
         client.ReturnCode = Any(*rc) if isinstance(rc, list) else rc
+
+    # Configure client log validation if specified.
+    client_log_validation = client_config.get('log_validation', {})
+    if client_log_validation:
+        for contains_entry in client_log_validation.get('contains', []):
+            expression = contains_entry['expression']
+            client.Streams.All += _contains_expression(contains_entry, f'Verify client output contains: {expression}')
+        for excludes_entry in client_log_validation.get('excludes', []):
+            expression = excludes_entry['expression']
+            description = excludes_entry.get('description', f'Verify client output excludes: {expression}')
+            client.Streams.All += Testers.ExcludesExpression(expression, description)
 
     # Configure client stdout validation if specified.
     stdout_validation = client_config.get('stdout_validation', {})
@@ -326,18 +396,6 @@ def ATSReplayTest(obj, replay_file: str):
             expression = excludes_entry['expression']
             description = excludes_entry.get('description', f'Verify client stdout excludes: {expression}')
             client.Streams.stdout += Testers.ExcludesExpression(expression, description)
-
-    # Configure client log validation if specified.
-    client_log_validation = client_config.get('log_validation', {})
-    if client_log_validation:
-        for contains_entry in client_log_validation.get('contains', []):
-            expression = contains_entry['expression']
-            description = contains_entry.get('description', f'Verify client output contains: {expression}')
-            client.Streams.All += Testers.ContainsExpression(expression, description)
-        for excludes_entry in client_log_validation.get('excludes', []):
-            expression = excludes_entry['expression']
-            description = excludes_entry.get('description', f'Verify client output excludes: {expression}')
-            client.Streams.All += Testers.ExcludesExpression(expression, description)
 
     if dns:
         ts.StartBefore(dns)
@@ -355,14 +413,35 @@ def ATSReplayTest(obj, replay_file: str):
 
         for check in metric_checks:
             metric_name = check['metric']
-            expected_value = check['value']
-            check_tr = obj.AddTestRun(f'Verify {metric_name} == {expected_value}')
-            check_tr.Processes.Default.Command = f'traffic_ctl metric get {metric_name}'
-            check_tr.Processes.Default.Env = ts.Env
-            check_tr.Processes.Default.ReturnCode = 0
-            check_tr.Processes.Default.Streams.All = Testers.ContainsExpression(
-                f'{metric_name} {expected_value}', f'{metric_name} should be {expected_value}')
-            check_tr.StillRunningAfter = ts
+            if 'value' in check:
+                expected_value = check['value']
+                check_tr = obj.AddTestRun(f'Verify {metric_name} == {expected_value}')
+                check_tr.Processes.Default.Command = f'traffic_ctl metric get {metric_name}'
+                check_tr.Processes.Default.Env = ts.Env
+                check_tr.Processes.Default.ReturnCode = 0
+                check_tr.Processes.Default.Streams.All = Testers.ContainsExpression(
+                    f'^{re.escape(metric_name)}\\s+{expected_value}$', f'{metric_name} should be {expected_value}')
+                check_tr.StillRunningAfter = ts
+            elif 'min' in check:
+                minimum = check['min']
+                check_tr = obj.AddTestRun(f'Verify {metric_name} >= {minimum}')
+                # Fail if the metric value (field 2) is below the minimum, or absent.
+                # $$ escapes the awk field ref from autest's command templating.
+                check_tr.Processes.Default.Command = (
+                    f"traffic_ctl metric get {metric_name} | "
+                    f"awk 'BEGIN {{ rc = 1 }} {{ if ($$2 + 0 >= {minimum}) rc = 0 }} END {{ exit rc }}'")
+                check_tr.Processes.Default.Env = ts.Env
+                check_tr.Processes.Default.ReturnCode = 0
+                check_tr.StillRunningAfter = ts
+            else:
+                raise ValueError(f"metric_checks entry for '{metric_name}' must specify 'value' or 'min'")
+
+    # wait for error log
+    if log_validation and log_validation.get('error_log'):
+        wait_for_log = obj.AddTestRun('Wait for logs of ' + ats_config.get('name', 'ts'))
+        wait_for_log.Processes.Default.Command = (
+            os.path.join(obj.Variables.AtsTestToolsDir, 'condwait') + ' 60 1 -f ' + os.path.join(ts.Variables.LOGDIR, 'error.log'))
+        wait_for_log.Processes.Default.ReturnCode = 0
 
     return tr
 

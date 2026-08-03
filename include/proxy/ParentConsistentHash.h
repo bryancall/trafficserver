@@ -34,18 +34,18 @@
 
 //
 //  Implementation of round robin based upon consistent hash of the URL,
-//  ParentRR_t = P_CONSISTENT_HASH.
+//  ParentRR_t = ParentRR_t::CONSISTENT_HASH.
 //
 class ParentConsistentHash : public ParentSelectionStrategy
 {
-  // there are two hashes PRIMARY parents
-  // and SECONDARY parents.
-  ATSHash64Sip24     hash[2];
-  ATSConsistentHash *chash[2];
-  pRecord           *parents[2];
-  bool               foundParents[2][MAX_PARENTS];
-  bool               ignore_query;
-  int                secondary_mode;
+  std::unique_ptr<ATSHash64>         hash[2];
+  std::unique_ptr<ATSConsistentHash> chash[2];
+  pRecord                           *parents[2];
+  bool                               ignore_query;
+  int                                secondary_mode;
+  ParentHashAlgorithm                selected_algorithm;
+  uint64_t                           hash_seed0;
+  uint64_t                           hash_seed1;
 
 public:
   static const int PRIMARY   = 0;

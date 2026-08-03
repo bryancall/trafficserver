@@ -54,6 +54,7 @@ constexpr uint8_t PP2_SUBTYPE_SSL_CN      = 0x22;
 constexpr uint8_t PP2_SUBTYPE_SSL_CIPHER  = 0x23;
 constexpr uint8_t PP2_SUBTYPE_SSL_SIG_ALG = 0x24;
 constexpr uint8_t PP2_SUBTYPE_SSL_KEY_ALG = 0x25;
+constexpr uint8_t PP2_SUBTYPE_SSL_GROUP   = 0x26;
 constexpr uint8_t PP2_TYPE_NETNS          = 0x30;
 
 class ProxyProtocol
@@ -105,6 +106,9 @@ public:
   void set_ipv6_addrs(const in6_addr &src_addr, uint16_t src_port, const in6_addr &dst_addr, uint16_t dst_port);
 
   std::optional<std::string_view> get_tlv(const uint8_t tlvCode) const;
+  std::optional<std::string_view> get_tlv_ssl_version() const;
+  std::optional<std::string_view> get_tlv_ssl_cipher() const;
+  std::optional<std::string_view> get_tlv_ssl_group() const;
 
   ProxyProtocolVersion                          version   = ProxyProtocolVersion::UNDEFINED;
   uint16_t                                      ip_family = AF_UNSPEC;
@@ -153,6 +157,8 @@ public:
 
 private:
   std::string additional_data;
+
+  std::optional<std::string_view> _get_tlv_ssl_subtype(uint8_t subtype) const;
 };
 
 const size_t PPv1_CONNECTION_HEADER_LEN_MAX = 108;

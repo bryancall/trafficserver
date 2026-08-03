@@ -15,21 +15,24 @@
   See the License for the specific language governing permissions and
   limitations under the License.
 */
+
 //////////////////////////////////////////////////////////////////////////////////////////////
 // parser.cc: implementation of the config parser
 //
 //
 #include <utility>
-#include <iostream>
 #include <string>
+#include <fstream>
 #include <sstream>
+#include <filesystem>
 #include <string_view>
 
 #include "ts/ts.h"
+#include "tscore/Layout.h"
 
 #include "parser.h"
 
-enum ParserState { PARSER_DEFAULT, PARSER_IN_QUOTE, PARSER_IN_REGEX, PARSER_IN_EXPANSION, PARSER_IN_BRACE };
+enum ParserState { PARSER_DEFAULT, PARSER_IN_QUOTE, PARSER_IN_REGEX, PARSER_IN_EXPANSION, PARSER_IN_BRACE, PARSER_IN_PAREN };
 
 bool
 Parser::parse_line(const std::string &original_line)
@@ -51,7 +54,7 @@ Parser::parse_line(const std::string &original_line)
         state            = PARSER_DEFAULT;
       } else if (!std::isspace(line[i])) {
         // we got a standalone =, > or <
-        _tokens.push_back(std::string(1, line[i]));
+        _tokens.emplace_back(1, line[i]);
       }
     } else if ((state != PARSER_IN_QUOTE) && (line[i] == '/')) {
       // Deal with regexes, nothing gets escaped / quoted in here
@@ -71,6 +74,7 @@ Parser::parse_line(const std::string &original_line)
         extracting_token = true;
         cur_token_start  = i;
       }
+
       // Check if next character forms an escape sequence we want to convert
       if (i + 1 < line.size()) {
         constexpr std::string_view controls{"trn", 3};
@@ -85,7 +89,7 @@ Parser::parse_line(const std::string &original_line)
       } else {
         line.erase(i, 1); // Backslash at end of line
       }
-    } else if ((state != PARSER_IN_REGEX) && (line[i] == '"')) {
+    } else if ((state != PARSER_IN_REGEX) && (state != PARSER_IN_PAREN) && (line[i] == '"')) {
       if ((state != PARSER_IN_QUOTE) && !extracting_token) {
         state            = PARSER_IN_QUOTE;
         extracting_token = true;
@@ -111,6 +115,15 @@ Parser::parse_line(const std::string &original_line)
       _tokens.push_back(line.substr(cur_token_start, cur_token_length));
       state            = PARSER_DEFAULT;
       extracting_token = false;
+    } else if ((state == PARSER_DEFAULT) && (line[i] == '(')) {
+      state            = PARSER_IN_PAREN;
+      extracting_token = true;
+      cur_token_start  = i;
+    } else if ((state == PARSER_IN_PAREN) && (line[i] == ')')) {
+      cur_token_length = i - cur_token_start + 1;
+      _tokens.push_back(line.substr(cur_token_start, cur_token_length));
+      state            = PARSER_DEFAULT;
+      extracting_token = false;
     } else if (!extracting_token) {
       if (_tokens.empty() && line[i] == '#') {
         // this is a comment line (it may have had leading whitespace before the #)
@@ -120,7 +133,7 @@ Parser::parse_line(const std::string &original_line)
 
       if ((line[i] == '=') || (line[i] == '+')) {
         // These are always a separate token
-        _tokens.push_back(std::string(1, line[i]));
+        _tokens.emplace_back(1, line[i]);
         continue;
       }
 
@@ -152,7 +165,7 @@ Parser::parse_line(const std::string &original_line)
 }
 
 // This is the main "parser", a helper function to the above tokenizer. NOTE: this modifies (possibly) the tokens list,
-// therefore, we pass in a copy of the parsers tokens here, such that the original token list is retained (useful for tests etc.).
+// therefore, we pass in a copy of the parser's tokens here, such that the original token list is retained.
 bool
 Parser::preprocess(std::vector<std::string> tokens)
 {
@@ -166,15 +179,20 @@ Parser::preprocess(std::vector<std::string> tokens)
         if (m.find_first_of(',') != std::string::npos) {
           std::istringstream iss(m);
           std::string        t;
+
           while (getline(iss, t, ',')) {
-            _mods.push_back(t);
+            if (std::find(_mods.begin(), _mods.end(), t) != _mods.end()) {
+              // This produces an error, but it's not fatal for load / reload. ToDo: ATS v11 fix.
+              TSError("[%s] Duplicate modifier: %s", PLUGIN_NAME, t.c_str());
+            } else {
+              _mods.push_back(t);
+            }
           }
         } else {
           _mods.push_back(m);
         }
         tokens.pop_back(); // consume it, so we don't concatenate it into the value
       } else {
-        // Syntax error
         TSError("[%s] mods have to be enclosed in []", PLUGIN_NAME);
         return false;
       }
@@ -183,19 +201,26 @@ Parser::preprocess(std::vector<std::string> tokens)
 
   // Special case for "conditional" values
   if (tokens[0].substr(0, 2) == "%{") {
-    _cond = true;
+    _clause = CondClause::COND;
   } else if (tokens[0] == "cond") {
-    _cond = true;
+    _clause = CondClause::COND;
     tokens.erase(tokens.begin());
   } else if (tokens[0] == "else") {
-    _cond = false;
-    _else = true;
-
+    _clause = CondClause::ELSE;
+    return true;
+  } else if (tokens[0] == "elif") {
+    _clause = CondClause::ELIF;
+    return true;
+  } else if (tokens[0] == "if") {
+    _clause = CondClause::IF;
+    return true;
+  } else if (tokens[0] == "endif") {
+    _clause = CondClause::ENDIF;
     return true;
   }
 
   // Is it a condition or operator?
-  if (_cond) {
+  if (_clause == CondClause::COND) {
     if ((tokens[0].substr(0, 2) == "%{") && (tokens[0][tokens[0].size() - 1] == '}')) {
       _op = tokens[0].substr(2, tokens[0].size() - 3);
       if (tokens.size() > 2 && (tokens[1][0] == '=' || tokens[1][0] == '>' || tokens[1][0] == '<')) {
@@ -210,6 +235,7 @@ Parser::preprocess(std::vector<std::string> tokens)
       }
     } else {
       TSError("[%s] conditions must be embraced in %%{}", PLUGIN_NAME);
+      TSError("[%s] token: '%s'", PLUGIN_NAME, tokens[0].c_str());
       return false;
     }
   } else {
@@ -242,7 +268,7 @@ Parser::preprocess(std::vector<std::string> tokens)
 bool
 Parser::cond_is_hook(TSHttpHookID &hook) const
 {
-  if (!_cond) {
+  if (_clause != CondClause::COND) {
     return false;
   }
 
@@ -282,9 +308,28 @@ Parser::cond_is_hook(TSHttpHookID &hook) const
   return false;
 }
 
-HRWSimpleTokenizer::HRWSimpleTokenizer(const std::string &original_line)
+// This is a TSError() here, but where this is called from does not treat "false" as a
+// load failure. This is a systemic problem in a some of the parsing. ToDo: ATS v11 fix.
+bool
+Parser::validate_mods() const
 {
-  std::string line             = original_line;
+  if (_mods.empty()) {
+    return true;
+  }
+
+  auto        it   = _mods.begin();
+  std::string list = *it++;
+
+  for (; it != _mods.end(); ++it) {
+    list += ", ";
+    list += *it;
+  }
+  TSError("[%s] Unknown modifier(s): [%s]", PLUGIN_NAME, list.c_str());
+  return false;
+}
+
+HRWSimpleTokenizer::HRWSimpleTokenizer(const std::string &line)
+{
   ParserState state            = PARSER_DEFAULT;
   bool        extracting_token = false;
   off_t       cur_token_start  = 0;
@@ -327,5 +372,97 @@ HRWSimpleTokenizer::HRWSimpleTokenizer(const std::string &original_line)
   // take what was left behind
   if (extracting_token) {
     _tokens.push_back(line.substr(cur_token_start));
+  }
+}
+
+// This is the universal configuration reader, which can read both
+// a raw file, as well as executing an external compiler (hrw4u) to parse
+// the configuration file.
+namespace
+{
+void
+_log_stderr(int fd)
+{
+  char        buffer[512];
+  std::string partial;
+
+  while (ssize_t n = read(fd, buffer, sizeof(buffer))) {
+    if (n <= 0) {
+      break;
+    }
+    partial.append(buffer, n);
+    size_t pos = 0;
+    while ((pos = partial.find('\n')) != std::string::npos) {
+      std::string line = partial.substr(0, pos);
+      TSError("[header_rewrite: hrw4u] %s", line.c_str());
+      partial.erase(0, pos + 1);
+    }
+  }
+
+  if (!partial.empty()) {
+    TSError("[hrw4u] stderr: %s", partial.c_str());
+  }
+
+  close(fd);
+}
+} // namespace
+
+std::optional<ConfReader>
+openConfig(const std::string &filename)
+{
+  namespace fs             = std::filesystem;
+  const std::string suffix = ".hrw4u";
+  std::string       hrw4u  = Layout::get()->bindir + "/traffic_hrw4u";
+
+  static const bool has_compiler = [hrw4u]() {
+    fs::path        path(hrw4u);
+    std::error_code ec;
+    auto            status = fs::status(path, ec);
+    auto            perms  = status.permissions();
+    return fs::exists(path, ec) && fs::is_regular_file(path, ec) && (perms & fs::perms::owner_exec) != fs::perms::none;
+  }();
+
+  if (filename.ends_with(suffix) && has_compiler) {
+    int pipe_fds[2];
+    int stderr_pipe[2];
+
+    if (pipe(pipe_fds) != 0 || pipe(stderr_pipe) != 0) {
+      TSError("[header_rewrite] failed to create pipe for hrw4u compiler: %s", strerror(errno));
+      return std::nullopt;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+      TSError("[header_rewrite] failed to fork for hrw4u compiler: %s", strerror(errno));
+      return std::nullopt;
+    } else if (pid == 0) {
+      dup2(pipe_fds[1], STDOUT_FILENO);
+      dup2(stderr_pipe[1], STDERR_FILENO);
+      close(pipe_fds[0]);
+      close(stderr_pipe[0]);
+
+      const char *argv[] = {hrw4u.c_str(), filename.c_str(), nullptr};
+      execvp(argv[0], const_cast<char **>(argv));
+      _exit(127); // child exec failed
+    }
+
+    // Parent
+    close(pipe_fds[1]);
+    close(stderr_pipe[1]);
+
+    _log_stderr(stderr_pipe[0]);
+
+    auto pipebuf = std::make_shared<HRW4UPipe>(fdopen(pipe_fds[0], "r"));
+    pipebuf->set_pid(pid);
+    auto stream = std::make_unique<std::istream>(pipebuf.get());
+
+    return ConfReader{.stream = std::move(stream), .pipebuf = std::move(pipebuf)};
+  } else {
+    auto file = std::make_unique<std::ifstream>(filename);
+    if (!file->is_open()) {
+      return std::nullopt;
+    }
+
+    return ConfReader{.stream = std::move(file), .pipebuf = nullptr};
   }
 }

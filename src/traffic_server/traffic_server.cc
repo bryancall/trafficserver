@@ -32,6 +32,7 @@
 
 #include "iocore/aio/AIO.h"
 #include "iocore/cache/Store.h"
+#include "iocore/eventsystem/Watchdog.h"
 #include "tscore/TSSystemState.h"
 #include "tscore/Version.h"
 #include "tscore/ink_platform.h"
@@ -48,12 +49,16 @@
 
 #include "ts/ts.h" // This is sadly needed because of us using TSThreadInit() for some reason.
 #include "swoc/swoc_file.h"
+#include "tsutil/Metrics.h"
 
 #include <syslog.h>
 #include <algorithm>
 #include <atomic>
+#include <filesystem>
 #include <list>
 #include <string>
+
+using namespace std::literals;
 
 #if !defined(__linux__)
 #include <sys/lock.h>
@@ -71,9 +76,8 @@ extern "C" int plock(int);
 
 #include "Crash.h"
 #include "tscore/signals.h"
-#include "../iocore/eventsystem/P_EventSystem.h"
 #include "../iocore/net/P_Net.h"
-#if TS_HAS_QUICHE
+#if TS_USE_QUIC == 1
 #include "../iocore/net/P_QUICNetProcessor.h"
 #endif
 #include "../iocore/net/P_UDPNet.h"
@@ -81,6 +85,7 @@ extern "C" int plock(int);
 #include "../iocore/net/P_SSLUtils.h"
 #include "../iocore/dns/P_SplitDNSProcessor.h"
 #include "../iocore/hostdb/P_HostDB.h"
+#include "../iocore/cache/P_CacheDir.h"
 #include "../records/P_RecCore.h"
 #include "tscore/Layout.h"
 #include "iocore/utils/Machine.h"
@@ -89,6 +94,8 @@ extern "C" int plock(int);
 #include "proxy/Transform.h"
 #include "proxy/ReverseProxy.h"
 #include "iocore/eventsystem/ConfigProcessor.h"
+#include "mgmt/config/ConfigContextDiags.h"
+#include "mgmt/config/ConfigRegistry.h"
 #include "proxy/http/HttpProxyServerMain.h"
 #include "proxy/http/HttpBodyFactory.h"
 #include "proxy/ProxySession.h"
@@ -136,8 +143,6 @@ extern void load_config_file_callback(const char *parent_file, const char *remap
 
 extern HttpBodyFactory *body_factory;
 
-extern void initializeRegistry();
-
 extern void Initialize_Errata_Settings();
 
 namespace
@@ -177,7 +182,6 @@ char regression_test[1024] = "";
 int  regression_list       = 0;
 int  regression_level      = REGRESSION_TEST_NONE;
 #endif
-int auto_clear_hostdb_flag = 0;
 
 char command_string[512] = "";
 char conf_dir[512]       = "";
@@ -213,40 +217,41 @@ int cmd_block = 0;
 // -1: cache is already initialized, don't delay.
 int delay_listen_for_cache = 0;
 
+std::unique_ptr<Watchdog::Monitor> watchdog = nullptr;
+
 ArgumentDescription argument_descriptions[] = {
-  {"net_threads",       'n', "Number of Net Threads",                                                                               "I",     &num_of_net_threads,             "PROXY_NET_THREADS",       nullptr                    },
-  {"udp_threads",       'U', "Number of UDP Threads",                                                                               "I",     &num_of_udp_threads,             "PROXY_UDP_THREADS",       nullptr                    },
-  {"accept_thread",     'a', "Use an Accept Thread",                                                                                "T",     &num_accept_threads,             "PROXY_ACCEPT_THREAD",     nullptr                    },
-  {"httpport",          'p', "Port descriptor for HTTP Accept",                                                                     "S*",    &http_accept_port_descriptor,    "PROXY_HTTP_ACCEPT_PORT",  nullptr                    },
-  {"disable_freelist",  'f', "Disable the freelist memory allocator",                                                               "T",     &cmd_disable_freelist,           "PROXY_DPRINTF_LEVEL",     nullptr                    },
-  {"disable_pfreelist", 'F', "Disable the freelist memory allocator in ProxyAllocator",                                             "T",     &cmd_disable_pfreelist,
-   "PROXY_DPRINTF_LEVEL",                                                                                                                                                                                nullptr                    },
-  {"maxRecords",        'm', "Max number of librecords metrics and configurations (default & minimum: 2048)",                       "I",     &max_records_entries,
-   "PROXY_MAX_RECORDS",                                                                                                                                                                                  &check_max_records_argument},
+  {"net_threads",       'n', "Number of Net Threads",                                                                 "I",     &num_of_net_threads,             "PROXY_NET_THREADS",       nullptr                    },
+  {"udp_threads",       'U', "Number of UDP Threads",                                                                 "I",     &num_of_udp_threads,             "PROXY_UDP_THREADS",       nullptr                    },
+  {"accept_thread",     'a', "Use an Accept Thread",                                                                  "T",     &num_accept_threads,             "PROXY_ACCEPT_THREAD",     nullptr                    },
+  {"httpport",          'p', "Port descriptor for HTTP Accept",                                                       "S*",    &http_accept_port_descriptor,    "PROXY_HTTP_ACCEPT_PORT",  nullptr                    },
+  {"disable_freelist",  'f', "Disable the freelist memory allocator",                                                 "T",     &cmd_disable_freelist,           "PROXY_DPRINTF_LEVEL",     nullptr                    },
+  {"disable_pfreelist", 'F', "Disable the freelist memory allocator in ProxyAllocator",                               "T",     &cmd_disable_pfreelist,
+   "PROXY_DPRINTF_LEVEL",                                                                                                                                                                  nullptr                    },
+  {"maxRecords",        'm', "Max number of librecords metrics and configurations (default & minimum: 2048)",         "I",     &max_records_entries,
+   "PROXY_MAX_RECORDS",                                                                                                                                                                    &check_max_records_argument},
 
 #if TS_HAS_TESTS
-  {"regression",        'R', "Regression Level (quick:1..long:3)",                                                                  "I",     &regression_level,               "PROXY_REGRESSION",        nullptr                    },
-  {"regression_test",   'r', "Run Specific Regression Test",                                                                        "S512",  regression_test,                 "PROXY_REGRESSION_TEST",   nullptr                    },
-  {"regression_list",   'l', "List Regression Tests",                                                                               "T",     &regression_list,                "PROXY_REGRESSION_LIST",   nullptr                    },
+  {"regression",        'R', "Regression Level (quick:1..long:3)",                                                    "I",     &regression_level,               "PROXY_REGRESSION",        nullptr                    },
+  {"regression_test",   'r', "Run Specific Regression Test",                                                          "S512",  regression_test,                 "PROXY_REGRESSION_TEST",   nullptr                    },
+  {"regression_list",   'l', "List Regression Tests",                                                                 "T",     &regression_list,                "PROXY_REGRESSION_LIST",   nullptr                    },
 #endif  // TS_HAS_TESTS
 
 #if TS_USE_DIAGS
-  {"debug_tags",        'T', "Vertical-bar-separated Debug Tags",                                                                   "S1023", error_tags,                      "PROXY_DEBUG_TAGS",        nullptr                    },
-  {"action_tags",       'B', "Vertical-bar-separated Behavior Tags",                                                                "S1023", action_tags,                     "PROXY_BEHAVIOR_TAGS",     nullptr                    },
+  {"debug_tags",        'T', "Vertical-bar-separated Debug Tags",                                                     "S1023", error_tags,                      "PROXY_DEBUG_TAGS",        nullptr                    },
+  {"action_tags",       'B', "Vertical-bar-separated Behavior Tags",                                                  "S1023", action_tags,                     "PROXY_BEHAVIOR_TAGS",     nullptr                    },
 #endif
 
-  {"interval",          'i', "Statistics Interval",                                                                                 "I",     &show_statistics,                "PROXY_STATS_INTERVAL",    nullptr                    },
+  {"interval",          'i', "Statistics Interval",                                                                   "I",     &show_statistics,                "PROXY_STATS_INTERVAL",    nullptr                    },
   {"command",           'C',
    "Maintenance Command to Execute\n"
-   "      Commands: list, check, clear, clear_cache, clear_hostdb, verify_config, verify_global_plugin, verify_remap_plugin, help", "S511",  &command_string,                 "PROXY_COMMAND_STRING",    nullptr                    },
-  {"conf_dir",          'D', "config dir to verify",                                                                                "S511",  &conf_dir,                       "PROXY_CONFIG_CONFIG_DIR", nullptr                    },
-  {"clear_hostdb",      'k', "Clear HostDB on Startup",                                                                             "F",     &auto_clear_hostdb_flag,         "PROXY_CLEAR_HOSTDB",      nullptr                    },
-  {"clear_cache",       'K', "Clear Cache on Startup",                                                                              "F",     &cacheProcessor.auto_clear_flag, "PROXY_CLEAR_CACHE",       nullptr                    },
-  {"bind_stdout",       '-', "Regular file to bind stdout to",                                                                      "S512",  &bind_stdout,                    "PROXY_BIND_STDOUT",       nullptr                    },
-  {"bind_stderr",       '-', "Regular file to bind stderr to",                                                                      "S512",  &bind_stderr,                    "PROXY_BIND_STDERR",       nullptr                    },
-  {"accept_mss",        '-', "MSS for client connections",                                                                          "I",     &accept_mss,                     nullptr,                   nullptr                    },
-  {"poll_timeout",      't', "poll timeout in milliseconds",                                                                        "I",     &poll_timeout,                   nullptr,                   nullptr                    },
-  {"block",             '-', "block for debug attach",                                                                              "T",     &cmd_block,                      nullptr,                   nullptr                    },
+   "      Commands: list, check, clear, clear_cache, verify_config, verify_global_plugin, verify_remap_plugin, help", "S511",  &command_string,                 "PROXY_COMMAND_STRING",    nullptr                    },
+  {"conf_dir",          'D', "config dir to verify",                                                                  "S511",  &conf_dir,                       "PROXY_CONFIG_CONFIG_DIR", nullptr                    },
+  {"clear_cache",       'K', "Clear Cache on Startup",                                                                "F",     &cacheProcessor.auto_clear_flag, "PROXY_CLEAR_CACHE",       nullptr                    },
+  {"bind_stdout",       '-', "Regular file to bind stdout to",                                                        "S512",  &bind_stdout,                    "PROXY_BIND_STDOUT",       nullptr                    },
+  {"bind_stderr",       '-', "Regular file to bind stderr to",                                                        "S512",  &bind_stderr,                    "PROXY_BIND_STDERR",       nullptr                    },
+  {"accept_mss",        '-', "MSS for client connections",                                                            "I",     &accept_mss,                     nullptr,                   nullptr                    },
+  {"poll_timeout",      't', "poll timeout in milliseconds",                                                          "I",     &poll_timeout,                   nullptr,                   nullptr                    },
+  {"block",             '-', "block for debug attach",                                                                "T",     &cmd_block,                      nullptr,                   nullptr                    },
   HELP_ARGUMENT_DESCRIPTION(),
   VERSION_ARGUMENT_DESCRIPTION(),
   RUNROOT_ARGUMENT_DESCRIPTION(),
@@ -262,11 +267,14 @@ DbgCtl dbg_ctl_diags{"diags"};
 DbgCtl dbg_ctl_hugepages{"hugepages"};
 DbgCtl dbg_ctl_rpc_init{"rpc.init"};
 DbgCtl dbg_ctl_statsproc{"statsproc"};
-
+DbgCtl dbg_ctl_conf_reload{"confreload"};
 struct AutoStopCont : public Continuation {
   int
   mainEvent(int /* event */, Event * /* e */)
   {
+    // Stop the watchdog before shutting threads down
+    watchdog.reset();
+
     TSSystemState::stop_ssl_handshaking();
 
     APIHook *hook = g_lifecycle_hooks->get(TS_LIFECYCLE_SHUTDOWN_HOOK);
@@ -281,8 +289,22 @@ struct AutoStopCont : public Continuation {
       jsonrpcServer->stop_thread();
     }
 
+    // Flush the in-memory cache directory to disk
+    if (cacheProcessor.IsCacheEnabled() == CacheInitState::INITIALIZED) {
+      sync_cache_dir_on_shutdown();
+    }
+
+    // Push buffered log entries into the preproc queue before shutdown.
+    Log::flush_all_objects();
+
     shutdown_url_rewrite();
+
     TSSystemState::shut_down_event_system();
+
+    // Wake preproc threads to drain remaining log buffers before exit.
+    for (int i = 0; i < Log::preproc_threads; i++) {
+      Log::preproc_notify[i].signal();
+    }
     delete this;
     return EVENT_CONT;
   }
@@ -335,21 +357,20 @@ public:
       signal_received[SIGTERM] = false;
       signal_received[SIGINT]  = false;
 
-      RecInt timeout = 0;
-      if (RecGetRecordInt("proxy.config.stop.shutdown_timeout", &timeout) == REC_ERR_OKAY && timeout) {
+      auto timeout{RecGetRecordInt("proxy.config.stop.shutdown_timeout")};
+      if (timeout && timeout.value()) {
         metrics[drain_id].store(1);
         TSSystemState::drain(true);
         // Close listening sockets here only if TS is running standalone
-        RecInt close_sockets = 0;
-        if (RecGetRecordInt("proxy.config.restart.stop_listening", &close_sockets) == REC_ERR_OKAY && close_sockets) {
+        if (auto close_sockets{RecGetRecordInt("proxy.config.restart.stop_listening")}; close_sockets && close_sockets.value()) {
           stop_HttpProxyServer();
         }
       }
 
-      Dbg(dbg_ctl_server, "received exit signal, shutting down in %" PRId64 "secs", timeout);
+      Dbg(dbg_ctl_server, "received exit signal, shutting down in %" PRId64 "secs", timeout.value());
 
       // Shutdown in `timeout` seconds (or now if that is 0).
-      eventProcessor.schedule_in(new AutoStopCont(), HRTIME_SECONDS(timeout));
+      eventProcessor.schedule_in(new AutoStopCont(), HRTIME_SECONDS(timeout.value()));
     }
 
     return EVENT_CONT;
@@ -413,9 +434,8 @@ public:
   {
     SET_HANDLER(&DiagsLogContinuation::periodic);
 
-    char *configured_traffic_out_name(REC_ConfigReadString("proxy.config.output.logfile.name"));
-    traffic_out_name = std::string(configured_traffic_out_name);
-    ats_free(configured_traffic_out_name);
+    auto str{RecGetRecordStringAlloc("proxy.config.output.logfile.name")};
+    traffic_out_name = str ? std::move(str.value()) : std::string{};
   }
 
   int
@@ -424,9 +444,12 @@ public:
     Dbg(dbg_ctl_log, "in DiagsLogContinuation, checking on diags.log");
 
     // First, let us update the rolling config values for diagslog.
-    int diags_log_roll_int    = static_cast<int>(REC_ConfigReadInteger("proxy.config.diags.logfile.rolling_interval_sec"));
-    int diags_log_roll_size   = static_cast<int>(REC_ConfigReadInteger("proxy.config.diags.logfile.rolling_size_mb"));
-    int diags_log_roll_enable = static_cast<int>(REC_ConfigReadInteger("proxy.config.diags.logfile.rolling_enabled"));
+    int diags_log_roll_int;
+    diags_log_roll_int = RecGetRecordInt("proxy.config.diags.logfile.rolling_interval_sec").value_or(0);
+    int diags_log_roll_size;
+    diags_log_roll_size = RecGetRecordInt("proxy.config.diags.logfile.rolling_size_mb").value_or(0);
+    int diags_log_roll_enable;
+    diags_log_roll_enable = RecGetRecordInt("proxy.config.diags.logfile.rolling_enabled").value_or(0);
     diags()->config_roll_diagslog(static_cast<RollingEnabledValues>(diags_log_roll_enable), diags_log_roll_int,
                                   diags_log_roll_size);
 
@@ -434,9 +457,12 @@ public:
       Note("Rolled %s", diags_log_filename);
     }
 
-    int output_log_roll_int    = static_cast<int>(REC_ConfigReadInteger("proxy.config.output.logfile.rolling_interval_sec"));
-    int output_log_roll_size   = static_cast<int>(REC_ConfigReadInteger("proxy.config.output.logfile.rolling_size_mb"));
-    int output_log_roll_enable = static_cast<int>(REC_ConfigReadInteger("proxy.config.output.logfile.rolling_enabled"));
+    int output_log_roll_int;
+    output_log_roll_int = RecGetRecordInt("proxy.config.output.logfile.rolling_interval_sec").value_or(0);
+    int output_log_roll_size;
+    output_log_roll_size = RecGetRecordInt("proxy.config.output.logfile.rolling_size_mb").value_or(0);
+    int output_log_roll_enable;
+    output_log_roll_enable = RecGetRecordInt("proxy.config.output.logfile.rolling_enabled").value_or(0);
     diags()->config_roll_outputlog(static_cast<RollingEnabledValues>(output_log_roll_enable), output_log_roll_int,
                                    output_log_roll_size);
 
@@ -455,7 +481,6 @@ class MemoryLimit : public Continuation
 public:
   MemoryLimit() : Continuation(new_ProxyMutex())
   {
-    memset(&_usage, 0, sizeof(_usage));
     SET_HANDLER(&MemoryLimit::periodic);
     memory_rss = Metrics::Gauge::createPtr("proxy.process.traffic_server.memory.rss");
   }
@@ -472,41 +497,44 @@ public:
       return EVENT_DONE;
     }
 
-    // "reload" the setting, we don't do this often so not expensive
-    _memory_limit = REC_ConfigReadInteger("proxy.config.memory.max_usage");
-    _memory_limit = _memory_limit >> 10; // divide by 1024
+    // "reload" the setting, we don't do this often so not expensive.
+    // proxy.config.memory.max_usage is in bytes; 0 (the default) disables the
+    // feature. We only schedule this continuation when it is enabled, but
+    // re-check here defensively and stop monitoring if it is ever cleared.
+    _memory_limit = RecGetRecordInt("proxy.config.memory.max_usage").value_or(0);
+    if (_memory_limit <= 0) {
+      Dbg(dbg_ctl_server, "limiting connections based on memory usage has been disabled");
+      e->cancel();
+      delete this;
+      return EVENT_DONE;
+    }
 
-    if (getrusage(RUSAGE_SELF, &_usage) == 0) {
-      ts::Metrics::Gauge::store(memory_rss, _usage.ru_maxrss << 10); // * 1024
-      Dbg(dbg_ctl_server, "memory usage - ru_maxrss: %ld memory limit: %" PRId64, _usage.ru_maxrss, _memory_limit);
-      if (_memory_limit > 0) {
-        if (_usage.ru_maxrss > _memory_limit) {
-          if (net_memory_throttle == false) {
-            net_memory_throttle = true;
-            Dbg(dbg_ctl_server, "memory usage exceeded limit - ru_maxrss: %ld memory limit: %" PRId64, _usage.ru_maxrss,
-                _memory_limit);
-          }
-        } else {
-          if (net_memory_throttle == true) {
-            net_memory_throttle = false;
-            Dbg(dbg_ctl_server, "memory usage under limit - ru_maxrss: %ld memory limit: %" PRId64, _usage.ru_maxrss,
-                _memory_limit);
-          }
-        }
-      } else {
-        // this feature has not been enabled
-        Dbg(dbg_ctl_server, "limiting connections based on memory usage has been disabled");
-        e->cancel();
-        delete this;
-        return EVENT_DONE;
+    // Sample and publish the *current* RSS only while the feature is enabled,
+    // so we incur the cost of reading RSS only when it is needed.
+    // ink_get_current_rss() reports current (not peak) RSS in bytes, portably,
+    // so the gauge can both rise and fall and the throttle releases correctly.
+    uint64_t rss = ink_get_current_rss();
+    ts::Metrics::Gauge::store(memory_rss, static_cast<int64_t>(rss));
+    Dbg(dbg_ctl_server, "memory usage - current rss: %" PRIu64 " bytes memory limit: %" PRId64 " bytes", rss, _memory_limit);
+
+    // net_memory_throttle is read on accept threads, so use relaxed atomics.
+    if (rss > static_cast<uint64_t>(_memory_limit)) {
+      if (net_memory_throttle.load(std::memory_order_relaxed) == false) {
+        net_memory_throttle.store(true, std::memory_order_relaxed);
+        Dbg(dbg_ctl_server, "memory usage exceeded limit - current rss: %" PRIu64 " memory limit: %" PRId64, rss, _memory_limit);
+      }
+    } else {
+      if (net_memory_throttle.load(std::memory_order_relaxed) == true) {
+        net_memory_throttle.store(false, std::memory_order_relaxed);
+        Dbg(dbg_ctl_server, "memory usage under limit - current rss: %" PRIu64 " memory limit: %" PRId64, rss, _memory_limit);
       }
     }
+
     return EVENT_CONT;
   }
 
 private:
   int64_t                     _memory_limit = 0;
-  struct rusage               _usage;
   Metrics::Gauge::AtomicType *memory_rss;
 };
 
@@ -577,7 +605,7 @@ init_memory_tracker(const char *config_var, RecDataT /* type ATS_UNUSED */, RecD
   if (config_var) {
     dump_mem_info_frequency = data.rec_int;
   } else {
-    dump_mem_info_frequency = REC_ConfigReadInteger("proxy.config.dump_mem_info_frequency");
+    dump_mem_info_frequency = RecGetRecordInt("proxy.config.dump_mem_info_frequency").value_or(0);
   }
 
   Dbg(dbg_ctl_tracker, "init_memory_tracker called [%d]", dump_mem_info_frequency);
@@ -597,7 +625,7 @@ init_memory_tracker(const char *config_var, RecDataT /* type ATS_UNUSED */, RecD
 void
 proxy_signal_handler(int signo, siginfo_t *info, void *ctx)
 {
-  if ((unsigned)signo < countof(signal_received)) {
+  if (static_cast<unsigned>(signo) < countof(signal_received)) {
     signal_received[signo] = true;
   }
 
@@ -710,19 +738,68 @@ initialize_records()
   // Define version info records
   //
   auto &version = AppVersionInfo::get_version();
-  RecRegisterStatString(RECT_PROCESS, "proxy.process.version.server.short", version.version(), RECP_NON_PERSISTENT);
-  RecRegisterStatString(RECT_PROCESS, "proxy.process.version.server.long", version.full_version(), RECP_NON_PERSISTENT);
-  RecRegisterStatString(RECT_PROCESS, "proxy.process.version.server.build_number", version.build_number(), RECP_NON_PERSISTENT);
-  RecRegisterStatString(RECT_PROCESS, "proxy.process.version.server.build_time", version.build_time(), RECP_NON_PERSISTENT);
-  RecRegisterStatString(RECT_PROCESS, "proxy.process.version.server.build_date", version.build_date(), RECP_NON_PERSISTENT);
-  RecRegisterStatString(RECT_PROCESS, "proxy.process.version.server.build_machine", version.build_machine(), RECP_NON_PERSISTENT);
-  RecRegisterStatString(RECT_PROCESS, "proxy.process.version.server.build_person", version.build_person(), RECP_NON_PERSISTENT);
+  ts::Metrics::StaticString::createString("proxy.process.version.server.short", version.version());
+  ts::Metrics::StaticString::createString("proxy.process.version.server.long", version.full_version());
+  ts::Metrics::StaticString::createString("proxy.process.version.server.build_number", version.build_number());
+  ts::Metrics::StaticString::createString("proxy.process.version.server.build_time", version.build_time());
+  ts::Metrics::StaticString::createString("proxy.process.version.server.build_date", version.build_date());
+  ts::Metrics::StaticString::createString("proxy.process.version.server.build_machine", version.build_machine());
+  ts::Metrics::StaticString::createString("proxy.process.version.server.build_person", version.build_person());
 }
 
+// register_config_files
+//
+// Registration point for records.yaml and static (non-reloadable) config files.
+//
+// Most reloadable config files (ip_allow, sni, logging, etc.) register
+// themselves via ConfigRegistry::register_config() in their own modules
+// (IPAllow.cc, SSLClientCoordinator.cc, LogConfig.cc, etc.).
+//
+// records.yaml is special:
+//   - It is first read at startup inside RecCoreInit() (src/records/RecCore.cc),
+//     which is called through RecProcessInit() → initialize_records() well before
+//     this function.
+//   - On reload (file change detected by FileManager), process_config_update() in
+//     FileManager.cc delegates to ConfigRegistry::execute_reload("records"), which
+//     invokes the handler below.
+//   - The handler calls RecReadYamlConfigFile() (src/records/P_RecCore.cc), the same
+//     function used at startup, to re-parse the file.
+//
+// Static/non-reloadable files (storage.config, socks.config, volume.config,
+// plugin.config, jsonrpc.yaml) are registered via register_static_file() for
+// inventory purposes (filemanager.get_files_registry RPC endpoint and future work).
+//
 void
-initialize_file_manager()
+register_config_files()
 {
-  initializeRegistry();
+  using namespace config;
+  auto &reg = ConfigRegistry::Get_Instance();
+
+  // records.yaml — reloadable.
+  // First read happens at startup in RecCoreInit() (src/records/RecCore.cc:244).
+  // This handler is only invoked on runtime reload via ConfigRegistry::execute_reload("records").
+  reg.register_config(
+    "records", ts::filename::RECORDS, ts::filename::RECORDS,
+    [](ConfigContext ctx) {
+      if (auto zret = RecReadYamlConfigFile(); zret) {
+        RecConfigWarnIfUnregistered(ctx);
+      } else {
+        ctx.log("{}", zret);
+        if (zret.severity() >= ERRATA_ERROR) {
+          CfgLoadFail(ctx, "Failed to reload %s", ts::filename::RECORDS);
+          return;
+        }
+      }
+      CfgLoadComplete(ctx, "%s finished loading", ts::filename::RECORDS);
+    },
+    ConfigSource::FileOnly);
+
+  // Static (non-reloadable) files only.
+  reg.register_static_file("storage", ts::filename::STORAGE, {}, true);
+  reg.register_static_file("socks", ts::filename::SOCKS, "proxy.config.socks.socks_config_file");
+  reg.register_static_file("volume", ts::filename::VOLUME);
+  reg.register_static_file("plugin", ts::filename::PLUGIN);
+  reg.register_static_file("jsonrpc", ts::filename::JSONRPC, "proxy.config.jsonrpc.filename");
 }
 
 std::tuple<bool, std::string>
@@ -747,7 +824,7 @@ initialize_jsonrpc_server()
     // jsonrpcServer object.
     ink_assert(jsonrpcServer == nullptr);
     std::string msg;
-    return {false, swoc::bwprint(msg, "Server failed: '{}'", ex.what())};
+    return {false, swoc::bwprint(msg, "Error: '{}'", ex.what())};
   }
   // Register admin handlers.
   rpc::admin::register_admin_jsonrpc_handlers();
@@ -770,7 +847,7 @@ cmd_list(char * /* cmd ATS_UNUSED */)
   // show hostdb size
 
   int h_size = 120000;
-  REC_ReadConfigInteger(h_size, "proxy.config.hostdb.size");
+  h_size     = RecGetRecordInt("proxy.config.hostdb.size").value_or(0);
   printf("Host Database size:\t%d\n", h_size);
 
   // show cache config information....
@@ -823,6 +900,10 @@ CB_After_Cache_Init()
   start = ink_atomic_swap(&delay_listen_for_cache, -1);
   emit_fully_initialized_message();
 
+  // Initialize volume_host_rec for any remap rules with @volume= directives
+  // that were deferred during startup because cache wasn't ready yet
+  init_remap_volume_host_records();
+
   if (1 == start) {
     // The delay_listen_for_cache value was 1, therefore the main function
     // delayed the call to start_HttpProxyServer until we got here. We must
@@ -848,10 +929,10 @@ CB_After_Cache_Init()
 void
 CB_cmd_cache_clear()
 {
-  if (cacheProcessor.IsCacheEnabled() == CACHE_INITIALIZED) {
+  if (cacheProcessor.IsCacheEnabled() == CacheInitState::INITIALIZED) {
     Note("CLEAR, succeeded");
     ::exit(0);
-  } else if (cacheProcessor.IsCacheEnabled() == CACHE_INIT_FAILED) {
+  } else if (cacheProcessor.IsCacheEnabled() == CacheInitState::FAILED) {
     Note("unable to open Cache, CLEAR failed");
     ::exit(1);
   }
@@ -861,7 +942,7 @@ void
 CB_cmd_cache_check()
 {
   int res = 0;
-  if (cacheProcessor.IsCacheEnabled() == CACHE_INITIALIZED) {
+  if (cacheProcessor.IsCacheEnabled() == CacheInitState::INITIALIZED) {
     res = cacheProcessor.dir_check(false) < 0 || res;
     cacheProcessor.stop();
     const char *n = "CHECK";
@@ -873,7 +954,7 @@ CB_cmd_cache_check()
       printf("\n%s succeeded\n", n);
       ::exit(0);
     }
-  } else if (cacheProcessor.IsCacheEnabled() == CACHE_INIT_FAILED) {
+  } else if (cacheProcessor.IsCacheEnabled() == CacheInitState::FAILED) {
     Note("unable to open Cache, Check failed");
     ::exit(1);
   }
@@ -914,30 +995,7 @@ cmd_clear(char *cmd)
   Note("CLEAR");
 
   bool c_all   = !strcmp(cmd, "clear");
-  bool c_hdb   = !strcmp(cmd, "clear_hostdb");
   bool c_cache = !strcmp(cmd, "clear_cache");
-
-  if (c_all || c_hdb) {
-    std::string rundir(RecConfigReadRuntimeDir());
-    std::string config(Layout::relative_to(rundir, "hostdb.config"));
-
-    Note("Clearing HostDB Configuration");
-    if (unlink(config.c_str()) < 0) {
-      Note("unable to unlink %s", config.c_str());
-    }
-  }
-
-  if (c_hdb || c_all) {
-    Note("Clearing Host Database");
-    if (hostDBProcessor.cache()->start(PROCESSOR_RECONFIGURE) < 0) {
-      Note("unable to open Host Database, CLEAR failed");
-      return CMD_FAILED;
-    }
-    hostDBProcessor.cache()->refcountcache->clear();
-    if (c_hdb) {
-      return CMD_OK;
-    }
-  }
 
   if (c_all || c_cache) {
     Note("Clearing Cache");
@@ -985,7 +1043,7 @@ cmd_verify(char * /* cmd ATS_UNUSED */)
     fprintf(stderr, "INFO: Successfully loaded %s\n\n", ts::filename::REMAP);
   }
 
-  if (auto ret = RecReadYamlConfigFile(); !ret.empty()) {
+  if (auto ret = RecReadYamlConfigFile(); !ret) {
     exitStatus |= (1 << 1);
     fprintf(stderr, "ERROR: Failed to load %s, exitStatus %d\n\n", ts::filename::RECORDS, exitStatus);
   } else {
@@ -1274,7 +1332,7 @@ check_fd_limit()
 {
   int check_throttle = -1;
   int fds_limit      = static_cast<int>(ink_get_fds_limit());
-  REC_ReadConfigInteger(check_throttle, "proxy.config.net.connections_throttle");
+  check_throttle     = RecGetRecordInt("proxy.config.net.connections_throttle").value_or(0);
   if (check_throttle > fds_limit - THROTTLE_FD_HEADROOM) {
     int new_fds_throttle = fds_limit - THROTTLE_FD_HEADROOM;
     if (new_fds_throttle < 1) {
@@ -1358,17 +1416,16 @@ set_core_size(const char * /* name ATS_UNUSED */, RecDataT /* data_type ATS_UNUS
 void
 init_core_size()
 {
-  bool   found;
-  RecInt coreSize;
-  found = (RecGetRecordInt("proxy.config.core_limit", &coreSize) == REC_ERR_OKAY);
+  auto coreSize{RecGetRecordInt("proxy.config.core_limit")};
+  auto found{coreSize.has_value()};
 
-  if (found == false) {
+  if (!found) {
     Warning("Unable to determine core limit");
   } else {
     RecData rec_temp;
-    rec_temp.rec_int = coreSize;
+    rec_temp.rec_int = coreSize.value();
     set_core_size(nullptr, RECD_INT, rec_temp, nullptr);
-    found = (REC_RegisterConfigUpdateFunc("proxy.config.core_limit", set_core_size, nullptr) == REC_ERR_OKAY);
+    found = (RecRegisterConfigUpdateCb("proxy.config.core_limit", set_core_size, nullptr) == REC_ERR_OKAY);
 
     ink_assert(found);
   }
@@ -1385,7 +1442,9 @@ adjust_sys_settings()
   if (maxfiles != RLIM_INFINITY) {
     float file_max_pct = 0.9;
 
-    REC_ReadConfigFloat(file_max_pct, "proxy.config.system.file_max_pct");
+    if (auto tmp{RecGetRecordFloat("proxy.config.system.file_max_pct")}; tmp) {
+      file_max_pct = tmp.value();
+    }
     if (file_max_pct > 1.0) {
       file_max_pct = 1.0;
     }
@@ -1398,7 +1457,7 @@ adjust_sys_settings()
     }
   }
 
-  REC_ReadConfigInteger(cfg_fds_throttle, "proxy.config.net.connections_throttle");
+  cfg_fds_throttle = RecGetRecordInt("proxy.config.net.connections_throttle").value_or(0);
 
   if (getrlimit(RLIMIT_NOFILE, &lim) == 0) {
     if (cfg_fds_throttle > static_cast<int>(lim.rlim_cur - THROTTLE_FD_HEADROOM)) {
@@ -1540,14 +1599,9 @@ struct ShowStats : public Continuation {
 void
 syslog_log_configure()
 {
-  bool  found        = false;
-  char  sys_var[]    = "proxy.config.syslog_facility";
-  char *facility_str = REC_readString(sys_var, &found);
-
-  if (found) {
-    int facility = facility_string_to_int(facility_str);
-
-    ats_free(facility_str);
+  char sys_var[] = "proxy.config.syslog_facility";
+  if (auto facility_str{RecGetRecordStringAlloc(sys_var)}; facility_str) {
+    int facility = facility_string_to_int(ats_as_c_str(facility_str));
     if (facility < 0) {
       syslog(LOG_WARNING, "Bad syslog facility in %s. Keeping syslog at LOG_DAEMON", ts::filename::RECORDS);
     } else {
@@ -1580,7 +1634,7 @@ struct RegressionCont : public Continuation {
     (void)event;
     (void)e;
     int res = 0;
-    if (!initialized && (cacheProcessor.IsCacheEnabled() != CACHE_INITIALIZED)) {
+    if (!initialized && (cacheProcessor.IsCacheEnabled() != CacheInitState::INITIALIZED)) {
       printf("Regression waiting for the cache to be ready... %d\n", ++waits);
       return EVENT_CONT;
     }
@@ -1639,13 +1693,13 @@ adjust_num_of_net_threads(int nthreads)
   int   nth_auto_config    = 1;
   int   num_of_threads_tmp = 1;
 
-  REC_ReadConfigInteger(nth_auto_config, "proxy.config.exec_thread.autoconfig.enabled");
+  nth_auto_config = RecGetRecordInt("proxy.config.exec_thread.autoconfig.enabled").value_or(0);
 
   Dbg(dbg_ctl_threads, "initial number of net threads: %d", nthreads);
   Dbg(dbg_ctl_threads, "net threads auto-configuration: %s", nth_auto_config ? "enabled" : "disabled");
 
   if (!nth_auto_config) {
-    REC_ReadConfigInteger(num_of_threads_tmp, "proxy.config.exec_thread.limit");
+    num_of_threads_tmp = RecGetRecordInt("proxy.config.exec_thread.limit").value_or(0);
 
     if (num_of_threads_tmp <= 0) {
       num_of_threads_tmp = 1;
@@ -1656,7 +1710,9 @@ adjust_num_of_net_threads(int nthreads)
     nthreads = num_of_threads_tmp;
   } else { /* autoconfig is enabled */
     num_of_threads_tmp = nthreads;
-    REC_ReadConfigFloat(autoconfig_scale, "proxy.config.exec_thread.autoconfig.scale");
+    if (auto tmp{RecGetRecordFloat("proxy.config.exec_thread.autoconfig.scale")}; tmp) {
+      autoconfig_scale = tmp.value();
+    }
     num_of_threads_tmp = static_cast<int>(static_cast<float>(num_of_threads_tmp) * autoconfig_scale);
 
     if (unlikely(num_of_threads_tmp > MAX_EVENT_THREADS)) {
@@ -1685,13 +1741,11 @@ void
 change_uid_gid(const char *user)
 {
 #if !TS_USE_POSIX_CAP
-  RecInt enabled;
-
-  if (RecGetRecordInt("proxy.config.ssl.cert.load_elevated", &enabled) == REC_ERR_OKAY && enabled) {
+  if (auto enabled{RecGetRecordInt("proxy.config.ssl.cert.load_elevated")}; enabled && enabled.value()) {
     Warning("ignoring proxy.config.ssl.cert.load_elevated because Traffic Server was built without POSIX capabilities support");
   }
 
-  if (RecGetRecordInt("proxy.config.plugin.load_elevated", &enabled) == REC_ERR_OKAY && enabled) {
+  if (auto enabled{RecGetRecordInt("proxy.config.plugin.load_elevated")}; enabled && enabled.value()) {
     Warning("ignoring proxy.config.plugin.load_elevated because Traffic Server was built without POSIX capabilities support");
   }
 #endif /* TS_USE_POSIX_CAP */
@@ -1722,6 +1776,83 @@ change_uid_gid(const char *user)
   }
 #endif
 }
+
+#if !TS_USE_POSIX_CAP
+/**
+ * Recursively chown a directory and all its contents to the given uid/gid.
+ * Uses lchown() to avoid following symlinks.
+ */
+static void
+chown_dir_recursive(const char *dir, uid_t uid, gid_t gid)
+{
+  if (lchown(dir, uid, gid) != 0) {
+    Warning("chown_dir_recursive: failed to chown '%s': %s", dir, strerror(errno));
+  }
+
+  std::error_code ec;
+
+  for (const auto &entry : std::filesystem::recursive_directory_iterator(dir, ec)) {
+    if (lchown(entry.path().c_str(), uid, gid) != 0) {
+      Warning("chown_dir_recursive: failed to chown '%s': %s", entry.path().c_str(), strerror(errno));
+    }
+  }
+
+  if (ec) {
+    Warning("chown_dir_recursive: error iterating '%s': %s", dir, ec.message().c_str());
+  }
+}
+
+/**
+ * On systems without POSIX capabilities, privilege is dropped late — after
+ * initialization has already created files and directories as root. This
+ * causes runtime operations (plugin reloads, log rotation) to fail because
+ * the now-unprivileged process can't write to root-owned paths. Fix this by
+ * chowning affected directories to the target user before dropping privileges.
+ */
+static void
+chown_owned_dirs(const char *user)
+{
+  if (getuid() != 0 && geteuid() != 0) {
+    return;
+  }
+
+  struct passwd *pwd;
+  struct passwd  pbuf;
+  unsigned       pw_bufsize = 4096;
+#if defined(_SC_GETPW_R_SIZE_MAX)
+  long pw_size = sysconf(_SC_GETPW_R_SIZE_MAX);
+
+  if (pw_size > 0) {
+    pw_bufsize = static_cast<unsigned>(pw_size);
+  }
+#endif
+  char buf[pw_bufsize];
+
+  if (*user == '#') {
+    uid_t uid = static_cast<uid_t>(atoi(&user[1]));
+    if (getpwuid_r(uid, &pbuf, buf, sizeof(buf), &pwd) != 0 || pwd == nullptr) {
+      Warning("chown_owned_dirs: cannot resolve uid %ld", static_cast<long>(uid));
+      return;
+    }
+  } else {
+    if (getpwnam_r(user, &pbuf, buf, sizeof(buf), &pwd) != 0 || pwd == nullptr) {
+      Warning("chown_owned_dirs: cannot resolve user '%s'", user);
+      return;
+    }
+  }
+
+  std::string rundir(RecConfigReadRuntimeDir());
+  std::string logdir(RecConfigReadLogDir());
+
+  if (!rundir.empty()) {
+    chown_dir_recursive(rundir.c_str(), pwd->pw_uid, pwd->pw_gid);
+  }
+
+  if (!logdir.empty()) {
+    chown_dir_recursive(logdir.c_str(), pwd->pw_uid, pwd->pw_gid);
+  }
+}
+#endif // !TS_USE_POSIX_CAP
 
 /*
  * Binds stdout and stderr to files specified by the parameters
@@ -1774,11 +1905,11 @@ configure_io_uring()
   RecInt aio_io_uring_wq_bounded    = cfg.wq_bounded;
   RecInt aio_io_uring_wq_unbounded  = cfg.wq_unbounded;
 
-  REC_ReadConfigInteger(aio_io_uring_queue_entries, "proxy.config.io_uring.entries");
-  REC_ReadConfigInteger(aio_io_uring_sq_poll_ms, "proxy.config.io_uring.sq_poll_ms");
-  REC_ReadConfigInteger(aio_io_uring_attach_wq, "proxy.config.io_uring.attach_wq");
-  REC_ReadConfigInteger(aio_io_uring_wq_bounded, "proxy.config.io_uring.wq_workers_bounded");
-  REC_ReadConfigInteger(aio_io_uring_wq_unbounded, "proxy.config.io_uring.wq_workers_unbounded");
+  aio_io_uring_queue_entries = RecGetRecordInt("proxy.config.io_uring.entries").value_or(0);
+  aio_io_uring_sq_poll_ms    = RecGetRecordInt("proxy.config.io_uring.sq_poll_ms").value_or(0);
+  aio_io_uring_attach_wq     = RecGetRecordInt("proxy.config.io_uring.attach_wq").value_or(0);
+  aio_io_uring_wq_bounded    = RecGetRecordInt("proxy.config.io_uring.wq_workers_bounded").value_or(0);
+  aio_io_uring_wq_unbounded  = RecGetRecordInt("proxy.config.io_uring.wq_workers_unbounded").value_or(0);
 
   cfg.queue_entries = aio_io_uring_queue_entries;
   cfg.sq_poll_ms    = aio_io_uring_sq_poll_ms;
@@ -1810,9 +1941,6 @@ main(int /* argc ATS_UNUSED */, const char **argv)
 
   // Override default swoc::Errata settings.
   Initialize_Errata_Settings();
-
-  pcre_malloc = ats_malloc;
-  pcre_free   = ats_free;
 
   // Define the version info
   auto &version = AppVersionInfo::setup_version("traffic_server");
@@ -1886,8 +2014,8 @@ main(int /* argc ATS_UNUSED */, const char **argv)
   // Records init
   initialize_records();
 
-  // Initialize file manager for TS.
-  initialize_file_manager();
+  // Register  non reloadable config files and records.yaml.
+  register_config_files();
 
   // Set the core limit for the process
   init_core_size();
@@ -1916,24 +2044,24 @@ main(int /* argc ATS_UNUSED */, const char **argv)
 
   // init huge pages
   int enabled;
-  REC_ReadConfigInteger(enabled, "proxy.config.allocator.hugepages");
+  enabled = RecGetRecordInt("proxy.config.allocator.hugepages").value_or(0);
   ats_hugepage_init(enabled);
   Dbg(dbg_ctl_hugepages, "ats_pagesize reporting %zu", ats_pagesize());
   Dbg(dbg_ctl_hugepages, "ats_hugepage_size reporting %zu", ats_hugepage_size());
 
   if (!num_accept_threads) {
-    REC_ReadConfigInteger(num_accept_threads, "proxy.config.accept_threads");
+    num_accept_threads = RecGetRecordInt("proxy.config.accept_threads").value_or(0);
   }
 
   if (!num_task_threads) {
-    REC_ReadConfigInteger(num_task_threads, "proxy.config.task_threads");
+    num_task_threads = RecGetRecordInt("proxy.config.task_threads").value_or(0);
   }
 
   ats_scoped_str user(MAX_LOGIN + 1);
+  *user = '\0';
+  auto user_view{RecGetRecordString("proxy.config.admin.user_id", user, MAX_LOGIN)};
 
-  *user        = '\0';
-  admin_user_p = ((REC_ERR_OKAY == REC_ReadConfigString(user, "proxy.config.admin.user_id", MAX_LOGIN)) && (*user != '\0') &&
-                  (0 != strcmp(user, "#-1")));
+  admin_user_p = (user_view && !user_view.value().empty() && user_view.value() != "#-1"sv);
 
   // Set up crash logging. We need to do this while we are still privileged so that the crash
   // logging helper runs as root. Don't bother setting up a crash logger if we are going into
@@ -1976,7 +2104,7 @@ main(int /* argc ATS_UNUSED */, const char **argv)
   main_thread->set_specific();
 
   // Re-initialize diagsConfig based on records.yaml configuration
-  REC_ReadConfigString(diags_log_filename, "proxy.config.diags.logfile.filename", sizeof(diags_log_filename));
+  RecGetRecordString("proxy.config.diags.logfile.filename", diags_log_filename, sizeof(diags_log_filename));
   if (strnlen(diags_log_filename, sizeof(diags_log_filename)) == 0) {
     strncpy(diags_log_filename, DEFAULT_DIAGS_LOG_FILENAME, sizeof(diags_log_filename));
   }
@@ -1999,7 +2127,7 @@ main(int /* argc ATS_UNUSED */, const char **argv)
 // Check if we should do mlockall()
 #if defined(MCL_FUTURE)
   int mlock_flags = 0;
-  REC_ReadConfigInteger(mlock_flags, "proxy.config.mlock_enabled");
+  mlock_flags     = RecGetRecordInt("proxy.config.mlock_enabled").value_or(0);
 
   if (mlock_flags == 2) {
     if (0 != mlockall(MCL_CURRENT | MCL_FUTURE)) {
@@ -2012,12 +2140,15 @@ main(int /* argc ATS_UNUSED */, const char **argv)
 
   // Pick the system clock to choose, likely only on Linux. See <linux/time.h>.
   extern int gSystemClock; // 0 == CLOCK_REALTIME, the default
-  REC_ReadConfigInteger(gSystemClock, "proxy.config.system_clock");
+  gSystemClock = RecGetRecordInt("proxy.config.system_clock").value_or(0);
 
   if (!command_flag) { // No need if we are going into command mode.
     // JSONRPC server and handlers
     if (auto &&[ok, msg] = initialize_jsonrpc_server(); !ok) {
-      Warning("JSONRPC server could not be started.\n  Why?: '%s' ... Continuing without it.", msg.c_str());
+      fprintf(stderr,
+              "[ERROR] JSONRPC server could not be started because: '%s', ATS will start without it, but traffic_ctl will not be "
+              "available.\n",
+              msg.c_str());
     }
   }
 
@@ -2047,19 +2178,20 @@ main(int /* argc ATS_UNUSED */, const char **argv)
   } else if (HttpConfig::m_master.inbound.has_ip6()) {
     machine_addr.assign(HttpConfig::m_master.inbound.ip6());
   }
-  char *hostname = REC_ConfigReadString("proxy.config.log.hostname");
-  if (hostname != nullptr && std::string_view(hostname) == "localhost") {
-    // The default value was used. Let Machine::init derive the hostname.
-    ats_free(hostname);
-    hostname = nullptr;
+
+  {
+    auto rec_str{RecGetRecordStringAlloc("proxy.config.log.hostname")};
+    auto hostname{ats_as_c_str(rec_str)};
+    if (hostname != nullptr && std::string_view(hostname) == "localhost"sv) {
+      // The default value was used. Let Machine::init derive the hostname.
+      hostname = nullptr;
+    }
+    Machine::init(hostname, &machine_addr.sa);
   }
-  Machine::init(hostname, &machine_addr.sa);
-  ats_free(hostname);
 
-  RecRegisterStatString(RECT_PROCESS, "proxy.process.version.server.uuid", (char *)Machine::instance()->process_uuid.getString(),
-                        RECP_NON_PERSISTENT);
+  ts::Metrics::StaticString::createString("proxy.process.version.server.uuid", Machine::instance()->process_uuid.getString());
 
-  REC_ReadConfigInteger(res_track_memory, "proxy.config.res_track_memory");
+  res_track_memory = RecGetRecordInt("proxy.config.res_track_memory").value_or(0);
 
   init_http_header();
   ts_session_protocol_well_known_name_indices_init();
@@ -2068,14 +2200,13 @@ main(int /* argc ATS_UNUSED */, const char **argv)
   check_fd_limit();
 
 // Alter the frequencies at which the update threads will trigger
-#define SET_INTERVAL(scope, name, var)                    \
-  do {                                                    \
-    RecInt tmpint;                                        \
-    Dbg(dbg_ctl_statsproc, "Looking for %s", name);       \
-    if (RecGetRecordInt(name, &tmpint) == REC_ERR_OKAY) { \
-      Dbg(dbg_ctl_statsproc, "Found %s", name);           \
-      scope##_set_##var(tmpint);                          \
-    }                                                     \
+#define SET_INTERVAL(scope, name, var)                \
+  do {                                                \
+    Dbg(dbg_ctl_statsproc, "Looking for %s", name);   \
+    if (auto tmpint{RecGetRecordInt(name)}; tmpint) { \
+      Dbg(dbg_ctl_statsproc, "Found %s", name);       \
+      scope##_set_##var(tmpint.value());              \
+    }                                                 \
   } while (0)
   SET_INTERVAL(RecProcess, "proxy.config.config_update_interval_ms", config_update_interval_ms);
   SET_INTERVAL(RecProcess, "proxy.config.raw_stat_sync_interval_ms", raw_stat_sync_interval_ms);
@@ -2086,14 +2217,14 @@ main(int /* argc ATS_UNUSED */, const char **argv)
   num_of_net_threads = adjust_num_of_net_threads(num_of_net_threads);
 
   size_t stacksize;
-  REC_ReadConfigInteger(stacksize, "proxy.config.thread.default.stacksize");
+  stacksize = RecGetRecordInt("proxy.config.thread.default.stacksize").value_or(0);
 
   // This has some special semantics, in that providing this configuration on
   // command line has higher priority than what is set in records.yaml.
   if (-1 != poll_timeout) {
     EThread::default_wait_interval_ms = poll_timeout;
   } else {
-    REC_ReadConfigInteger(EThread::default_wait_interval_ms, "proxy.config.net.poll_timeout");
+    EThread::default_wait_interval_ms = RecGetRecordInt("proxy.config.net.poll_timeout").value_or(0);
   }
 
   // This shouldn't happen, but lets make sure we run somewhat reasonable.
@@ -2101,7 +2232,7 @@ main(int /* argc ATS_UNUSED */, const char **argv)
     EThread::default_wait_interval_ms = 10; // Default value for all platform.
   }
 
-  REC_ReadConfigInteger(thread_max_heartbeat_mseconds, "proxy.config.thread.max_heartbeat_mseconds");
+  thread_max_heartbeat_mseconds = RecGetRecordInt("proxy.config.thread.max_heartbeat_mseconds").value_or(0);
 
 #if TS_USE_LINUX_IO_URING
   configure_io_uring();
@@ -2154,17 +2285,32 @@ main(int /* argc ATS_UNUSED */, const char **argv)
 
   eventProcessor.schedule_every(new SignalContinuation, HRTIME_MSECOND * 500, ET_CALL);
   eventProcessor.schedule_every(new DiagsLogContinuation, HRTIME_SECOND, ET_TASK);
-  eventProcessor.schedule_every(new MemoryLimit, HRTIME_SECOND * 10, ET_TASK);
-  REC_RegisterConfigUpdateFunc("proxy.config.dump_mem_info_frequency", init_memory_tracker, nullptr);
+  // Only monitor RSS and enforce the memory limit when the feature is enabled.
+  // proxy.config.memory.max_usage requires a restart to change, so this gate is
+  // stable for the life of the process. This also avoids reading RSS and
+  // publishing the memory.rss gauge when the feature is off.
+  if (RecGetRecordInt("proxy.config.memory.max_usage").value_or(0) > 0) {
+    eventProcessor.schedule_every(new MemoryLimit, HRTIME_SECOND * 10, ET_TASK);
+  }
+  RecRegisterConfigUpdateCb("proxy.config.dump_mem_info_frequency", init_memory_tracker, nullptr);
   init_memory_tracker(nullptr, RECD_NULL, RecData(), nullptr);
 
-  char *p = REC_ConfigReadString("proxy.config.diags.debug.client_ip");
-  if (p) {
-    // Translate string to IpAddr
-    set_debug_ip(p);
-    ats_free(p);
+  // Start the watchdog
+  int watchdog_timeout_ms = RecGetRecordInt("proxy.config.exec_thread.watchdog.timeout_ms").value_or(0);
+  if (watchdog_timeout_ms > 0) {
+    watchdog = std::make_unique<Watchdog::Monitor>(eventProcessor.thread_group[ET_NET]._thread,
+                                                   static_cast<size_t>(eventProcessor.thread_group[ET_NET]._count),
+                                                   std::chrono::milliseconds{watchdog_timeout_ms});
   }
-  REC_RegisterConfigUpdateFunc("proxy.config.diags.debug.client_ip", update_debug_client_ip, nullptr);
+
+  {
+    auto s{RecGetRecordStringAlloc("proxy.config.diags.debug.client_ip")};
+    if (auto p{ats_as_c_str(s)}; p) {
+      // Translate string to IpAddr
+      set_debug_ip(p);
+    }
+  }
+  RecRegisterConfigUpdateCb("proxy.config.diags.debug.client_ip", update_debug_client_ip, nullptr);
 
   // log initialization moved down
 
@@ -2220,9 +2366,7 @@ main(int /* argc ATS_UNUSED */, const char **argv)
 
     dnsProcessor.start(0, stacksize);
 
-    if ((auto_clear_hostdb_flag ? hostDBProcessor.clear_and_start() : hostDBProcessor.start()) < 0) {
-      Warning("bad hostdb or storage configuration, hostdb disabled");
-    }
+    hostDBProcessor.start();
 
     // initialize logging (after event and net processor)
     Log::init();
@@ -2240,6 +2384,16 @@ main(int /* argc ATS_UNUSED */, const char **argv)
       pluginInitCheck.notify_one();
     }
 
+    // Give plugins a chance to customize log fields
+    APIHook *hook = g_lifecycle_hooks->get(TS_LIFECYCLE_LOG_INITIALIZED_HOOK);
+    while (hook) {
+      hook->invoke(TS_EVENT_LIFECYCLE_LOG_INITIALIZED, nullptr);
+      hook = hook->next();
+    }
+
+    // Log config needs to be loaded after the custom field registration
+    Log::load_config();
+
     if (IpAllow::has_no_rules()) {
       Error("No ip_allow.yaml entries found.  All requests will be denied!");
     }
@@ -2250,13 +2404,13 @@ main(int /* argc ATS_UNUSED */, const char **argv)
 #if TS_USE_QUIC == 1
     quic_NetProcessor.start(-1, stacksize);
 #endif
-    FileManager::instance().registerConfigPluginCallbacks(global_config_cbs);
+    FileManager::instance().registerConfigPluginCallbacks([&]() { global_config_cbs->invoke(); });
     cacheProcessor.afterInitCallbackSet(&CB_After_Cache_Init);
     cacheProcessor.start();
 
     // UDP net-threads are turned off by default.
     if (!num_of_udp_threads) {
-      REC_ReadConfigInteger(num_of_udp_threads, "proxy.config.udp.threads");
+      num_of_udp_threads = RecGetRecordInt("proxy.config.udp.threads").value_or(0);
     }
 
     udpNet.register_event_type();
@@ -2281,7 +2435,7 @@ main(int /* argc ATS_UNUSED */, const char **argv)
     transformProcessor.start();
 
     int http_enabled = 1;
-    REC_ReadConfigInteger(http_enabled, "proxy.config.http.enabled");
+    http_enabled     = RecGetRecordInt("proxy.config.http.enabled").value_or(0);
 
     if (http_enabled) {
       // call the ready hooks before we start accepting connections.
@@ -2292,7 +2446,7 @@ main(int /* argc ATS_UNUSED */, const char **argv)
       }
 
       int delay_p = 0;
-      REC_ReadConfigInteger(delay_p, "proxy.config.http.wait_for_cache");
+      delay_p     = RecGetRecordInt("proxy.config.http.wait_for_cache").value_or(0);
 
       // Check the condition variable.
       {
@@ -2349,6 +2503,7 @@ main(int /* argc ATS_UNUSED */, const char **argv)
 
 #if !TS_USE_POSIX_CAP
   if (admin_user_p) {
+    chown_owned_dirs(user);
     change_uid_gid(user);
   }
 #endif

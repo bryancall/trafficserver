@@ -91,18 +91,18 @@ public:
   };
 
 private:
-  char    *_filename;             // the name of the meta file
-  time_t   _creation_time;        // file creation time
-  uint64_t _log_object_signature; // log object signature
-  int      _flags;                // metainfo status flags
-  char     _buffer[BUF_SIZE];     // read/write buffer
+  char    *_filename{nullptr};       // the name of the meta file
+  time_t   _creation_time{0};        // file creation time
+  uint64_t _log_object_signature{0}; // log object signature
+  int      _flags{0};                // metainfo status flags
+  char     _buffer[BUF_SIZE];        // read/write buffer
 
   void _read_from_file();
   void _write_to_file();
   void _build_name(const char *filename);
 
 public:
-  BaseMetaInfo(const char *filename) : _flags(0)
+  BaseMetaInfo(const char *filename)
   {
     _build_name(filename);
     _read_from_file();
@@ -229,11 +229,11 @@ private:
   int timestamp_to_str(long timestamp, char *buf, int size);
 
   // member variables
-  ats_scoped_str m_name;
-  ats_scoped_str m_hostname;
-  bool           m_is_regfile    = false;
-  bool           m_is_init       = false;
-  BaseMetaInfo  *m_meta_info     = nullptr;
-  uint64_t       m_signature     = 0;
-  bool           m_has_signature = false;
+  ats_scoped_str                m_name;
+  ats_scoped_str                m_hostname;
+  bool                          m_is_regfile    = false;
+  bool                          m_is_init       = false;
+  std::unique_ptr<BaseMetaInfo> m_meta_info     = nullptr;
+  uint64_t                      m_signature     = 0;
+  bool                          m_has_signature = false;
 };

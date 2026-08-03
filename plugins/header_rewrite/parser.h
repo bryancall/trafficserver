@@ -24,15 +24,97 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <type_traits>
+#include <charconv>
+#include <optional>
+#include <limits>
+#include <memory>
 
 #include "ts/ts.h"
 #include "lulu.h"
+
+///////////////////////////////////////////////////////////////////////////////
+// Simple wrapper, for dealing with raw configurations, and the compiled
+// configurations.
+class HRW4UPipe : public std::streambuf
+{
+public:
+  explicit HRW4UPipe(FILE *pipe) : _pipe(pipe) { setg(_buffer, _buffer, _buffer); }
+
+  ~HRW4UPipe() override { close(); }
+
+  void
+  set_pid(pid_t pid)
+  {
+    _pid = pid;
+  }
+
+  int
+  exit_status() const
+  {
+    return _exit_code;
+  }
+
+  void
+  close()
+  {
+    if (_pipe) {
+      fclose(_pipe);
+      _pipe = nullptr;
+    }
+
+    if (_pid > 0) {
+      int status = -1;
+      waitpid(_pid, &status, 0);
+      if (WIFEXITED(status)) {
+        _exit_code = WEXITSTATUS(status);
+      } else if (WIFSIGNALED(status)) {
+        _exit_code = 128 + WTERMSIG(status);
+      } else {
+        _exit_code = -1;
+      }
+      _pid = -1;
+    }
+  }
+
+protected:
+  int
+  underflow() override
+  {
+    if (!_pipe) {
+      return traits_type::eof();
+    }
+
+    size_t n = fread(_buffer, 1, sizeof(_buffer), _pipe);
+    if (n == 0) {
+      return traits_type::eof();
+    }
+
+    setg(_buffer, _buffer, _buffer + n);
+    return traits_type::to_int_type(*gptr());
+  }
+
+private:
+  char  _buffer[65536];
+  FILE *_pipe      = nullptr;
+  pid_t _pid       = -1;
+  int   _exit_code = -1;
+};
+
+struct ConfReader {
+  std::unique_ptr<std::istream> stream;
+  std::shared_ptr<HRW4UPipe>    pipebuf;
+};
+
+std::optional<ConfReader> openConfig(const std::string &filename);
 
 ///////////////////////////////////////////////////////////////////////////////
 //
 class Parser
 {
 public:
+  enum class CondClause { OPER, COND, ELIF, ELSE, IF, ENDIF };
+
   Parser() = default; // No from/to URLs for this parser
   Parser(char *from_url, char *to_url) : _from_url(from_url), _to_url(to_url) {}
 
@@ -59,16 +141,40 @@ public:
     return _empty;
   }
 
+  CondClause
+  get_clause() const
+  {
+    return _clause;
+  }
+
   bool
   is_cond() const
   {
-    return _cond;
+    return _clause == CondClause::COND;
   }
 
   bool
   is_else() const
   {
-    return _else;
+    return _clause == CondClause::ELSE;
+  }
+
+  bool
+  is_elif() const
+  {
+    return _clause == CondClause::ELIF;
+  }
+
+  bool
+  is_if() const
+  {
+    return _clause == CondClause::IF;
+  }
+
+  bool
+  is_endif() const
+  {
+    return _clause == CondClause::ENDIF;
   }
 
   const std::string &
@@ -89,11 +195,21 @@ public:
     return _val;
   }
 
+  // Check if the modifier exists and consume it from the list.
   bool
-  mod_exist(const std::string &m) const
+  consume_mod(const std::string &m)
   {
-    return std::find(_mods.begin(), _mods.end(), m) != _mods.end();
+    auto it = std::find(_mods.begin(), _mods.end(), m);
+
+    if (it != _mods.end()) {
+      _mods.erase(it);
+      return true;
+    }
+    return false;
   }
+
+  // Validate that all modifiers were consumed; logs error and returns false if not
+  bool validate_mods() const;
 
   bool cond_is_hook(TSHttpHookID &hook) const;
 
@@ -105,11 +221,58 @@ public:
 
   bool parse_line(const std::string &original_line);
 
+  // We chose to have this take a std::string, since some of these conversions can not take a TextView easily
+  template <typename NumericT>
+  static NumericT
+  parseNumeric(const std::string &s)
+  {
+    if (s.size() == 0) {
+      return 0; // For the case where we have conditions that are "values".
+    }
+
+    try {
+      if constexpr (std::is_same_v<NumericT, int>) {
+        return std::stoi(s);
+      } else if constexpr (std::is_same_v<NumericT, long>) {
+        return std::stol(s);
+      } else if constexpr (std::is_same_v<NumericT, long long>) {
+        return std::stoll(s);
+      } else if constexpr (std::is_same_v<NumericT, int8_t> || std::is_same_v<NumericT, int16_t> ||
+                           std::is_same_v<NumericT, int32_t> || std::is_same_v<NumericT, int64_t>) {
+        long long val = std::stoll(s);
+        if (val < std::numeric_limits<NumericT>::min() || val > std::numeric_limits<NumericT>::max()) {
+          throw std::out_of_range("Value out of range for signed type");
+        }
+        return static_cast<NumericT>(val);
+      } else if constexpr (std::is_same_v<NumericT, unsigned long>) {
+        return std::stoul(s);
+      } else if constexpr (std::is_same_v<NumericT, unsigned long long>) {
+        return std::stoull(s);
+      } else if constexpr (std::is_same_v<NumericT, uint8_t> || std::is_same_v<NumericT, uint16_t> ||
+                           std::is_same_v<NumericT, uint32_t> || std::is_same_v<NumericT, uint64_t>) {
+        unsigned long long val = std::stoull(s);
+        if (val > std::numeric_limits<NumericT>::max()) {
+          throw std::out_of_range("Value out of range for unsigned type");
+        }
+        return static_cast<NumericT>(val);
+      } else if constexpr (std::is_same_v<NumericT, float>) {
+        return std::stof(s);
+      } else if constexpr (std::is_same_v<NumericT, double>) {
+        return std::stod(s);
+      } else if constexpr (std::is_same_v<NumericT, long double>) {
+        return std::stold(s);
+      } else {
+        static_assert(ALWAYS_FALSE_V<NumericT>, "Unsupported numeric type");
+      }
+    } catch (const std::exception &e) {
+      throw std::runtime_error("Failed to parse numeric value: \"" + s + "\"");
+    }
+  }
+
 private:
   bool preprocess(std::vector<std::string> tokens);
 
-  bool                     _cond     = false;
-  bool                     _else     = false;
+  CondClause               _clause   = CondClause::OPER;
   bool                     _empty    = false;
   char                    *_from_url = nullptr;
   char                    *_to_url   = nullptr;

@@ -27,6 +27,7 @@
 #include "SSLStats.h"
 #include "P_Net.h"
 #include "P_SSLUtils.h"
+#include "ts/ats_probe.h"
 #include "P_SSLNextProtocolSet.h"
 #include "P_SSLConfig.h"
 #include "P_SSLClientUtils.h"
@@ -183,7 +184,7 @@ debug_certificate_name(const char *msg, X509_NAME *name)
     long  len;
     char *ptr;
     len = BIO_get_mem_data(bio, &ptr);
-    Dbg(dbg_ctl_ssl, "%s %.*s", msg, (int)len, ptr);
+    Dbg(dbg_ctl_ssl, "%s %.*s", msg, static_cast<int>(len), ptr);
   }
 
   BIO_free(bio);
@@ -287,6 +288,9 @@ SSLNetVConnection::_ssl_read_from_net(int64_t &ret)
     Dbg(dbg_ctl_ssl, "bytes_read=%" PRId64, bytes_read);
 
     s->vio.ndone += bytes_read;
+    // Decrypted application bytes, to match write_bytes (also plaintext for TLS).
+    Metrics::Counter::increment(net_rsb.read_bytes, bytes_read);
+    Metrics::Counter::increment(net_rsb.read_bytes_count);
     this->netActivity();
 
     ret = bytes_read;
@@ -351,8 +355,6 @@ SSLNetVConnection::read_raw_data()
       r = total_read - rattempted + r;
     }
   }
-  Metrics::Counter::increment(net_rsb.read_bytes, r);
-  Metrics::Counter::increment(net_rsb.read_bytes_count);
 
   if (!this->haveCheckedProxyProtocol) {
     // The PROXY Protocol, by spec, is designed to require only the first TCP packet of bytes
@@ -512,7 +514,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
   // If the key renegotiation failed it's over, just signal the error and finish.
   if (sslClientRenegotiationAbort == true) {
     this->read.triggered = 0;
-    readSignalError(nh, -ENET_SSL_FAILED);
+    this->_readSignalError(nh, -ENET_SSL_FAILED);
     Dbg(dbg_ctl_ssl, "client renegotiation setting read signal error");
     return;
   }
@@ -534,9 +536,9 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
     int err = 0;
 
     if (get_context() == NET_VCONNECTION_OUT) {
-      ret = sslStartHandShake(SSL_EVENT_CLIENT, err);
+      ret = _sslStartHandShake(SSL_EVENT_CLIENT, err);
     } else {
-      ret = sslStartHandShake(SSL_EVENT_SERVER, err);
+      ret = _sslStartHandShake(SSL_EVENT_SERVER, err);
     }
     if (ret == SSL_RESTART) {
       // VC migrated into a new object
@@ -585,7 +587,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
     }
     if (ret == EVENT_ERROR) {
       this->read.triggered = 0;
-      readSignalError(nh, err);
+      this->_readSignalError(nh, err);
     } else if (ret == SSL_HANDSHAKE_WANT_READ || ret == SSL_HANDSHAKE_WANT_ACCEPT) {
       if (SSLConfigParams::ssl_handshake_timeout_in > 0) {
         double handshake_time = (static_cast<double>(ink_get_hrtime() - this->get_tls_handshake_begin_time()) / 1000000000);
@@ -595,7 +597,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
           Dbg(dbg_ctl_ssl, "ssl handshake for vc %p, expired, release the connection", this);
           read.triggered = 0;
           nh->read_ready_list.remove(this);
-          readSignalError(nh, ETIMEDOUT);
+          this->_readSignalError(nh, ETIMEDOUT);
           return;
         }
       }
@@ -659,6 +661,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
     ink_assert(bytes >= 0);
   } while ((ret == SSL_READ_READY && bytes == 0) || ret == SSL_READ_ERROR_NONE);
   ssl_read_errno = errno;
+  ATS_PROBE4(net_ssl_read, this->get_fd(), bytes, s->vio.ndone, ret);
 
   if (bytes > 0) {
     if (ret == SSL_READ_WOULD_BLOCK || ret == SSL_READ_READY) {
@@ -711,7 +714,7 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
     break;
   case SSL_READ_ERROR:
     this->read.triggered = 0;
-    readSignalError(nh, (ssl_read_errno) ? ssl_read_errno : -ENET_SSL_FAILED);
+    this->_readSignalError(nh, (ssl_read_errno) ? ssl_read_errno : -ENET_SSL_FAILED);
     Dbg(dbg_ctl_ssl, "read finished - read error");
     break;
   }
@@ -746,18 +749,18 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
 
   Dbg(dbg_ctl_ssl, "towrite=%" PRId64, towrite);
 
+  // SSL_write retries (WANT_WRITE/READ) must reuse the same address; thread_local gives the
+  // coalesce path a stable one. SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER is off.
+  static thread_local char gather_buf[SSL_MAX_TLS_RECORD_SIZE];
+
+  // Caller bounds towrite by read_avail(); asserting lets the loop skip an O(n) chain walk.
+  ink_assert(towrite <= buf.reader()->read_avail());
+
   ERR_clear_error();
   do {
-    // What is remaining left in the next block?
-    l                   = buf.reader()->block_read_avail();
-    char *current_block = buf.reader()->start();
+    IOBufferReader *reader = buf.reader();
 
-    // check if to amount to write exceeds that in this buffer
-    int64_t wavail = towrite - total_written;
-
-    if (l > wavail) {
-      l = wavail;
-    }
+    l = towrite - total_written;
 
     // TS-2365: If the SSL max record size is set and we have
     // more data than that, break this into smaller write
@@ -789,15 +792,29 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
       break;
     }
 
+    // Coalesce across blocks only when it fits one record; else write in place, capped to the block.
+    const char *write_block;
+    int64_t     block_avail = reader->block_read_avail();
+
+    if (block_avail < l && l <= static_cast<int64_t>(sizeof(gather_buf))) {
+      reader->memcpy(gather_buf, l, 0);
+      write_block = gather_buf;
+    } else {
+      if (l > block_avail) {
+        l = block_avail;
+      }
+      write_block = reader->start();
+    }
+
     try_to_write       = l;
     num_really_written = 0;
-    Dbg(dbg_ctl_v_ssl, "b=%p l=%" PRId64, current_block, l);
-    err = this->_ssl_write_buffer(current_block, l, num_really_written);
+    Dbg(dbg_ctl_v_ssl, "b=%p l=%" PRId64, write_block, l);
+    err = this->_ssl_write_buffer(write_block, l, num_really_written);
 
     // We wrote all that we thought we should
     if (num_really_written > 0) {
       total_written += num_really_written;
-      buf.reader()->consume(num_really_written);
+      reader->consume(num_really_written);
     }
 
     Dbg(dbg_ctl_ssl, "try_to_write=%" PRId64 " written=%" PRId64 " total_written=%" PRId64, try_to_write, num_really_written,
@@ -856,6 +873,8 @@ SSLNetVConnection::load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf
     } break;
     }
   }
+  ATS_PROBE5(net_ssl_write, this->get_fd(), total_written, write.vio.ndone + total_written, num_really_written,
+             static_cast<int>(err));
   return num_really_written;
 }
 
@@ -1001,6 +1020,12 @@ SSLNetVConnection::clear()
   }
 
   if (ssl != nullptr) {
+    // clear() runs from free() once per VC recycle, so this is the single chokepoint where a TLS
+    // connection's SSL object is torn down -- count it as one connection close here. Blind-tunnel
+    // conversions free their SSL earlier (before any data) and continue as a tunnel rather than a
+    // close, so by here ssl is already null for them and they are not counted (they are tracked by
+    // the tunnel metrics instead).
+    Metrics::Counter::increment(ssl_rsb.connections_closed);
     SSL_free(ssl);
     ssl = nullptr;
   }
@@ -1017,10 +1042,9 @@ SSLNetVConnection::clear()
   sslLastWriteTime            = 0;
   sslTotalBytesSent           = 0;
   sslClientRenegotiationAbort = false;
+  hookOpRequested             = SslVConnOp::SSL_HOOK_OP_DEFAULT;
 
-  hookOpRequested = SslVConnOp::SSL_HOOK_OP_DEFAULT;
   free_handshake_buffers();
-
   super::clear();
 }
 void
@@ -1085,7 +1109,7 @@ SSLNetVConnection::free_thread(EThread *t)
 }
 
 int
-SSLNetVConnection::sslStartHandShake(int event, int &err)
+SSLNetVConnection::_sslStartHandShake(int event, int &err)
 {
   if (TSSystemState::is_ssl_handshaking_stopped()) {
     Dbg(dbg_ctl_ssl, "Stopping handshake due to server shutting down.");
@@ -1308,9 +1332,6 @@ SSLNetVConnection::sslServerHandShakeEvent(int &err)
     // Will be checking for that flag not being set after
     // we get out of this callback, and then will shuffle
     // over the buffered handshake packets to the O.S.
-    return EVENT_DONE;
-  } else if (SslVConnOp::SSL_HOOK_OP_TERMINATE == hookOpRequested) {
-    sslHandshakeStatus = SSLHandshakeStatus::SSL_HANDSHAKE_DONE;
     return EVENT_DONE;
   }
 
@@ -1626,6 +1647,18 @@ SSLNetVConnection::sslClientHandShakeEvent(int &err)
     Metrics::Counter::increment(ssl_rsb.total_success_handshake_count_out);
 
     sslHandshakeStatus = SSLHandshakeStatus::SSL_HANDSHAKE_DONE;
+
+    // Record TLS handshake end time for outbound (origin) connections.
+    // Despite the name, sslClientHandShakeEvent() handles the *outbound* side
+    // where ATS acts as the TLS client connecting to the origin server.
+    // (The inbound/client-facing side is handled by sslServerHandShakeEvent(),
+    // where ATS acts as the TLS server.)
+    // The begin time is set when the handshake starts; we record the end time
+    // here so HttpSM can later copy both into milestones for logging.
+    if (this->get_tls_handshake_begin_time()) {
+      this->_record_tls_handshake_end_time();
+    }
+
     return EVENT_DONE;
 
   case SSL_ERROR_WANT_WRITE:
@@ -1880,6 +1913,68 @@ SSLNetVConnection::protocol_contains(std::string_view prefix) const
     retval = super::protocol_contains(prefix);
   }
   return retval;
+}
+
+bool
+SSLNetVConnection::_trackFirstHandshake()
+{
+  bool retval = this->get_tls_handshake_begin_time() == 0;
+  if (retval) {
+    this->_record_tls_handshake_begin_time();
+  }
+  return retval;
+}
+
+bool
+SSLNetVConnection::_isReadyToTransferData() const
+{
+  return getSSLHandShakeComplete();
+}
+
+void
+SSLNetVConnection::_beReadyToTransferData()
+{
+  if (this->_trackFirstHandshake()) {
+    // Eat the first write-ready.  Until the TLS handshake is complete,
+    // we should still be under the connect timeout and shouldn't bother
+    // the state machine until the TLS handshake is complete
+    this->write.triggered = 0;
+    nh->write_ready_list.remove(this);
+  }
+
+  int err{0}, ret{0};
+
+  if (this->get_context() == NET_VCONNECTION_OUT) {
+    ret = this->_sslStartHandShake(SSL_EVENT_CLIENT, err);
+  } else {
+    ret = this->_sslStartHandShake(SSL_EVENT_SERVER, err);
+  }
+
+  if (ret == EVENT_ERROR) {
+    this->write.triggered = 0;
+    this->_writeSignalError(nh, err);
+  } else if (ret == SSL_HANDSHAKE_WANT_READ || ret == SSL_HANDSHAKE_WANT_ACCEPT) {
+    this->read.triggered = 0;
+    nh->read_ready_list.remove(this);
+    this->readReschedule(nh);
+  } else if (ret == SSL_HANDSHAKE_WANT_CONNECT || ret == SSL_HANDSHAKE_WANT_WRITE) {
+    this->write.triggered = 0;
+    nh->write_ready_list.remove(this);
+    this->writeReschedule(nh);
+  } else if (ret == EVENT_DONE) {
+    this->write.triggered = 1;
+    if (this->write.enabled) {
+      nh->write_ready_list.in_or_enqueue(this);
+    }
+    // If this was driven by a zero length read, signal complete when
+    // the handshake is complete. Otherwise set up for continuing read
+    // operations.
+    if (this->write.vio.ntodo() <= 0) {
+      this->readSignalDone(VC_EVENT_WRITE_COMPLETE, nh);
+    }
+  } else {
+    this->writeReschedule(nh);
+  }
 }
 
 in_port_t

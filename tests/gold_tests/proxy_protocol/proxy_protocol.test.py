@@ -84,20 +84,26 @@ logging:
         tr.StillRunningAfter = self.server
         tr.StillRunningAfter = self.ts
 
-    def checkAccessLog(self):
+    def checkAccessLog(self) -> None:
         """
         check access log
         """
         access_log = os.path.join(self.ts.Variables.LOGDIR, 'access.log')
         Test.Disk.File(access_log, exists=True, content=f"gold/access-{self.name}.gold")
 
+        Test.AddAwaitFileContainsTestRun(
+            f'Await PROXY protocol access log lines. {self.name}',
+            access_log,
+            r'^127\.0\.0\.1 0 127\.0\.0\.1$',
+            2,
+        )
+
         # Wait for ATS to finish writing the log, then sort it before comparing
         # with gold. Transactions can finish in any order even when the replay
         # client uses a single thread.
-        tr = Test.AddTestRun()
-        tr.Processes.Default.Command = (
-            os.path.join(Test.Variables.AtsTestToolsDir, 'condwait') + ' 60 1 -f ' + access_log + ' && LC_ALL=C sort -o ' +
-            access_log + ' ' + access_log)
+        tr = Test.AddTestRun(f'Sort PROXY protocol access log lines. {self.name}')
+        condwait = os.path.join(Test.Variables.AtsTestToolsDir, 'condwait')
+        tr.Processes.Default.Command = f'{condwait} 60 1 -f {access_log} && LC_ALL=C sort -o {access_log} {access_log}'
         tr.Processes.Default.ReturnCode = 0
 
     def run(self):

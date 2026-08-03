@@ -80,8 +80,6 @@ def drain_socket(sock: socket.socket, previously_read_data: bytes, num_bytes_to_
         if num_bytes_to_drain > 0:
             if num_bytes_drained >= num_bytes_to_drain:
                 break
-        elif num_bytes_to_drain != -1:
-            break
         elif b'0\r\n\r\n' == read_data[-5:]:
             print("Found end of chunked data.")
             break

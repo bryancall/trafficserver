@@ -23,10 +23,12 @@
 
 #pragma once
 #include "iocore/cache/CacheDefs.h"
+#include "mgmt/config/ConfigContext.h"
 #include "records/RecCore.h"
 #include "tscore/MatcherUtils.h"
 #include "tscore/HostLookup.h"
 #include "tsutil/Bravo.h"
+#include "tscore/Filenames.h"
 
 #include <memory>
 
@@ -52,7 +54,7 @@ struct CacheHostRecord {
     ats_free(cp);
   }
 
-  CacheType       type           = CACHE_NONE_TYPE;
+  CacheType       type           = CacheType::NONE;
   StripeSM      **stripes        = nullptr;
   int             num_vols       = 0;
   unsigned short *vol_hash_table = nullptr;
@@ -62,7 +64,9 @@ struct CacheHostRecord {
   CacheHostRecord() {}
 };
 
-void build_vol_hash_table(CacheHostRecord *cp);
+void             build_vol_hash_table(CacheHostRecord *cp);
+CacheHostRecord *createCacheHostRecord(const char *volume_str, char *errbuf, size_t errbufsize);
+void             destroyCacheHostRecord(CacheHostRecord *rec);
 
 struct CacheHostResult {
   CacheHostRecord *record = nullptr;
@@ -79,7 +83,7 @@ public:
   void AllocateSpace(int num_entries);
   void NewEntry(matcher_line *line_info);
 
-  void Match(const char *rdata, int rlen, CacheHostResult *result) const;
+  void Match(std::string_view rdata, CacheHostResult *result) const;
   void Print() const;
 
   int
@@ -95,16 +99,16 @@ public:
   HostLookup *
   getHLookup() const
   {
-    return host_lookup;
+    return host_lookup.get();
   }
 
 private:
-  static void      PrintFunc(void *opaque_data);
-  HostLookup      *host_lookup; // Data structure to do the lookups
-  CacheHostRecord *data_array;  // array of all data items
-  int              array_len;   // the length of the arrays
-  int              num_el;      // the number of items in the tree
-  CacheType        type;
+  static void                 PrintFunc(void *opaque_data);
+  std::unique_ptr<HostLookup> host_lookup; // Data structure to do the lookups
+  CacheHostRecord            *data_array;  // array of all data items
+  int                         array_len;   // the length of the arrays
+  int                         num_el;      // the number of items in the tree
+  CacheType                   type;
 };
 
 // ReplaceablePtr provides threadsafe access to an object which may be replaced.
@@ -220,72 +224,60 @@ class CacheHostTable
 public:
   // Parameter name must not be deallocated before this
   //  object is
-  CacheHostTable(Cache *c, CacheType typ);
+  CacheHostTable(Cache *c, CacheType typ, ConfigContext ctx = {});
   ~CacheHostTable();
 
-  int BuildTable(const char *config_file_path);
-  int BuildTableFromString(const char *config_file_path, char *str);
+  int BuildTable(const char *config_file_path, ConfigContext ctx = {});
+  int BuildTableFromString(const char *config_file_path, char *str, ConfigContext ctx = {});
 
-  void Match(const char *rdata, int rlen, CacheHostResult *result) const;
+  void Match(std::string_view rdata, CacheHostResult *result) const;
   void Print() const;
 
+  // Getters for Cache::key_to_stripe access
+  const CacheHostRecord *
+  getGenHostRec() const
+  {
+    return &gen_host_rec;
+  }
+
   int
-  getEntryCount() const
+  getNumEntries() const
   {
     return m_numEntries;
   }
+
+  int
+  getGenHostRecCacheVols() const
+  {
+    return gen_host_rec.num_cachevols;
+  }
+
   CacheHostMatcher *
   getHostMatcher() const
   {
-    return hostMatch;
+    return hostMatch.get();
   }
 
-  static int config_callback(const char *, RecDataT, RecData, void *);
-
-  void
-  register_config_callback(ReplaceablePtr<CacheHostTable> *p)
+  CacheType
+  getType() const
   {
-    REC_RegisterConfigUpdateFunc("proxy.config.cache.hosting_filename", CacheHostTable::config_callback, (void *)p);
+    return type;
   }
 
-  CacheType       type         = CACHE_HTTP_TYPE;
-  Cache          *cache        = nullptr;
-  int             m_numEntries = 0;
-  CacheHostRecord gen_host_rec;
-
-private:
-  CacheHostMatcher  *hostMatch    = nullptr;
-  const matcher_tags config_tags  = {"hostname", "domain", nullptr, nullptr, nullptr, nullptr, false};
-  const char        *matcher_name = "unknown"; // Used for Debug/Warning/Error messages
-};
-
-struct CacheHostTableConfig;
-using CacheHostTabHandler = int (CacheHostTableConfig::*)(int, void *);
-struct CacheHostTableConfig : public Continuation {
-  CacheHostTableConfig(ReplaceablePtr<CacheHostTable> *appt) : Continuation(nullptr), ppt(appt)
+  Cache *
+  getCache() const
   {
-    SET_HANDLER(&CacheHostTableConfig::mainEvent);
-  }
-
-  ~CacheHostTableConfig() {}
-
-  int
-  mainEvent(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
-  {
-    CacheType type  = CACHE_HTTP_TYPE;
-    Cache    *cache = nullptr;
-    {
-      ReplaceablePtr<CacheHostTable>::ScopedReader hosttable(ppt);
-      type  = hosttable->type;
-      cache = hosttable->cache;
-    }
-    ppt->reset(new CacheHostTable(cache, type));
-    delete this;
-    return EVENT_DONE;
+    return cache;
   }
 
 private:
-  ReplaceablePtr<CacheHostTable> *ppt;
+  CacheType                         type         = CacheType::HTTP;
+  Cache                            *cache        = nullptr;
+  int                               m_numEntries = 0;
+  CacheHostRecord                   gen_host_rec;
+  std::unique_ptr<CacheHostMatcher> hostMatch    = nullptr;
+  const matcher_tags                config_tags  = {"hostname", "domain", nullptr, nullptr, nullptr, nullptr, false};
+  const char                       *matcher_name = "unknown"; // Used for Debug/Warning/Error messages
 };
 
 /* list of volumes in the volume.config file */
@@ -298,6 +290,8 @@ struct ConfigVol {
   int       percent;
   int       avg_obj_size;
   int       fragment_size;
+  int64_t   ram_cache_size;   // Per-volume RAM cache size (-1 = use shared allocation)
+  int64_t   ram_cache_cutoff; // Per-volume RAM cache cutoff (-1 = use global cutoff)
   CacheVol *cachep;
   LINK(ConfigVol, link);
 };

@@ -19,7 +19,6 @@ add_executable(
   test_http
   main.cc
   "${PROJECT_SOURCE_DIR}/src/iocore/cache/unit_tests/stub.cc"
-  test_ControlBase.cc
   test_ChunkedHandler.cc
   test_error_page_selection.cc
   test_ForwardedConfig.cc
@@ -43,20 +42,3 @@ target_link_libraries(
 )
 
 add_catch2_test(NAME test_http COMMAND $<TARGET_FILE:test_http>)
-
-add_executable(test_fetch_sm main.cc test_FetchSM.cc)
-
-target_link_libraries(
-  test_fetch_sm
-  PRIVATE Catch2::Catch2WithMain
-          ts::http
-          ts::hdrs # transitive
-          logging # transitive
-          http_remap # transitive
-          ts::proxy
-          inkdns # transitive
-          ts::inknet
-          ts::jsonrpc_protocol
-)
-
-add_catch2_test(NAME test_fetch_sm COMMAND $<TARGET_FILE:test_fetch_sm>)

@@ -43,7 +43,14 @@ class JaxFingerprintTest:
     _client_counter: int = 0
 
     def __init__(
-            self, name: str, method: str, setup: str, mode: str = 'overwrite', http2: bool = False, servernames: str = '') -> None:
+            self,
+            name: str,
+            method: str,
+            setup: str,
+            mode: str = 'overwrite',
+            http2: bool = False,
+            servernames: str = '',
+            log_field: str = '') -> None:
         '''Configure test processes for the jax_fingerprint plugin.
 
         :param name: Descriptive name for this test run.
@@ -60,6 +67,10 @@ class JaxFingerprintTest:
             no context is created, and handle_read_request_hdr is a no-op.
             Only meaningful for CONNECTION_BASED methods (JA3/JA4) in global
             setup.
+        :param log_field: Symbol name for --log-field option.  When set,
+            configures logging.yaml with a custom format using the symbol
+            and verifies the fingerprint appears in the ATS access log.
+            Only supported with global setup.
 
         Method notes:
           - JA3 / JA4 are CONNECTION_BASED (triggered on TLS client hello)
@@ -86,10 +97,12 @@ class JaxFingerprintTest:
         self._mode = mode
         self._http2 = http2
         self._servernames = servernames
+        self._log_field = log_field
         # HTTP/2 always runs over TLS (h2 requires TLS).
         self._needs_tls = method in (
             'JA3', 'JA3_RAW', 'JA3_RAW_GREASE', 'JA3_V2', 'JA3_RAW_V2', 'JA3_RAW_GREASE_V2', 'JA4', 'JAWS', 'JAWSV2') or http2
         self._replay_file = self._choose_replay_file()
+        self._fingerprint_pattern = rf'{self._method}: [a-z0-9_-]+'
 
         tr = Test.AddTestRun(name)
         self._configure_dns(tr)
@@ -97,7 +110,13 @@ class JaxFingerprintTest:
         self._configure_trafficserver()
         self._configure_client(tr)
         Test.AddAwaitFileContainsTestRun(
-            f'Await jax_fingerprint.log for: {self._name}', self._ts.Disk.jax_log.AbsPath, self._method)
+            f'Await jax_fingerprint.log for: {self._name}', self._ts.Disk.jax_log.AbsPath, self._fingerprint_pattern)
+
+        if self._log_field:
+            log_field_path = os.path.join(self._ts.Variables.LOGDIR, 'jax_log_field.log')
+            # Verify the log contains a fingerprint (not just a dash placeholder).
+            Test.AddAwaitFileContainsTestRun(
+                f'Await jax_log_field.log for: {self._name}', log_field_path, f'{self._method}: [a-z0-9]')
 
     # ------------------------------------------------------------------
     # Helpers
@@ -180,10 +199,6 @@ class JaxFingerprintTest:
         '''Configure Traffic Server and its plugin / remap rules.'''
         name = f'ts{JaxFingerprintTest._ts_counter}'
         self._ts = Test.MakeATSProcess(name, enable_cache=False, enable_tls=True)
-        # This process is Test-scoped so the following await TestRun can
-        # verify its plugin log. Let AuTest tear it down at the end of the
-        # test; the client and await TestRuns keep their own timeouts.
-        self._ts.TimeOut.Clear()
         JaxFingerprintTest._ts_counter += 1
 
         self._ts.addDefaultSSLFiles()
@@ -211,7 +226,7 @@ class JaxFingerprintTest:
         log_path = os.path.join(self._ts.Variables.LOGDIR, 'jax_fingerprint.log')
         self._ts.Disk.File(log_path, id='jax_log')
         self._ts.Disk.jax_log.Content += Testers.ContainsExpression(
-            rf'.*{self._method}:.*', f'Verify the log contains a {self._method} fingerprint.', reflags=re.MULTILINE)
+            self._fingerprint_pattern, f'Verify the jax_fingerprint log contains a {self._method} fingerprint.')
 
         backend = f'{scheme}://jax.backend.test:{server_port}'
         backend_no_plugin = f'{scheme}://jax.backend.test:{server_port}'
@@ -227,6 +242,8 @@ class JaxFingerprintTest:
                 global_args += f' --mode {self._mode}'
             if self._servernames:
                 global_args += f' --servernames {self._servernames}'
+            if self._log_field:
+                global_args += f' --log-field {self._log_field}'
             self._ts.Disk.plugin_config.AddLine(f'jax_fingerprint.so {global_args}')
             self._ts.Disk.remap_config.AddLine(f'map {scheme}://jax.server.test {backend}')
             if self._servernames:
@@ -265,6 +282,18 @@ class JaxFingerprintTest:
                 # Route with remap plugin: reads shared vconn context, sets headers.
                 self._ts.Disk.remap_config.AddLine(
                     f'map https://jax.server.test https://jax.backend.test:{server_port} {remap_line}')
+
+        if self._log_field:
+            self._ts.Disk.logging_yaml.AddLines(
+                f'''
+logging:
+  formats:
+    - name: jax_custom
+      format: '{self._method}: %<{self._log_field}>'
+  logs:
+    - filename: jax_log_field
+      format: jax_custom
+'''.split("\n"))
 
     def _configure_client(self, tr: 'TestRun') -> None:
         '''Configure the verifier client.'''
@@ -336,6 +365,13 @@ JaxFingerprintTest('Global JA4 servernames', 'JA4', 'global', servernames='jax.s
 # Remap plugin sets headers on both routes, but only the SNI-allowed
 # connection has a vconn context, so only that request gets headers.
 JaxFingerprintTest('Hybrid JA4 servernames', 'JA4', 'hybrid', servernames='jax.server.test')
+
+# --- Custom log field (--log-field) -----------------------------------------
+
+# Register a custom log field via --log-field and verify the fingerprint
+# appears in the ATS access log configured in logging.yaml.
+JaxFingerprintTest('Global JA4H log-field', 'JA4H', 'global', log_field='jaxja4h')
+JaxFingerprintTest('Global JA4 log-field', 'JA4', 'global', log_field='jaxja4')
 
 # --- JAWS v1 (CONNECTION_BASED, TLS) ----------------------------------------
 
@@ -457,6 +493,7 @@ class AllMethodsTest:
             ])
 
         self._ts.Disk.remap_config.AddLine(f'map https://jax.server.test https://jax.backend.test:{server_port}')
+
         # Each of the following pairs makes sure that the expression exists
         # exactly once.
         self._ts.Disk.traffic_out.Content += Testers.ContainsExpression(

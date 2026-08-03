@@ -46,11 +46,19 @@
 #include "iocore/net/quic/QUICConnection.h"
 #include "iocore/net/quic/QUICConnectionTable.h"
 #include "iocore/net/quic/QUICContext.h"
+#include "iocore/net/quic/QUICStream.h"
 #include "iocore/net/quic/QUICStreamManager.h"
+#include "tscore/ink_config.h"
 #include "tscore/List.h"
 
 #include <netinet/in.h>
+#include <openssl/ssl.h>
+#include <string>
+#include <unordered_map>
+
+#if TS_HAS_QUICHE
 #include <quiche.h>
+#endif
 
 class EThread;
 class QUICPacketHandler;
@@ -66,16 +74,23 @@ class QUICNetVConnection : public UnixNetVConnection,
                            public TLSCertSwitchSupport,
                            public TLSEventSupport,
                            public TLSBasicSupport,
-                           public QUICSupport
+                           public QUICSupport,
+                           public QUICStreamIO
 {
   using super = UnixNetVConnection; ///< Parent type.
 
 public:
   QUICNetVConnection();
   ~QUICNetVConnection();
+#if TS_HAS_OPENSSL_QUIC
+  void                    init(SSL *ssl, QUICPacketHandler *packet_handler);
+  void                    set_quic_endpoints(IpEndpoint const &local, IpEndpoint const &remote);
+  QUICConnectionErrorUPtr create_openssl_stream(uint64_t flags, QUICStreamId &new_stream_id);
+#elif TS_HAS_QUICHE
   void init(QUICVersion version, QUICConnectionId peer_cid, QUICConnectionId original_cid, UDPConnection *, QUICPacketHandler *);
   void init(QUICVersion version, QUICConnectionId peer_cid, QUICConnectionId original_cid, QUICConnectionId first_cid,
             QUICConnectionId retry_cid, UDPConnection *, quiche_conn *, QUICPacketHandler *, QUICConnectionTable *ctable, SSL *);
+#endif
 
   // Event handlers
   int acceptEvent(int event, Event *e);
@@ -97,14 +112,13 @@ public:
   VIO    *do_io_write(Continuation *c, int64_t nbytes, IOBufferReader *buf, bool owner = false) override;
   int     connectUp(EThread *t, int fd) override;
   int64_t load_buffer_and_write(int64_t towrite, MIOBufferAccessor &buf, int64_t &total_written, int &needs) override;
-  bool    getSSLHandShakeComplete() const override;
 
   // NetEvent
   virtual void net_read_io(NetHandler *nh) override;
 
   // NetVConnection
   int         populate_protocol(std::string_view *results, int n) const override;
-  const char *protocol_contains(std::string_view tag) const override;
+  char const *protocol_contains(std::string_view tag) const override;
 
   // QUICConnection
   QUICStreamManager *stream_manager() override;
@@ -121,11 +135,12 @@ public:
   QUICConnectionId        initial_source_connection_id() const override;
   QUICConnectionId        connection_id() const override;
   std::string_view        cids() const override;
-  const QUICFiveTuple     five_tuple() const override;
+  QUICFiveTuple const     five_tuple() const override;
   uint32_t                pmtu() const override;
   NetVConnectionContext_t direction() const override;
   QUICVersion             negotiated_version() const override;
   std::string_view        negotiated_application_name() const override;
+  void                    on_stream_updated() override;
   bool                    is_closed() const override;
   bool                    is_at_anti_amplification_limit() const override;
   bool                    is_address_validation_completed() const override;
@@ -133,6 +148,13 @@ public:
 
   // QUICSupport
   QUICConnection *get_quic_connection() override;
+
+  // QUICStreamIO
+  int64_t read_stream(QUICStreamId stream_id, uint8_t *buf, size_t len, bool &fin, QUICStreamIO::ErrorCode &error_code) override;
+  bool    stream_read_finished(QUICStreamId stream_id) override;
+  int64_t stream_write_capacity(QUICStreamId stream_id) override;
+  int64_t write_stream(QUICStreamId stream_id, uint8_t const *buf, size_t len, bool fin,
+                       QUICStreamIO::ErrorCode &error_code) override;
 
   // QUICNetVConnection
   int in_closed_queue = 0;
@@ -154,6 +176,9 @@ protected:
   std::unique_ptr<QUICContext> _context;
   QUICPacketHandler           *_packet_handler = nullptr;
 
+  // UnixNetVConnection
+  bool _isReadyToTransferData() const override;
+
   // TLSBasicSupport
   SSL             *_get_ssl_object() const override;
   ssl_curve_id     _get_tls_curve() const override;
@@ -164,11 +189,11 @@ protected:
   in_port_t _get_local_port() override;
 
   // TLSSessionResumptionSupport
-  const IpEndpoint &_getLocalEndpoint() override;
+  IpEndpoint const &_getLocalEndpoint() override;
 
   // TLSCertSwitchSupport
   bool           _isTryingRenegotiation() const override;
-  shared_SSL_CTX _lookupContextByName(const std::string &servername, SSLCertContextType ctxType) override;
+  shared_SSL_CTX _lookupContextByName(std::string const &servername, SSLCertContextType ctxType) override;
   shared_SSL_CTX _lookupContextByIP() override;
 
   // TLSEventSupport
@@ -196,9 +221,16 @@ private:
   QUICConnectionId _initial_source_connection_id; // src cid used for Initial packet
   QUICConnectionId _quic_connection_id;           // src cid in local
 
-  UDPConnection       *_udp_con    = nullptr;
-  quiche_conn         *_quiche_con = nullptr;
-  QUICConnectionTable *_ctable     = nullptr;
+  QUICConnectionTable *_ctable = nullptr;
+
+#if TS_HAS_OPENSSL_QUIC
+  std::unordered_map<QUICStreamId, SSL *> _openssl_streams;
+  std::string                             _cid_text;
+  std::string                             _negotiated_alpn;
+#elif TS_HAS_QUICHE
+  UDPConnection *_udp_con    = nullptr;
+  quiche_conn   *_quiche_con = nullptr;
+#endif
 
   void _bindSSLObject();
   void _unbindSSLObject();
@@ -219,6 +251,15 @@ private:
   void _handle_write_ready();
   void _handle_interval();
 
+#if TS_HAS_OPENSSL_QUIC
+  void _handle_openssl_events();
+  void _accept_openssl_streams();
+  void _process_openssl_streams();
+  void _schedule_openssl_event(bool delay = true);
+  void _unschedule_openssl_event();
+  bool _openssl_connection_closed() const;
+#endif
+
   void _propagate_event(int event);
 
   void _switch_to_established_state();
@@ -227,8 +268,8 @@ private:
   bool _application_started = false;
   void _start_application();
 
-  QUICStreamManager  *_stream_manager  = nullptr;
-  QUICApplicationMap *_application_map = nullptr;
+  std::unique_ptr<QUICStreamManager>  _stream_manager  = nullptr;
+  std::unique_ptr<QUICApplicationMap> _application_map = nullptr;
 
   bool _is_verifying_cert = false;
   bool _is_cert_verified  = false;

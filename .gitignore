@@ -51,6 +51,8 @@ configs/storage.config.default
 
 doc/_build
 doc/docbuild/
+doc/docs-build/
+docs-build/
 doc/locale/pot
 doc/xml/
 
@@ -168,7 +170,8 @@ rc/trafficserver.service
 .libs/
 
 .svn/
-.vscode/
+.vscode/*
+!.vscode/settings.json
 target
 
 tsxs
@@ -209,5 +212,15 @@ src/iocore/cache/unit_tests/var/trafficserver/cache.db
 
 # LLM / AI
 .cursor/
-.claude/*
+.claude/
 !.claude/CLAUDE.md
+.agents/
+.codex/
+!.codex/
+.codex/*
+!.codex/AGENTS.md
+
+# Extensions
+ext/
+!ext/CMakeLists.txt
+!ext/README.md

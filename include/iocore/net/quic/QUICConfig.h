@@ -24,10 +24,15 @@
 #pragma once
 
 #include <openssl/ssl.h>
+#include "tscore/ink_config.h"
+
+#if TS_HAS_QUICHE
 #include <quiche.h>
+#endif
 
 #include "iocore/eventsystem/ConfigProcessor.h"
 #include "iocore/net/SSLTypes.h"
+#include "mgmt/config/ConfigContext.h"
 
 class QUICConfigParams : public ConfigInfo
 {
@@ -35,7 +40,7 @@ public:
   QUICConfigParams(){};
   ~QUICConfigParams();
 
-  void initialize();
+  void initialize(ConfigContext ctx = {});
 
   uint32_t instance_id() const;
   uint32_t stateless_retry() const;
@@ -88,7 +93,9 @@ public:
 
   bool disable_http_0_9() const;
 
+#if TS_HAS_QUICHE
   quiche_cc_algorithm get_cc_algorithm() const;
+#endif
 
 private:
   static int _connection_table_size;
@@ -151,7 +158,7 @@ class QUICConfig
 {
 public:
   static void              startup();
-  static void              reconfigure();
+  static void              reconfigure(ConfigContext ctx = {});
   static QUICConfigParams *acquire();
   static void              release(QUICConfigParams *params);
 
@@ -162,3 +169,4 @@ private:
 };
 
 SSL_CTX *quic_new_ssl_ctx();
+SSL_CTX *quic_new_server_ssl_ctx();

@@ -21,15 +21,15 @@
   limitations under the License.
  */
 
+#include "records/RecProcess.h"
+#include "iocore/eventsystem/EventProcessor.h"
 #include "tscore/ink_platform.h"
 #include "tscore/EventNotify.h"
 #include "tsutil/Metrics.h"
 
 #include "iocore/eventsystem/Tasks.h"
 
-#include "P_EventSystem.h"
 #include "../../records/P_RecCore.h"
-#include "../../records/P_RecProcess.h"
 #include "../../records/P_RecMessage.h"
 #include "../../records/P_RecUtils.h"
 #include "../../records/P_RecFile.h"
@@ -45,6 +45,7 @@ static Event      *config_update_cont_event;
 static Event      *sync_cont_event;
 
 static DbgCtl dbg_ctl_statsproc{"statsproc"};
+static DbgCtl dbg_ctl_configproc{"configproc"};
 
 //-------------------------------------------------------------------------
 // Simple setters for the intervals to decouple this from the proxy
@@ -107,7 +108,7 @@ struct config_update_cont : public Continuation {
   exec_callbacks(int /* event */, Event * /* e */)
   {
     RecExecConfigUpdateCbs(REC_PROCESS_UPDATE_REQUIRED);
-    Dbg(dbg_ctl_statsproc, "config_update_cont() processed");
+    Dbg(dbg_ctl_configproc, "config_update_cont() processed");
 
     return EVENT_CONT;
   }
@@ -117,21 +118,15 @@ struct config_update_cont : public Continuation {
 // sync_cont
 //-------------------------------------------------------------------------
 struct sync_cont : public Continuation {
-  TextBuffer *m_tb;
+  std::unique_ptr<TextBuffer> m_tb;
 
   sync_cont(ProxyMutex *m) : Continuation(m)
   {
     SET_HANDLER(&sync_cont::sync);
-    m_tb = new TextBuffer(65536);
+    m_tb = std::make_unique<TextBuffer>(65536);
   }
 
-  ~sync_cont() override
-  {
-    if (m_tb != nullptr) {
-      delete m_tb;
-      m_tb = nullptr;
-    }
-  }
+  ~sync_cont() override {}
 
   int
   sync(int /* event */, Event * /* e */)

@@ -97,7 +97,7 @@ add_custom_target(
   COMMAND ${CMAKE_COMMAND} -E env "JAVA_TOOL_OPTIONS=-Djava.awt.headless=true -Dapple.awt.UIElement=true" ${RUNUV} run
           python -m sphinx -W -c ${CMAKE_CURRENT_BINARY_DIR} -b html ${CMAKE_CURRENT_SOURCE_DIR}
           ${CMAKE_CURRENT_BINARY_DIR}/docbuild/html
-  DEPENDS generate_docs_setup generate_svg_from_uml .uv_installed
+  DEPENDS generate_docs_setup .uv_installed
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
   COMMENT "Sphinx PlantUML extension now generates diagrams automatically in build tree"
 )
@@ -111,7 +111,7 @@ add_custom_target(
           ${CMAKE_CURRENT_BINARY_DIR}/docbuild/latex
   COMMAND ${CMAKE_COMMAND} -E chdir ${CMAKE_CURRENT_BINARY_DIR}/docbuild/latex latexmk -pdf -interaction=nonstopmode -f
           ApacheTrafficServer.tex
-  DEPENDS generate_docs_setup generate_svg_from_uml .uv_installed
+  DEPENDS generate_docs_setup .uv_installed
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
   COMMENT "Building PDF documentation with Sphinx and LaTeX (Letter paper, PlantUML generates PNG automatically)"
 )
@@ -126,7 +126,7 @@ add_custom_target(
           ${CMAKE_CURRENT_BINARY_DIR}/docbuild/latex-a4
   COMMAND ${CMAKE_COMMAND} -E chdir ${CMAKE_CURRENT_BINARY_DIR}/docbuild/latex-a4 latexmk -pdf -interaction=nonstopmode
           -f ApacheTrafficServer.tex
-  DEPENDS generate_docs_setup generate_svg_from_uml .uv_installed
+  DEPENDS generate_docs_setup .uv_installed
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
   COMMENT "Building PDF documentation with Sphinx and LaTeX (A4 paper, PlantUML generates PNG automatically)"
 )

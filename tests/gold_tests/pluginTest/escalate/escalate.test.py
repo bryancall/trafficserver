@@ -183,6 +183,8 @@ class EscalateNonGetMethodsTest:
 
     _replay_get_method_file: str = 'escalate_non_get_methods.replay.yaml'
     _replay_failover_file: str = 'escalate_failover.replay.yaml'
+    _server_origin_file: str = 'escalate_original_server_non_get.replay.yaml'
+    _server_failover_file: str = 'escalate_failover_server_non_get.replay.yaml'
 
     def __init__(self):
         '''Configure the test run for escalating non-GET methods testing.'''
@@ -200,10 +202,10 @@ class EscalateNonGetMethodsTest:
         '''Set up the origin and failover servers for non-GET methods testing.'''
         tr.Setup.Copy(self._replay_get_method_file)
         tr.Setup.Copy(self._replay_failover_file)
-        self._server_origin = tr.AddVerifierServerProcess(
-            "server_origin_non_get_methods", self._replay_get_method_file, other_args='--allow-unprocessed-verifications')
-        self._server_failover = tr.AddVerifierServerProcess(
-            "server_failover_non_get_methods", self._replay_failover_file, other_args='--allow-unprocessed-verifications')
+        tr.Setup.Copy(self._server_origin_file)
+        tr.Setup.Copy(self._server_failover_file)
+        self._server_origin = tr.AddVerifierServerProcess("server_origin_non_get_methods", self._server_origin_file)
+        self._server_failover = tr.AddVerifierServerProcess("server_failover_non_get_methods", self._server_failover_file)
 
         # Verify the origin server received all requests
         self._server_origin.Streams.All += Testers.ContainsExpression(

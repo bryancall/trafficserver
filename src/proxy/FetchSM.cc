@@ -88,6 +88,7 @@ FetchSM::cleanUp()
   }
 
   if (http_vc) {
+    http_vc->do_io_shutdown(IO_SHUTDOWN_READWRITE);
     http_vc->do_io_close();
   }
   free_MIOBuffer(req_buffer);
@@ -171,7 +172,6 @@ FetchSM::InvokePlugin(int event, void *data)
 bool
 FetchSM::has_body()
 {
-  int      status_code;
   HTTPHdr *hdr;
 
   if (!header_done) {
@@ -188,8 +188,7 @@ FetchSM::has_body()
 
   hdr = &client_response_hdr;
 
-  status_code = hdr->status_get();
-  if (status_code < 200 || status_code == 204 || status_code == 304) {
+  if (auto status_code{static_cast<int>(hdr->status_get())}; status_code < 200 || status_code == 204 || status_code == 304) {
     return false;
   }
 
@@ -197,7 +196,7 @@ FetchSM::has_body()
     return true;
   }
 
-  resp_content_length = hdr->value_get_int64(MIME_FIELD_CONTENT_LENGTH, MIME_LEN_CONTENT_LENGTH);
+  resp_content_length = hdr->value_get_int64(static_cast<std::string_view>(MIME_FIELD_CONTENT_LENGTH));
   if (!resp_content_length) {
     if (check_connection_close()) {
       return true;
@@ -232,7 +231,7 @@ FetchSM::check_for_field_value(const char *name, size_t name_len, char const *va
   bool     zret = false; // not found.
   StrList  slist;
   HTTPHdr *hdr = &client_response_hdr;
-  int      ret = hdr->value_get_comma_list(name, name_len, &slist);
+  int      ret = hdr->value_get_comma_list(std::string_view{name, name_len}, &slist);
 
   ink_release_assert(header_done);
 
@@ -256,15 +255,15 @@ FetchSM::check_chunked()
   static size_t const CHUNKED_LEN    = sizeof(CHUNKED_TEXT) - 1;
 
   if (resp_is_chunked < 0) {
-    resp_is_chunked = static_cast<int>(
-      this->check_for_field_value(MIME_FIELD_TRANSFER_ENCODING, MIME_LEN_TRANSFER_ENCODING, CHUNKED_TEXT, CHUNKED_LEN));
+    resp_is_chunked = static_cast<int>(this->check_for_field_value(
+      MIME_FIELD_TRANSFER_ENCODING.c_str(), static_cast<int>(MIME_FIELD_TRANSFER_ENCODING.length()), CHUNKED_TEXT, CHUNKED_LEN));
 
     if (resp_is_chunked && (fetch_flags & TS_FETCH_FLAGS_DECHUNK)) {
       ChunkedHandler *ch = &chunked_handler;
-      ch->init_by_action(resp_reader, ChunkedHandler::ACTION_DECHUNK, HttpTunnel::DROP_CHUNKED_TRAILERS,
+      ch->init_by_action(resp_reader, ChunkedHandler::Action::DECHUNK, HttpTunnel::DROP_CHUNKED_TRAILERS,
                          HttpTunnel::PARSE_CHUNK_STRICTLY);
       ch->dechunked_reader = ch->dechunked_buffer->alloc_reader();
-      ch->state            = ChunkedHandler::CHUNK_READ_SIZE;
+      ch->state            = ChunkedHandler::ChunkedState::READ_SIZE;
       resp_reader->dealloc();
     }
   }
@@ -278,8 +277,8 @@ FetchSM::check_connection_close()
   static size_t const CLOSE_LEN    = sizeof(CLOSE_TEXT) - 1;
 
   if (resp_received_close < 0) {
-    resp_received_close =
-      static_cast<int>(this->check_for_field_value(MIME_FIELD_CONNECTION, MIME_LEN_CONNECTION, CLOSE_TEXT, CLOSE_LEN));
+    resp_received_close = static_cast<int>(this->check_for_field_value(
+      MIME_FIELD_CONNECTION.c_str(), static_cast<int>(MIME_FIELD_CONNECTION.length()), CLOSE_TEXT, CLOSE_LEN));
   }
   return resp_received_close > 0;
 }
@@ -388,8 +387,8 @@ FetchSM::InvokePluginExt(int fetch_event)
     }
   } else if (dechunk) {
     do {
-      if (chunked_handler.state == ChunkedHandler::CHUNK_FLOW_CONTROL) {
-        chunked_handler.state = ChunkedHandler::CHUNK_READ_SIZE_START;
+      if (chunked_handler.state == ChunkedHandler::ChunkedState::FLOW_CONTROL) {
+        chunked_handler.state = ChunkedHandler::ChunkedState::READ_SIZE_START;
       }
 
       event = dechunk_body();
@@ -405,7 +404,7 @@ FetchSM::InvokePluginExt(int fetch_event)
         goto out;
       }
 
-    } while (chunked_handler.state == ChunkedHandler::CHUNK_FLOW_CONTROL);
+    } while (chunked_handler.state == ChunkedHandler::ChunkedState::FLOW_CONTROL);
   } else if (check_body_done()) {
     contp->handleEvent(TS_FETCH_EVENT_EXT_BODY_DONE, this);
   } else {
@@ -460,7 +459,7 @@ FetchSM::get_info_from_buffer(IOBufferReader *reader)
     int             bytes_used    = 0;
     IOBufferReader *header_reader = reader->clone();
     header_done                   = true;
-    if (client_response_hdr.parse_resp(&http_parser, reader, &bytes_used, 0) == PARSE_RESULT_DONE) {
+    if (client_response_hdr.parse_resp(&http_parser, reader, &bytes_used, 0) == ParseResult::DONE) {
       if ((bytes_used > 0) && (bytes_used <= read_avail)) {
         int64_t const bytes_copied = copy_from_reader(info, header_reader, bytes_used);
 
@@ -505,8 +504,8 @@ FetchSM::get_info_from_buffer(IOBufferReader *reader)
 
   reader = chunked_handler.dechunked_reader;
   do {
-    if (chunked_handler.state == ChunkedHandler::CHUNK_FLOW_CONTROL) {
-      chunked_handler.state = ChunkedHandler::CHUNK_READ_SIZE_START;
+    if (chunked_handler.state == ChunkedHandler::ChunkedState::FLOW_CONTROL) {
+      chunked_handler.state = ChunkedHandler::ChunkedState::READ_SIZE_START;
     }
 
     if (!dechunk_body()) {
@@ -534,7 +533,7 @@ FetchSM::get_info_from_buffer(IOBufferReader *reader)
         client_bytes += read_done;
       }
     }
-  } while (chunked_handler.state == ChunkedHandler::CHUNK_FLOW_CONTROL);
+  } while (chunked_handler.state == ChunkedHandler::ChunkedState::FLOW_CONTROL);
 
   client_response[client_bytes] = '\0';
   return;
@@ -569,7 +568,7 @@ FetchSM::process_fetch_read(int event)
     }
 
     if (header_done == 0 && ((fetch_flags & TS_FETCH_FLAGS_STREAM) || callback_options == AFTER_HEADER)) {
-      if (client_response_hdr.parse_resp(&http_parser, resp_reader, &bytes_used, false) == PARSE_RESULT_DONE) {
+      if (client_response_hdr.parse_resp(&http_parser, resp_reader, &bytes_used, false) == ParseResult::DONE) {
         header_done = true;
         if (fetch_flags & TS_FETCH_FLAGS_STREAM) {
           return InvokePluginExt();
@@ -694,7 +693,8 @@ FetchSM::ext_init(Continuation *cont, const char *method, const char *url, const
   req_buffer->write(version, strlen(version));
   req_buffer->write("\r\n", 2);
 
-  if ((method_len == HTTP_LEN_HEAD) && !memcmp(method, HTTP_METHOD_HEAD, HTTP_LEN_HEAD)) {
+  if ((method_len == static_cast<int>(HTTP_METHOD_HEAD.length())) &&
+      !memcmp(method, HTTP_METHOD_HEAD.c_str(), static_cast<int>(HTTP_METHOD_HEAD.length()))) {
     is_method_head = true;
   }
 }
@@ -702,7 +702,8 @@ FetchSM::ext_init(Continuation *cont, const char *method, const char *url, const
 void
 FetchSM::ext_add_header(const char *name, int name_len, const char *value, int value_len)
 {
-  if (MIME_LEN_CONTENT_LENGTH == name_len && !strncasecmp(MIME_FIELD_CONTENT_LENGTH, name, name_len)) {
+  if (static_cast<int>(MIME_FIELD_CONTENT_LENGTH.length()) == name_len &&
+      !strncasecmp(MIME_FIELD_CONTENT_LENGTH.c_str(), name, name_len)) {
     req_content_length = atoll(value);
   }
 

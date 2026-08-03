@@ -23,12 +23,14 @@
 
 #include "iocore/aio/AIO.h"
 #include "iocore/eventsystem/EventSystem.h"
+#include "iocore/net/Net.h"
 #include "tscore/ink_atomic.h"
 #include "tscore/ink_hw.h"
 #include "tscore/Layout.h"
 #include "tscore/TSSystemState.h"
 #include "tscore/Random.h"
 #include <iostream>
+#include <memory>
 #include <fstream>
 
 using std::cout;
@@ -91,23 +93,19 @@ int    seq_write_size         = 0;
 int    rand_read_size         = 0;
 
 struct AIO_Device : public Continuation {
-  char                        *path;
-  int                          fd;
-  int                          id;
-  char                        *buf;
-  ink_hrtime                   time_start, time_end;
-  int                          seq_reads;
-  int                          seq_writes;
-  int                          rand_reads;
-  int                          hotset_idx;
-  int                          mode;
+  char                        *path{nullptr};
+  int                          fd{-1};
+  int                          id{0};
+  char                        *buf{nullptr};
+  ink_hrtime                   time_start{0};
+  ink_hrtime                   time_end{0};
+  int                          seq_reads{0};
+  int                          seq_writes{0};
+  int                          rand_reads{0};
+  int                          hotset_idx{0};
+  int                          mode{0};
   std::unique_ptr<AIOCallback> io;
-  AIO_Device(ProxyMutex *m) : Continuation(m), io{new_AIOCallback()}
-  {
-    hotset_idx = 0;
-    time_start = 0;
-    SET_HANDLER(&AIO_Device::do_hotset);
-  }
+  AIO_Device(ProxyMutex *m) : Continuation(m), io{new_AIOCallback()} { SET_HANDLER(&AIO_Device::do_hotset); }
   int
   select_mode(double p)
   {
@@ -221,11 +219,11 @@ dump_summary()
   printf("IO_URING results\n");
   printf("-----------------\n");
 
-  auto completed = Metrics::Counter::lookup("proxy.process.io_uring.completed", nullptr);
-  auto submitted = Metrics::Counter::lookup("proxy.process.io_uring.submitted", nullptr);
+  auto completed = ts::Metrics::Counter::lookup("proxy.process.io_uring.completed", nullptr);
+  auto submitted = ts::Metrics::Counter::lookup("proxy.process.io_uring.submitted", nullptr);
 
-  printf("submissions: %lu\n", Metrics::Counter::load(submitted));
-  printf("completions: %lu\n", Metrics::Counter::load(completed));
+  printf("submissions: %lu\n", ts::Metrics::Counter::load(submitted));
+  printf("completions: %lu\n", ts::Metrics::Counter::load(completed));
 #endif
 
   if (delete_disks) {
@@ -371,7 +369,7 @@ read_config(const char *config_filename)
   while (!fin.eof()) {
     field_name[0] = '\0';
     fin >> field_name;
-    if (0) {}
+    if (false) {}
     PARAM(hotset_size)
     PARAM(hotset_frequency)
     PARAM(touch_data)
@@ -454,6 +452,7 @@ public:
 
 #endif
 
+// coverity[exn_spec_violation] - called functions may throw but this is a test program
 int
 main(int argc, char *argv[])
 {
@@ -500,7 +499,7 @@ main(int argc, char *argv[])
   ink_event_system_init(EVENT_SYSTEM_MODULE_PUBLIC_VERSION);
   eventProcessor.start(num_processors);
 
-  Thread *main_thread = new EThread;
+  auto main_thread = std::make_unique<EThread>();
   main_thread->set_specific();
 
 #if TS_USE_LINUX_IO_URING
@@ -553,6 +552,4 @@ main(int argc, char *argv[])
     sleep(1);
 #endif
   }
-
-  delete main_thread;
 }

@@ -35,13 +35,16 @@ replay_file = 'ramp.replay.yaml'
 server_ramp = Test.MakeVerifierServerProcess('pv-server-staging', replay_file)
 # Make it so that server-ramp is used in the txn_box config.
 orig_replay_file = os.path.join(Test.TestDirectory, replay_file)
-old_replay_content = open(orig_replay_file).read()
+with open(orig_replay_file, encoding='utf-8') as replay:
+    old_replay_content = replay.read()
 new_replay_content = old_replay_content.replace('{server_port}', str(server_ramp.Variables.http_port))
 # There's no need to delete temp_replay because it will be cleaned up with the TestDirectory.
-with tempfile.NamedTemporaryFile(dir=Test.RunDirectory, delete=False, mode='w') as temp_replay:
+with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=Test.RunDirectory, delete=False) as temp_replay:
+    temp_replay.write(new_replay_content)
     # Reference this new replay file for all other TestRun processes.
     replay_file = temp_replay.name
-    temp_replay.write(new_replay_content)
+# The ATS process drops privileges, so it must be able to read this root-created
+# file when AuTest itself runs as root.
 os.chmod(replay_file, 0o644)
 
 tr = Test.TxnBoxTestAndRun(

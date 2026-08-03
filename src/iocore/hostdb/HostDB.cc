@@ -102,21 +102,6 @@ HOSTDB_CLIENT_IP_HASH(sockaddr const *lhs, IpAddr const &rhs)
 
 } // namespace
 
-char const *
-name_of(HostDBType t)
-{
-  switch (t) {
-  case HostDBType::UNSPEC:
-    return "*";
-  case HostDBType::ADDR:
-    return "Address";
-  case HostDBType::SRV:
-    return "SRV";
-  case HostDBType::HOST:
-    return "Reverse DNS";
-  }
-  return "";
-}
 // Static configuration information
 
 HostDBCache hostDB;
@@ -160,13 +145,6 @@ check_for_retry(HostDBMark &mark, HostResStyle style)
     zret = false;
   }
   return zret;
-}
-
-const char *
-string_for(HostDBMark mark)
-{
-  static const char *STRING[] = {"Generic", "IPv4", "IPv6", "SRV"};
-  return STRING[mark];
 }
 
 //
@@ -277,21 +255,6 @@ HostDBProcessor::cache()
   return &hostDB;
 }
 
-struct HostDBBackgroundTask : public Continuation {
-  ts_seconds frequency;
-  ts_hr_time start_time;
-
-  virtual int sync_event(int event, void *edata) = 0;
-  int         wait_event(int event, void *edata);
-
-  HostDBBackgroundTask(ts_seconds frequency);
-};
-
-HostDBBackgroundTask::HostDBBackgroundTask(ts_seconds frequency) : Continuation(new_ProxyMutex()), frequency(frequency)
-{
-  SET_HANDLER(&HostDBBackgroundTask::sync_event);
-}
-
 int
 HostDBCache::start(int flags)
 {
@@ -302,38 +265,27 @@ HostDBCache::start(int flags)
   // Read configuration
   // Command line overrides manager configuration.
   //
-  REC_ReadConfigInt32(hostdb_enable, "proxy.config.hostdb.enabled");
+  hostdb_enable = RecGetRecordInt("proxy.config.hostdb.enabled").value_or(0);
 
   // Max number of items
-  REC_ReadConfigInt32(hostdb_max_count, "proxy.config.hostdb.max_count");
+  hostdb_max_count = RecGetRecordInt("proxy.config.hostdb.max_count").value_or(0);
   // max size allowed to use
-  REC_ReadConfigInteger(hostdb_max_size, "proxy.config.hostdb.max_size");
+  hostdb_max_size = RecGetRecordInt("proxy.config.hostdb.max_size").value_or(0);
   // number of partitions
-  REC_ReadConfigInt32(hostdb_partitions, "proxy.config.hostdb.partitions");
+  hostdb_partitions = RecGetRecordInt("proxy.config.hostdb.partitions").value_or(0);
 
-  REC_EstablishStaticConfigInt32(hostdb_max_iobuf_index, "proxy.config.hostdb.io.max_buffer_index");
+  RecEstablishStaticConfigInt32(hostdb_max_iobuf_index, "proxy.config.hostdb.io.max_buffer_index");
 
   if (hostdb_max_size == 0) {
     Fatal("proxy.config.hostdb.max_size must be a non-zero number");
   }
 
   // Setup the ref-counted cache (this must be done regardless of syncing or not).
-  this->refcountcache = new RefCountCache<HostDBRecord>(hostdb_partitions, hostdb_max_size, hostdb_max_count, HostDBRecord::Version,
-                                                        "proxy.process.hostdb.cache.");
-  this->pending_dns   = new Queue<HostDBContinuation, Continuation::Link_link>[hostdb_partitions];
+  this->refcountcache =
+    new RefCountCache<HostDBRecord>(hostdb_partitions, hostdb_max_size, hostdb_max_count, "proxy.process.hostdb.cache.");
+  this->pending_dns       = new Queue<HostDBContinuation, Continuation::Link_link>[hostdb_partitions];
   this->remoteHostDBQueue = new Queue<HostDBContinuation, Continuation::Link_link>[hostdb_partitions];
   return 0;
-}
-
-int
-HostDBProcessor::clear_and_start(int, size_t)
-{
-  if (hostDB.start(0) < 0) {
-    return -1;
-  }
-
-  hostDB.refcountcache->clear();
-  return init();
 }
 
 // Start up the Host Database processor.
@@ -357,23 +309,23 @@ HostDBProcessor::init()
   //
   // Register configuration callback, and establish configuration links
   //
-  REC_EstablishStaticConfigInt32(hostdb_ttl_mode, "proxy.config.hostdb.ttl_mode");
-  REC_EstablishStaticConfigInt32(hostdb_disable_reverse_lookup, "proxy.config.cache.hostdb.disable_reverse_lookup");
-  REC_EstablishStaticConfigInt32(hostdb_re_dns_on_reload, "proxy.config.hostdb.re_dns_on_reload");
-  REC_EstablishStaticConfigInt32(hostdb_migrate_on_demand, "proxy.config.hostdb.migrate_on_demand");
-  REC_EstablishStaticConfigInt32(hostdb_strict_round_robin, "proxy.config.hostdb.strict_round_robin");
-  REC_EstablishStaticConfigInt32(hostdb_timed_round_robin, "proxy.config.hostdb.timed_round_robin");
-  REC_EstablishStaticConfigInt32(hostdb_lookup_timeout, "proxy.config.hostdb.lookup_timeout");
-  REC_EstablishStaticConfigInt32U(hostdb_ip_timeout_interval, "proxy.config.hostdb.timeout");
-  REC_EstablishStaticConfigInt32U(hostdb_ip_stale_interval, "proxy.config.hostdb.verify_after");
-  REC_EstablishStaticConfigInt32U(hostdb_ip_fail_timeout_interval, "proxy.config.hostdb.fail.timeout");
-  REC_EstablishStaticConfigInt32U(hostdb_serve_stale_but_revalidate, "proxy.config.hostdb.serve_stale_for");
-  REC_EstablishStaticConfigInt32U(hostdb_round_robin_max_count, "proxy.config.hostdb.round_robin_max_count");
+  RecEstablishStaticConfigInt32(hostdb_ttl_mode, "proxy.config.hostdb.ttl_mode");
+  RecEstablishStaticConfigInt32(hostdb_disable_reverse_lookup, "proxy.config.cache.hostdb.disable_reverse_lookup");
+  RecEstablishStaticConfigInt32(hostdb_re_dns_on_reload, "proxy.config.hostdb.re_dns_on_reload");
+  RecEstablishStaticConfigInt32(hostdb_migrate_on_demand, "proxy.config.hostdb.migrate_on_demand");
+  RecEstablishStaticConfigInt32(hostdb_strict_round_robin, "proxy.config.hostdb.strict_round_robin");
+  RecEstablishStaticConfigInt32(hostdb_timed_round_robin, "proxy.config.hostdb.timed_round_robin");
+  RecEstablishStaticConfigInt32(hostdb_lookup_timeout, "proxy.config.hostdb.lookup_timeout");
+  RecEstablishStaticConfigUInt32(hostdb_ip_timeout_interval, "proxy.config.hostdb.timeout");
+  RecEstablishStaticConfigUInt32(hostdb_ip_stale_interval, "proxy.config.hostdb.verify_after");
+  RecEstablishStaticConfigUInt32(hostdb_ip_fail_timeout_interval, "proxy.config.hostdb.fail.timeout");
+  RecEstablishStaticConfigUInt32(hostdb_serve_stale_but_revalidate, "proxy.config.hostdb.serve_stale_for");
+  RecEstablishStaticConfigUInt32(hostdb_round_robin_max_count, "proxy.config.hostdb.round_robin_max_count");
   const char *interval_config = "proxy.config.hostdb.host_file.interval";
   {
     RecInt tmp_interval{};
 
-    REC_ReadConfigInteger(tmp_interval, interval_config);
+    tmp_interval                   = RecGetRecordInt(interval_config).value_or(0);
     hostdb_hostfile_check_interval = std::chrono::seconds(tmp_interval);
   }
   RecRegisterConfigUpdateCb(
@@ -457,12 +409,6 @@ reply_to_cont(Continuation *cont, HostDBRecord *r, bool is_srv = false)
 }
 
 inline HostResStyle
-host_res_style_for(sockaddr const *ip)
-{
-  return ats_is_ip6(ip) ? HOST_RES_IPV6_ONLY : HOST_RES_IPV4_ONLY;
-}
-
-inline HostResStyle
 host_res_style_for(HostDBMark mark)
 {
   return HOSTDB_MARK_IPV4 == mark ? HOST_RES_IPV4_ONLY : HOSTDB_MARK_IPV6 == mark ? HOST_RES_IPV6_ONLY : HOST_RES_NONE;
@@ -480,18 +426,6 @@ db_mark_for(HostResStyle style)
   return zret;
 }
 
-inline HostDBMark
-db_mark_for(sockaddr const *ip)
-{
-  return ats_is_ip6(ip) ? HOSTDB_MARK_IPV6 : HOSTDB_MARK_IPV4;
-}
-
-inline HostDBMark
-db_mark_for(IpAddr const &ip)
-{
-  return ip.isIp6() ? HOSTDB_MARK_IPV6 : HOSTDB_MARK_IPV4;
-}
-
 HostDBRecord::Handle
 probe_ip(HostDBHash const &hash)
 {
@@ -501,7 +435,7 @@ probe_ip(HostDBHash const &hash)
     Dbg(dbg_ctl_hostdb, "DNS %.*s", int(hash.host_name.size()), hash.host_name.data());
     IpAddr tip;
     if (0 == tip.load(hash.host_name)) {
-      result            = HostDBRecord::Handle{HostDBRecord::alloc(hash.host_name, 1)};
+      result            = HostDBRecord::Handle{HostDBRecord::alloc(hash.host_name, 1, 0, hash.port)};
       result->af_family = tip.family();
       auto &info        = result->rr_info()[0];
       info.assign(tip);
@@ -797,29 +731,6 @@ HostDBProcessor::getbyname_imm(Continuation *cont, cb_process_result_pfn process
   return getby(cont, process_hostdb_info, hash, opt);
 }
 
-Action *
-HostDBProcessor::iterate(Continuation *cont)
-{
-  ink_assert(cont->mutex->thread_holding == this_ethread());
-  EThread *thread = cont->mutex->thread_holding;
-
-  Metrics::Counter::increment(hostdb_rsb.total_lookups);
-
-  HostDBContinuation         *c = hostDBContAllocator.alloc();
-  HostDBContinuation::Options copt;
-  copt.cont           = cont;
-  copt.force_dns      = false;
-  copt.timeout        = 0;
-  copt.host_res_style = HOST_RES_NONE;
-  c->init(HostDBHash(), copt);
-  c->current_iterate_pos = 0;
-  SET_CONTINUATION_HANDLER(c, &HostDBContinuation::iterateEvent);
-
-  thread->schedule_in(c, HOST_DB_RETRY_PERIOD);
-
-  return &c->action;
-}
-
 // Lookup done, insert into the local table, return data to the
 // calling continuation.
 // NOTE: if "i" exists it means we already allocated the space etc, just return
@@ -1010,7 +921,7 @@ HostDBContinuation::dnsEvent(int event, HostEnt *e)
 
     // In the event that the lookup failed (SOA response-- for example) we want to use hash.host_name, since it'll be ""
     TextView query_name = (failed || !hash.host_name.empty()) ? hash.host_name : TextView{e->ent.h_name, strlen(e->ent.h_name)};
-    HostDBRecord::Handle r{HostDBRecord::alloc(query_name, valid_records, failed ? 0 : e->srv_hosts.srv_hosts_length)};
+    HostDBRecord::Handle r{HostDBRecord::alloc(query_name, valid_records, failed ? 0 : e->srv_hosts.srv_hosts_length, hash.port)};
     r->key              = hash.hash.fold(); // always set the key
     r->af_family        = af;
     r->flags.f.failed_p = failed;
@@ -1139,57 +1050,6 @@ HostDBContinuation::dnsEvent(int event, HostEnt *e)
     //
     return EVENT_DONE;
   }
-}
-
-int
-HostDBContinuation::iterateEvent(int event, Event *e)
-{
-  Dbg(dbg_ctl_hostdb, "iterateEvent event=%d eventp=%p", event, e);
-  ink_assert(!link.prev && !link.next);
-  EThread *t = e ? e->ethread : this_ethread();
-
-  MUTEX_TRY_LOCK(lock, action.mutex, t);
-  if (!lock.is_locked()) {
-    Dbg(dbg_ctl_hostdb, "iterateEvent event=%d eventp=%p: reschedule due to not getting action mutex", event, e);
-    mutex->thread_holding->schedule_in(this, HOST_DB_RETRY_PERIOD);
-    return EVENT_CONT;
-  }
-
-  if (action.cancelled) {
-    hostdb_cont_free(this);
-    return EVENT_DONE;
-  }
-
-  // let's iterate through another record and then reschedule ourself.
-  if (current_iterate_pos < hostDB.refcountcache->partition_count()) {
-    // TODO: configurable number at a time?
-    ts::shared_mutex                  &bucket_lock = hostDB.refcountcache->get_partition(current_iterate_pos).lock;
-    std::shared_lock<ts::shared_mutex> lock{bucket_lock};
-
-    auto &partMap = hostDB.refcountcache->get_partition(current_iterate_pos).get_map();
-    for (const auto &it : partMap) {
-      auto *r = static_cast<HostDBRecord *>(it.item.get());
-      if (r && !r->is_failed()) {
-        action.continuation->handleEvent(EVENT_INTERVAL, static_cast<void *>(r));
-      }
-    }
-    current_iterate_pos++;
-  }
-
-  if (current_iterate_pos < hostDB.refcountcache->partition_count()) {
-    // And reschedule ourselves to pickup the next bucket after HOST_DB_RETRY_PERIOD.
-    Dbg(dbg_ctl_hostdb, "iterateEvent event=%d eventp=%p: completed current iteration %ld of %ld", event, e, current_iterate_pos,
-        hostDB.refcountcache->partition_count());
-    mutex->thread_holding->schedule_in(this, HOST_DB_ITERATE_PERIOD);
-    return EVENT_CONT;
-  } else {
-    Dbg(dbg_ctl_hostdb, "iterateEvent event=%d eventp=%p: completed FINAL iteration %ld", event, e, current_iterate_pos);
-    // if there are no more buckets, then we're done.
-    action.continuation->handleEvent(EVENT_DONE, nullptr);
-    hostdb_cont_free(this);
-  }
-
-  return EVENT_DONE;
 }
 
 //
@@ -1383,7 +1243,7 @@ HostDBContinuation::backgroundEvent(int /* event ATS_UNUSED */, Event * /* e ATS
     bool update_p = false; // do we need to reparse the file and update?
     char path[PATH_NAME_MAX];
 
-    REC_ReadConfigString(path, "proxy.config.hostdb.host_file.path", sizeof(path));
+    RecGetRecordString("proxy.config.hostdb.host_file.path", path, sizeof(path));
     if (0 != strcasecmp(hostdb_hostfile_path.string(), path)) {
       Dbg(dbg_ctl_hostdb, "%s",
           swoc::bwprint(dbg, R"(Updating hosts file from "{}" to "{}")", hostdb_hostfile_path.view(), swoc::bwf::FirstOf(path, ""))
@@ -1460,14 +1320,16 @@ HostDBRecord::select_best_http(ts_time now, ts_seconds fail_window, sockaddr con
       // Starting at the current target, search for a valid one.
       for (unsigned short i = 0; i < rr_count; i++) {
         auto target = &info[this->rr_idx(i)];
-        if (target->select(now, fail_window)) {
+        if (!target->is_down(now, fail_window)) {
           best_alive = target;
           break;
         }
       }
     }
   } else {
-    best_alive = &info[0];
+    if (!info[0].is_down(now, fail_window)) {
+      best_alive = &info[0];
+    }
   }
 
   return best_alive;
@@ -1555,33 +1417,6 @@ ink_hostdb_init(ts::ModuleVersion v)
   hostdb_rsb.insert_duplicate_to_pending_dns = Metrics::Counter::createPtr("proxy.process.hostdb.insert_duplicate_to_pending_dns");
 
   ts_host_res_global_init();
-}
-
-struct HostDBFileContinuation : public Continuation {
-  using self = HostDBFileContinuation;
-  using Keys = std::vector<CryptoHash>;
-
-  int            idx  = 0;       ///< Working index.
-  const char    *name = nullptr; ///< Host name (just for debugging)
-  Keys          *keys = nullptr; ///< Entries from file.
-  CryptoHash     hash;           ///< Key for entry.
-  ats_scoped_str path;           ///< Used to keep the host file name around.
-
-  HostDBFileContinuation() : Continuation(nullptr) {}
-  /// Finish update
-  static void finish(Keys *keys ///< Valid keys from update.
-  );
-  /// Clean up this instance.
-  void destroy();
-};
-
-ClassAllocator<HostDBFileContinuation> hostDBFileContAllocator("hostDBFileContAllocator");
-
-void
-HostDBFileContinuation::destroy()
-{
-  this->~HostDBFileContinuation();
-  hostDBFileContAllocator.free(this);
 }
 
 // Host file processing globals.
@@ -1712,7 +1547,7 @@ HostDBRecord::free()
 }
 
 HostDBRecord *
-HostDBRecord::alloc(TextView query_name, unsigned int rr_count, size_t srv_name_size)
+HostDBRecord::alloc(TextView query_name, unsigned int rr_count, size_t srv_name_size, in_port_t port)
 {
   const swoc::Scalar<8, ssize_t> qn_size = round_up(query_name.size() + 1);
   const swoc::Scalar<8, ssize_t> r_size  = round_up(sizeof(self_type) + qn_size + rr_count * sizeof(HostDBInfo) + srv_name_size);
@@ -1724,6 +1559,7 @@ HostDBRecord::alloc(TextView query_name, unsigned int rr_count, size_t srv_name_
   new (self) self_type();
   self->_iobuffer_index = iobuffer_index;
   self->_record_size    = r_size;
+  self->_port           = port;
 
   Dbg(dbg_ctl_hostdb, "allocating %ld bytes for %.*s with %d RR records at [%p]", r_size.value(), int(query_name.size()),
       query_name.data(), rr_count, self);
@@ -1739,22 +1575,6 @@ HostDBRecord::alloc(TextView query_name, unsigned int rr_count, size_t srv_name_
     new (&info) std::remove_reference_t<decltype(info)>;
   }
 
-  return self;
-}
-
-HostDBRecord::self_type *
-HostDBRecord::unmarshall(char *buff, unsigned size)
-{
-  if (size < sizeof(self_type)) {
-    return nullptr;
-  }
-  auto src = reinterpret_cast<self_type *>(buff);
-  ink_release_assert(size == src->_record_size);
-  auto ptr  = ioBufAllocator[src->_iobuffer_index].alloc_void();
-  auto self = static_cast<self_type *>(ptr);
-  new (self) self_type();
-  auto delta = sizeof(RefCountObj); // skip the VFTP and ref count.
-  memcpy(static_cast<std::byte *>(ptr) + delta, buff + delta, size - delta);
   return self;
 }
 
@@ -1784,7 +1604,6 @@ HostDBRecord::select_best_srv(char *target, InkRand *rand, ts_time now, ts_secon
 {
   ink_assert(rr_count <= 0 || static_cast<unsigned int>(rr_count) < hostdb_round_robin_max_count);
 
-  int         i      = 0;
   int         live_n = 0;
   uint32_t    weight = 0, p = INT32_MAX;
   HostDBInfo *result = nullptr;
@@ -1792,16 +1611,16 @@ HostDBRecord::select_best_srv(char *target, InkRand *rand, ts_time now, ts_secon
   // Array of live targets, sized by @a live_n
   ts::LocalBuffer<HostDBInfo *, 16> live_buf(rr.count());
   HostDBInfo                      **live = live_buf.data();
-  for (auto &target : rr) {
+  for (auto &rr_target : rr) {
     // skip down targets.
-    if (rr[i].is_down(now, fail_window)) {
+    if (rr_target.is_down(now, fail_window)) {
       continue;
     }
 
-    if (target.data.srv.srv_priority <= p) {
-      p               = target.data.srv.srv_priority;
-      weight         += target.data.srv.srv_weight;
-      live[live_n++]  = &target;
+    if (rr_target.data.srv.srv_priority <= p) {
+      p               = rr_target.data.srv.srv_priority;
+      weight         += rr_target.data.srv.srv_weight;
+      live[live_n++]  = &rr_target;
     } else {
       break;
     }
@@ -1811,7 +1630,8 @@ HostDBRecord::select_best_srv(char *target, InkRand *rand, ts_time now, ts_secon
     result = this->select_next_rr(now, fail_window);
   } else {
     uint32_t xx = rand->random() % weight;
-    for (i = 0; i < live_n - 1 && xx >= live[i]->data.srv.srv_weight; ++i) {
+    int      i  = 0;
+    for (; i < live_n - 1 && xx >= live[i]->data.srv.srv_weight; ++i) {
       xx -= live[i]->data.srv.srv_weight;
     }
 
@@ -1831,7 +1651,7 @@ HostDBRecord::select_next_rr(ts_time now, ts_seconds fail_window)
   auto rr_info = this->rr_info();
   for (unsigned idx = 0, limit = rr_info.count(); idx < limit; ++idx) {
     auto &target = rr_info[this->next_rr()];
-    if (target.select(now, fail_window)) {
+    if (!target.is_down(now, fail_window)) {
       return &target;
     }
   }
@@ -1890,13 +1710,19 @@ ResolveInfo::set_active(HostDBInfo *info)
 }
 
 bool
-ResolveInfo::select_next_rr()
+ResolveInfo::select_next_rr(ts_time now, ts_seconds fail_window)
 {
   if (active) {
     if (auto rr_info{this->record->rr_info()}; rr_info.count() > 1) {
-      unsigned limit = active - rr_info.data(), idx = (limit + 1) % rr_info.count();
-      while ((idx = (idx + 1) % rr_info.count()) != limit && !rr_info[idx].is_alive()) {}
-      active = &rr_info[idx];
+      const unsigned limit = active - rr_info.data();
+      size_t         idx   = (limit + 1) % rr_info.count();
+      for (; idx != limit; idx = (idx + 1) % rr_info.count()) {
+        if (!rr_info[idx].is_down(now, fail_window)) {
+          active = &rr_info[idx];
+          break;
+        }
+      }
+
       return idx != limit; // if the active record was actually changed.
     }
   }

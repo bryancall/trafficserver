@@ -56,7 +56,7 @@ autest:
     log_validation:
       traffic_out:
         contains:
-          - expression: 'perform_transform_cache_write_action CACHE_DO_REPLACE'
+          - expression: 'perform_transform_cache_write_action CacheAction_t::REPLACE'
             description: 'Stale cache is replaced via RangeTransform'
 
 sessions:

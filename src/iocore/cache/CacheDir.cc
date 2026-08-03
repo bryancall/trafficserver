@@ -30,6 +30,11 @@
 
 #include "tscore/hugepages.h"
 #include "tscore/Random.h"
+#include "ts/ats_probe.h"
+#include "iocore/eventsystem/Tasks.h"
+
+#include <thread>
+#include <unordered_map>
 
 #ifdef LOOP_CHECK_MODE
 #define DIR_LOOP_THRESHOLD 1000
@@ -119,7 +124,6 @@ OpenDir::signal_readers(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
   while ((c = delayed_readers.dequeue())) {
     CACHE_TRY_LOCK(lock, c->mutex, t);
     if (lock.is_locked()) {
-      c->f.open_read_timeout = 0;
       c->handleEvent(EVENT_IMMEDIATE, nullptr);
       continue;
     }
@@ -168,17 +172,6 @@ OpenDir::open_read(const CryptoHash *key) const
   return nullptr;
 }
 
-int
-OpenDirEntry::wait(CacheVC *cont, int msec)
-{
-  ink_assert(cont->stripe->mutex->thread_holding == this_ethread());
-  cont->f.open_read_timeout = 1;
-  ink_assert(!cont->trigger);
-  cont->trigger = cont->stripe->mutex->thread_holding->schedule_in_local(cont, HRTIME_MSECONDS(msec));
-  readers.push(cont);
-  return EVENT_CONT;
-}
-
 //
 // Cache Directory
 //
@@ -217,16 +210,16 @@ dir_bucket_loop_check(Dir *start_dir, Dir *seg)
 // adds all the directory entries
 // in a segment to the segment freelist
 void
-dir_init_segment(int s, Stripe *stripe)
+Directory::init_segment(int s)
 {
-  stripe->directory.header->freelist[s] = 0;
-  Dir *seg                              = stripe->directory.get_segment(s);
+  this->header->freelist[s] = 0;
+  Dir *seg                  = this->get_segment(s);
   int  l, b;
-  memset(static_cast<void *>(seg), 0, SIZEOF_DIR * DIR_DEPTH * stripe->directory.buckets);
+  memset(static_cast<void *>(seg), 0, SIZEOF_DIR * DIR_DEPTH * this->buckets);
   for (l = 1; l < DIR_DEPTH; l++) {
-    for (b = 0; b < stripe->directory.buckets; b++) {
+    for (b = 0; b < this->buckets; b++) {
       Dir *bucket = dir_bucket(b, seg);
-      dir_free_entry(dir_bucket_row(bucket, l), s, stripe);
+      this->free_entry(dir_bucket_row(bucket, l), s);
     }
   }
 }
@@ -234,24 +227,24 @@ dir_init_segment(int s, Stripe *stripe)
 // break the infinite loop in directory entries
 // Note : abuse of the token bit in dir entries
 int
-dir_bucket_loop_fix(Dir *start_dir, int s, Stripe *stripe)
+Directory::bucket_loop_fix(Dir *start_dir, int s)
 {
-  if (!dir_bucket_loop_check(start_dir, stripe->directory.get_segment(s))) {
+  if (!dir_bucket_loop_check(start_dir, this->get_segment(s))) {
     Warning("Dir loop exists, clearing segment %d", s);
-    dir_init_segment(s, stripe);
+    this->init_segment(s);
     return 1;
   }
   return 0;
 }
 
 int
-dir_freelist_length(Stripe *stripe, int s)
+Directory::freelist_length(int s)
 {
   int  free = 0;
-  Dir *seg  = stripe->directory.get_segment(s);
-  Dir *e    = dir_from_offset(stripe->directory.header->freelist[s], seg);
-  if (dir_bucket_loop_fix(e, s, stripe)) {
-    return (DIR_DEPTH - 1) * stripe->directory.buckets;
+  Dir *seg  = this->get_segment(s);
+  Dir *e    = dir_from_offset(this->header->freelist[s], seg);
+  if (this->bucket_loop_fix(e, s)) {
+    return (DIR_DEPTH - 1) * this->buckets;
   }
   while (e) {
     free++;
@@ -261,13 +254,13 @@ dir_freelist_length(Stripe *stripe, int s)
 }
 
 int
-dir_bucket_length(Dir *b, int s, Stripe *stripe)
+Directory::bucket_length(Dir *b, int s)
 {
   Dir *e   = b;
   int  i   = 0;
-  Dir *seg = stripe->directory.get_segment(s);
+  Dir *seg = this->get_segment(s);
 #ifdef LOOP_CHECK_MODE
-  if (dir_bucket_loop_fix(b, s, vol))
+  if (this->bucket_loop_fix(b, s))
     return 1;
 #endif
   while (e) {
@@ -281,15 +274,15 @@ dir_bucket_length(Dir *b, int s, Stripe *stripe)
 }
 
 int
-check_dir(Stripe *stripe)
+Directory::check()
 {
   int i, s;
   Dbg(dbg_ctl_cache_check_dir, "inside check dir");
-  for (s = 0; s < stripe->directory.segments; s++) {
-    Dir *seg = stripe->directory.get_segment(s);
-    for (i = 0; i < stripe->directory.buckets; i++) {
+  for (s = 0; s < this->segments; s++) {
+    Dir *seg = this->get_segment(s);
+    for (i = 0; i < this->buckets; i++) {
       Dir *b = dir_bucket(i, seg);
-      if (!(dir_bucket_length(b, s, stripe) >= 0)) {
+      if (!(this->bucket_length(b, s) >= 0)) {
         return 0;
       }
       if (!(!dir_next(b) || dir_offset(b))) {
@@ -304,53 +297,7 @@ check_dir(Stripe *stripe)
 }
 
 inline void
-unlink_from_freelist(Dir *e, int s, Stripe *stripe)
-{
-  Dir *seg = stripe->directory.get_segment(s);
-  Dir *p   = dir_from_offset(dir_prev(e), seg);
-  if (p) {
-    dir_set_next(p, dir_next(e));
-  } else {
-    stripe->directory.header->freelist[s] = dir_next(e);
-  }
-  Dir *n = dir_from_offset(dir_next(e), seg);
-  if (n) {
-    dir_set_prev(n, dir_prev(e));
-  }
-}
-
-inline Dir *
-dir_delete_entry(Dir *e, Dir *p, int s, Stripe *stripe)
-{
-  Dir *seg                        = stripe->directory.get_segment(s);
-  int  no                         = dir_next(e);
-  stripe->directory.header->dirty = 1;
-  if (p) {
-    unsigned int fo = stripe->directory.header->freelist[s];
-    unsigned int eo = dir_to_offset(e, seg);
-    dir_clear(e);
-    dir_set_next(p, no);
-    dir_set_next(e, fo);
-    if (fo) {
-      dir_set_prev(dir_from_offset(fo, seg), eo);
-    }
-    stripe->directory.header->freelist[s] = eo;
-  } else {
-    Dir *n = next_dir(e, seg);
-    if (n) {
-      dir_assign(e, n);
-      dir_delete_entry(n, e, s, stripe);
-      return e;
-    } else {
-      dir_clear(e);
-      return nullptr;
-    }
-  }
-  return dir_from_offset(no, seg);
-}
-
-inline void
-dir_clean_bucket(Dir *b, int s, Stripe *stripe)
+dir_clean_bucket(Dir *b, int s, StripeSM *stripe)
 {
   Dir *e = b, *p = nullptr;
   Dir *seg = stripe->directory.get_segment(s);
@@ -361,20 +308,22 @@ dir_clean_bucket(Dir *b, int s, Stripe *stripe)
 #ifdef LOOP_CHECK_MODE
     loop_count++;
     if (loop_count > DIR_LOOP_THRESHOLD) {
-      if (dir_bucket_loop_fix(b, s, vol))
+      if (stripe->directory.bucket_loop_fix(b, s))
         return;
     }
 #endif
     if (!stripe->dir_valid(e) || !dir_offset(e)) {
       if (dbg_ctl_dir_clean.on()) {
         Dbg(dbg_ctl_dir_clean, "cleaning Stripe:%s: %p tag %X boffset %" PRId64 " b %p p %p bucket len %d", stripe->hash_text.get(),
-            e, dir_tag(e), dir_offset(e), b, p, dir_bucket_length(b, s, stripe));
+            e, dir_tag(e), dir_offset(e), b, p, stripe->directory.bucket_length(b, s));
       }
       if (dir_offset(e)) {
         ts::Metrics::Gauge::decrement(cache_rsb.direntries_used);
         ts::Metrics::Gauge::decrement(stripe->cache_vol->vol_rsb.direntries_used);
       }
-      e = dir_delete_entry(e, p, s, stripe);
+      // Match cache_dir_remove arguments
+      ATS_PROBE7(cache_dir_remove_clean_bucket, stripe->fd, s, dir_to_offset(e, seg), dir_offset(e), dir_approx_size(e), 0, 0);
+      e = stripe->directory.delete_entry(e, p, s);
       continue;
     }
     p = e;
@@ -383,28 +332,28 @@ dir_clean_bucket(Dir *b, int s, Stripe *stripe)
 }
 
 void
-dir_clean_segment(int s, Stripe *stripe)
+Directory::clean_segment(int s, StripeSM *stripe)
 {
-  Dir *seg = stripe->directory.get_segment(s);
-  for (int64_t i = 0; i < stripe->directory.buckets; i++) {
+  Dir *seg = this->get_segment(s);
+  for (int64_t i = 0; i < this->buckets; i++) {
     dir_clean_bucket(dir_bucket(i, seg), s, stripe);
     ink_assert(!dir_next(dir_bucket(i, seg)) || dir_offset(dir_bucket(i, seg)));
   }
 }
 
 void
-dir_clean_vol(Stripe *stripe)
+Directory::cleanup(StripeSM *stripe)
 {
-  for (int64_t i = 0; i < stripe->directory.segments; i++) {
-    dir_clean_segment(i, stripe);
+  for (int64_t i = 0; i < this->segments; i++) {
+    this->clean_segment(i, stripe);
   }
   CHECK_DIR(d);
 }
 
 void
-dir_clear_range(off_t start, off_t end, Stripe *stripe)
+Directory::clear_range(off_t start, off_t end, StripeSM *stripe)
 {
-  for (off_t i = 0; i < stripe->directory.entries(); i++) {
+  for (off_t i = 0; i < this->entries(); i++) {
     Dir *e = dir_index(stripe, i);
     if (dir_offset(e) >= static_cast<int64_t>(start) && dir_offset(e) < static_cast<int64_t>(end)) {
       ts::Metrics::Gauge::decrement(cache_rsb.direntries_used);
@@ -412,7 +361,7 @@ dir_clear_range(off_t start, off_t end, Stripe *stripe)
       dir_set_offset(e, 0); // delete
     }
   }
-  dir_clean_vol(stripe);
+  this->cleanup(stripe);
 }
 
 void
@@ -431,7 +380,7 @@ check_bucket_not_contains(Dir *b, Dir *e, Dir *seg)
 void
 freelist_clean(int s, StripeSM *stripe)
 {
-  dir_clean_segment(s, stripe);
+  stripe->directory.clean_segment(s, stripe);
   if (stripe->directory.header->freelist[s]) {
     return;
   }
@@ -449,7 +398,7 @@ freelist_clean(int s, StripeSM *stripe)
       }
     }
   }
-  dir_clean_segment(s, stripe);
+  stripe->directory.clean_segment(s, stripe);
 }
 
 inline Dir *
@@ -464,7 +413,7 @@ freelist_pop(int s, StripeSM *stripe)
   stripe->directory.header->freelist[s] = dir_next(e);
   // if the freelist if bad, punt.
   if (dir_offset(e)) {
-    dir_init_segment(s, stripe);
+    stripe->directory.init_segment(s);
     return nullptr;
   }
   Dir *h = dir_from_offset(stripe->directory.header->freelist[s], seg);
@@ -475,29 +424,29 @@ freelist_pop(int s, StripeSM *stripe)
 }
 
 void
-dir_free_entry(Dir *e, int s, Stripe *stripe)
+Directory::free_entry(Dir *e, int s)
 {
-  Dir         *seg = stripe->directory.get_segment(s);
-  unsigned int fo  = stripe->directory.header->freelist[s];
+  Dir         *seg = this->get_segment(s);
+  unsigned int fo  = this->header->freelist[s];
   unsigned int eo  = dir_to_offset(e, seg);
   dir_set_next(e, fo);
   if (fo) {
     dir_set_prev(dir_from_offset(fo, seg), eo);
   }
-  stripe->directory.header->freelist[s] = eo;
+  this->header->freelist[s] = eo;
 }
 
 int
-dir_probe(const CacheKey *key, StripeSM *stripe, Dir *result, Dir **last_collision)
+Directory::probe(const CacheKey *key, StripeSM *stripe, Dir *result, Dir **last_collision)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
-  int  s   = key->slice32(0) % stripe->directory.segments;
-  int  b   = key->slice32(1) % stripe->directory.buckets;
-  Dir *seg = stripe->directory.get_segment(s);
+  int  s   = key->slice32(0) % this->segments;
+  int  b   = key->slice32(1) % this->buckets;
+  Dir *seg = this->get_segment(s);
   Dir *e = nullptr, *p = nullptr, *collision = *last_collision;
   CHECK_DIR(d);
 #ifdef LOOP_CHECK_MODE
-  if (dir_bucket_loop_fix(dir_bucket(b, seg), s, vol))
+  if (this->bucket_loop_fix(dir_bucket(b, seg), s))
     return 0;
 #endif
 Lagain:
@@ -508,7 +457,7 @@ Lagain:
         ink_assert(dir_offset(e));
         // Bug: 51680. Need to check collision before checking
         // dir_valid(). In case of a collision, if !dir_valid(), we
-        // don't want to call dir_delete_entry.
+        // don't want to call Directory::delete_entry.
         if (collision) {
           if (collision == e) {
             collision = nullptr;
@@ -533,7 +482,9 @@ Lagain:
         } else { // delete the invalid entry
           ts::Metrics::Gauge::decrement(cache_rsb.direntries_used);
           ts::Metrics::Gauge::decrement(stripe->cache_vol->vol_rsb.direntries_used);
-          e = dir_delete_entry(e, p, s, stripe);
+          ATS_PROBE7(cache_dir_remove_invalid, stripe->fd, s, dir_to_offset(e, seg), dir_offset(e), dir_approx_size(e),
+                     key->slice64(0), key->slice64(1));
+          e = this->delete_entry(e, p, s);
           continue;
         }
       } else {
@@ -557,13 +508,13 @@ Lagain:
 }
 
 int
-dir_insert(const CacheKey *key, StripeSM *stripe, Dir *to_part)
+Directory::insert(const CacheKey *key, StripeSM *stripe, Dir *to_part)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
-  int s  = key->slice32(0) % stripe->directory.segments, l;
-  int bi = key->slice32(1) % stripe->directory.buckets;
+  int s  = key->slice32(0) % this->segments, l;
+  int bi = key->slice32(1) % this->buckets;
   ink_assert(dir_approx_size(to_part) <= MAX_FRAG_SIZE + sizeof(Doc));
-  Dir *seg = stripe->directory.get_segment(s);
+  Dir *seg = this->get_segment(s);
   Dir *e   = nullptr;
   Dir *b   = dir_bucket(bi, seg);
 #if defined(DEBUG) && defined(DO_CHECK_DIR_FAST)
@@ -585,7 +536,7 @@ Lagain:
   for (l = 1; l < DIR_DEPTH; l++) {
     e = dir_bucket_row(b, l);
     if (dir_is_empty(e)) {
-      unlink_from_freelist(e, s, stripe);
+      this->unlink_from_freelist(e, s);
       goto Llink;
     }
   }
@@ -606,7 +557,7 @@ Llink:
   do {
     prev = last;
     last = next_dir(last, seg);
-  } while (last && (++l <= stripe->directory.buckets * DIR_DEPTH));
+  } while (last && (++l <= this->buckets * DIR_DEPTH));
 
   dir_set_next(e, 0);
   dir_set_next(prev, dir_to_offset(e, seg));
@@ -616,6 +567,8 @@ Lfill:
   ink_assert(stripe->vol_offset(e) < (stripe->skip + stripe->len));
   DDbg(dbg_ctl_dir_insert, "insert %p %X into vol %d bucket %d at %p tag %X %X boffset %" PRId64 "", e, key->slice32(0), stripe->fd,
        bi, e, key->slice32(1), dir_tag(e), dir_offset(e));
+  ATS_PROBE7(cache_dir_insert, stripe->fd, s, dir_to_offset(e, seg), dir_offset(e), dir_approx_size(e), key->slice64(0),
+             key->slice64(1));
   CHECK_DIR(d);
   stripe->directory.header->dirty = 1;
   ts::Metrics::Gauge::increment(cache_rsb.direntries_used);
@@ -625,12 +578,12 @@ Lfill:
 }
 
 int
-dir_overwrite(const CacheKey *key, StripeSM *stripe, Dir *dir, Dir *overwrite, bool must_overwrite)
+Directory::overwrite(const CacheKey *key, StripeSM *stripe, Dir *dir, Dir *overwrite, bool must_overwrite)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
-  int          s   = key->slice32(0) % stripe->directory.segments, l;
-  int          bi  = key->slice32(1) % stripe->directory.buckets;
-  Dir         *seg = stripe->directory.get_segment(s);
+  int          s   = key->slice32(0) % this->segments, l;
+  int          bi  = key->slice32(1) % this->buckets;
+  Dir         *seg = this->get_segment(s);
   Dir         *e   = nullptr;
   Dir         *b   = dir_bucket(bi, seg);
   unsigned int t   = DIR_MASK_TAG(key->slice32(2));
@@ -641,7 +594,8 @@ dir_overwrite(const CacheKey *key, StripeSM *stripe, Dir *dir, Dir *overwrite, b
 #endif
   CHECK_DIR(d);
 
-  ink_assert((unsigned int)dir_approx_size(dir) <= (unsigned int)(MAX_FRAG_SIZE + sizeof(Doc))); // XXX - size should be unsigned
+  ink_assert(static_cast<unsigned int>(dir_approx_size(dir)) <=
+             static_cast<unsigned int>((MAX_FRAG_SIZE + sizeof(Doc)))); // XXX - size should be unsigned
 Lagain:
   // find entry to overwrite
   e = b;
@@ -650,7 +604,7 @@ Lagain:
 #ifdef LOOP_CHECK_MODE
       loop_count++;
       if (loop_count > DIR_LOOP_THRESHOLD && loop_possible) {
-        if (dir_bucket_loop_fix(b, s, vol)) {
+        if (this->bucket_loop_fix(b, s)) {
           loop_possible = false;
           goto Lagain;
         }
@@ -676,7 +630,7 @@ Lagain:
   for (l = 1; l < DIR_DEPTH; l++) {
     e = dir_bucket_row(b, l);
     if (dir_is_empty(e)) {
-      unlink_from_freelist(e, s, stripe);
+      this->unlink_from_freelist(e, s);
       goto Llink;
     }
   }
@@ -696,7 +650,7 @@ Llink:
   do {
     prev = last;
     last = next_dir(last, seg);
-  } while (last && (++l <= stripe->directory.buckets * DIR_DEPTH));
+  } while (last && (++l <= this->buckets * DIR_DEPTH));
 
   dir_set_next(e, 0);
   dir_set_next(prev, dir_to_offset(e, seg));
@@ -707,17 +661,17 @@ Lfill:
   DDbg(dbg_ctl_dir_overwrite, "overwrite %p %X into vol %d bucket %d at %p tag %X %X boffset %" PRId64 "", e, key->slice32(0),
        stripe->fd, bi, e, t, dir_tag(e), dir_offset(e));
   CHECK_DIR(d);
-  stripe->directory.header->dirty = 1;
+  this->header->dirty = 1;
   return res;
 }
 
 int
-dir_delete(const CacheKey *key, StripeSM *stripe, Dir *del)
+Directory::remove(const CacheKey *key, StripeSM *stripe, Dir *del)
 {
   ink_assert(stripe->mutex->thread_holding == this_ethread());
-  int  s   = key->slice32(0) % stripe->directory.segments;
-  int  b   = key->slice32(1) % stripe->directory.buckets;
-  Dir *seg = stripe->directory.get_segment(s);
+  int  s   = key->slice32(0) % this->segments;
+  int  b   = key->slice32(1) % this->buckets;
+  Dir *seg = this->get_segment(s);
   Dir *e = nullptr, *p = nullptr;
 #ifdef LOOP_CHECK_MODE
   int loop_count = 0;
@@ -730,14 +684,17 @@ dir_delete(const CacheKey *key, StripeSM *stripe, Dir *del)
 #ifdef LOOP_CHECK_MODE
       loop_count++;
       if (loop_count > DIR_LOOP_THRESHOLD) {
-        if (dir_bucket_loop_fix(dir_bucket(b, seg), s, vol))
+        if (this->bucket_loop_fix(dir_bucket(b, seg), s))
           return 0;
       }
 #endif
-      if (dir_compare_tag(e, key) && dir_offset(e) == dir_offset(del)) {
+      int64_t offset = dir_offset(e);
+      if (dir_compare_tag(e, key) && offset == dir_offset(del)) {
         ts::Metrics::Gauge::decrement(cache_rsb.direntries_used);
         ts::Metrics::Gauge::decrement(stripe->cache_vol->vol_rsb.direntries_used);
-        dir_delete_entry(e, p, s, stripe);
+        ATS_PROBE7(cache_dir_remove, stripe->fd, s, dir_to_offset(e, seg), offset, dir_approx_size(e), key->slice64(0),
+                   key->slice64(1));
+        this->delete_entry(e, p, s);
         CHECK_DIR(d);
         return 1;
       }
@@ -801,7 +758,7 @@ dir_lookaside_fixup(const CacheKey *key, StripeSM *stripe)
   EvacuationBlock *b = stripe->lookaside[i].head;
   while (b) {
     if (b->evac_frags.key == *key) {
-      int res = dir_overwrite(key, stripe, &b->new_dir, &b->dir, false);
+      int res = stripe->directory.overwrite(key, stripe, &b->new_dir, &b->dir, false);
       DDbg(dbg_ctl_dir_lookaside, "fixup %X %X offset %" PRId64 " phase %d %d", key->slice32(0), key->slice32(1),
            dir_offset(&b->new_dir), dir_phase(&b->new_dir), res);
       int64_t o = dir_offset(&b->dir), n = dir_offset(&b->new_dir);
@@ -859,14 +816,56 @@ dir_lookaside_remove(const CacheKey *key, StripeSM *stripe)
   return;
 }
 
-// Cache Sync
-//
+// Cache Dir Sync
 
 void
 dir_sync_init()
 {
-  cacheDirSync          = new CacheSync;
-  cacheDirSync->trigger = eventProcessor.schedule_in(cacheDirSync, HRTIME_SECONDS(cache_config_dir_sync_frequency));
+  static std::vector<std::unique_ptr<CacheSync>>    cache_syncs;
+  static bool                                       initialized = false;
+  std::unordered_map<CacheDisk *, std::vector<int>> drive_stripe_map;
+
+  if (initialized) {
+    Warning("dir_sync_init() called multiple times - ignoring");
+    return;
+  }
+  initialized = true;
+
+  for (int i = 0; i < gnstripes; i++) {
+    drive_stripe_map[gstripes[i]->disk].push_back(i);
+  }
+
+  if (drive_stripe_map.empty()) {
+    Dbg(dbg_ctl_cache_dir_sync, "No stripes to sync - dir_sync_init complete");
+    return;
+  }
+
+  int num_tasks = std::max(1, (cache_config_dir_sync_parallel_tasks == -1) ? static_cast<int>(drive_stripe_map.size()) :
+                                                                             cache_config_dir_sync_parallel_tasks);
+
+  cache_syncs.resize(num_tasks);
+  for (int i = 0; i < num_tasks; i++) {
+    cache_syncs[i] = std::make_unique<CacheSync>();
+  }
+
+  int task_idx = 0;
+
+  for (auto &[disk, indices] : drive_stripe_map) {
+    int target_task = task_idx % num_tasks;
+
+    Dbg(dbg_ctl_cache_dir_sync, "Disk %s: %zu stripe(s) assigned to task %d", disk->path, indices.size(), target_task);
+    for (int stripe_idx : indices) {
+      cache_syncs[target_task]->stripe_indices.push_back(stripe_idx);
+    }
+    task_idx++;
+  }
+
+  for (int i = 0; i < num_tasks; i++) {
+    Dbg(dbg_ctl_cache_dir_sync, "Task %d: syncing %zu stripe(s)", i, cache_syncs[i]->stripe_indices.size());
+    cache_syncs[i]->current_index = 0;
+    cache_syncs[i]->trigger =
+      eventProcessor.schedule_in(cache_syncs[i].get(), HRTIME_SECONDS(cache_config_dir_sync_frequency), ET_TASK);
+  }
 }
 
 void
@@ -882,16 +881,16 @@ CacheSync::aio_write(int fd, char *b, int n, off_t o)
 }
 
 uint64_t
-dir_entries_used(Stripe *stripe)
+Directory::entries_used()
 {
   uint64_t full  = 0;
   uint64_t sfull = 0;
-  for (int s = 0; s < stripe->directory.segments; full += sfull, s++) {
-    Dir *seg = stripe->directory.get_segment(s);
+  for (int s = 0; s < this->segments; full += sfull, s++) {
+    Dir *seg = this->get_segment(s);
     sfull    = 0;
-    for (int b = 0; b < stripe->directory.buckets; b++) {
+    for (int b = 0; b < this->buckets; b++) {
       Dir *e = dir_bucket(b, seg);
-      if (dir_bucket_loop_fix(e, s, stripe)) {
+      if (this->bucket_loop_fix(e, s)) {
         sfull = 0;
         break;
       }
@@ -910,24 +909,49 @@ dir_entries_used(Stripe *stripe)
 }
 
 /*
- * this function flushes the cache meta data to disk when
+ * This function flushes the cache meta data to disk when
  * the cache is shutdown. Must *NOT* be used during regular
- * operation.
+ * operation. Stripes are synced in parallel, one thread per
+ * physical disk.
  */
 
 void
 sync_cache_dir_on_shutdown()
 {
-  Dbg(dbg_ctl_cache_dir_sync, "sync started");
-  EThread *t = reinterpret_cast<EThread *>(0xdeadbeef);
+  Dbg(dbg_ctl_cache_dir_sync, "shutdown sync started");
+
+  std::unordered_map<CacheDisk *, std::vector<int>> drive_stripe_map;
+
   for (int i = 0; i < gnstripes; i++) {
-    gstripes[i]->shutdown(t);
+    drive_stripe_map[gstripes[i]->disk].push_back(i);
   }
-  Dbg(dbg_ctl_cache_dir_sync, "sync done");
+
+  std::vector<std::thread> threads;
+
+  threads.reserve(drive_stripe_map.size());
+  for (auto &[disk, indices] : drive_stripe_map) {
+    Dbg(dbg_ctl_cache_dir_sync, "Disk %s: syncing %zu stripe(s)", disk->path, indices.size());
+    auto stripe_indices = indices;
+    threads.emplace_back([stripe_indices]() {
+      // Use a thread_local variable to give each OS thread a unique EThread* sentinel instead of 0xdeadbeef.
+      thread_local char thread_sentinel;
+      EThread          *t = reinterpret_cast<EThread *>(&thread_sentinel);
+
+      for (int idx : stripe_indices) {
+        gstripes[idx]->shutdown(t);
+      }
+    });
+  }
+
+  for (auto &thr : threads) {
+    thr.join();
+  }
+
+  Dbg(dbg_ctl_cache_dir_sync, "shutdown sync done");
 }
 
 int
-CacheSync::mainEvent(int event, Event *e)
+CacheSync::mainEvent(int event, Event * /* e ATS_UNUSED */)
 {
   if (trigger) {
     trigger->cancel_action();
@@ -935,26 +959,26 @@ CacheSync::mainEvent(int event, Event *e)
   }
 
 Lrestart:
-  if (stripe_index >= gnstripes) {
-    stripe_index = 0;
+  if (current_index >= static_cast<int>(stripe_indices.size())) {
+    current_index = 0;
+#if FREE_BUF_BETWEEN_CYCLES
+    // Free buffer between sync cycles to avoid holding large amounts of memory
     if (buf) {
       if (buf_huge) {
         ats_free_hugepage(buf, buflen);
       } else {
         ats_free(buf);
       }
-      buflen   = 0;
       buf      = nullptr;
+      buflen   = 0;
       buf_huge = false;
     }
-    Dbg(dbg_ctl_cache_dir_sync, "sync done");
-    if (event == EVENT_INTERVAL) {
-      trigger = e->ethread->schedule_in(this, HRTIME_SECONDS(cache_config_dir_sync_frequency));
-    } else {
-      trigger = eventProcessor.schedule_in(this, HRTIME_SECONDS(cache_config_dir_sync_frequency));
-    }
+#endif
+    Dbg(dbg_ctl_cache_dir_sync, "sync cycle done");
+    trigger = eventProcessor.schedule_in(this, HRTIME_SECONDS(cache_config_dir_sync_frequency), ET_TASK);
     return EVENT_CONT;
   }
+  stripe_index = stripe_indices[current_index];
 
   StripeSM *stripe = gstripes[stripe_index]; // must be named "vol" to make STAT macros work.
 
@@ -995,7 +1019,7 @@ Lrestart:
       /* Don't sync the directory to disk if its not dirty. Syncing the
          clean directory to disk is also the cause of INKqa07151. Increasing
          the serial number causes the cache to recover more data than necessary.
-         The dirty bit it set in dir_insert, dir_overwrite and dir_delete_entry
+         The dirty bit is set in dir_insert, overwrite and Directory::delete_entry
        */
       if (!stripe->directory.header->dirty) {
         Dbg(dbg_ctl_cache_dir_sync, "Dir %s not dirty", stripe->hash_text.get());
@@ -1004,6 +1028,7 @@ Lrestart:
       if (stripe->is_io_in_progress() || stripe->get_agg_buf_pos()) {
         Dbg(dbg_ctl_cache_dir_sync, "Dir %s: waiting for agg buffer", stripe->hash_text.get());
         stripe->dir_sync_waiting = true;
+        stripe->waiting_dir_sync = this;
         if (!stripe->is_io_in_progress()) {
           stripe->aggWrite(EVENT_IMMEDIATE, nullptr);
         }
@@ -1069,9 +1094,8 @@ Lrestart:
     return EVENT_CONT;
   }
 Ldone:
-  // done
   writepos = 0;
-  ++stripe_index;
+  current_index++;
   goto Lrestart;
 }
 

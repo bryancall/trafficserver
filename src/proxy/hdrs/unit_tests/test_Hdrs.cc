@@ -20,6 +20,8 @@
  */
 
 #include <string>
+#include <string_view>
+#include <vector>
 #include <cstring>
 #include <cctype>
 #include <bitset>
@@ -29,12 +31,16 @@
 #include <cstdio>
 #include <memory>
 
+using namespace std::literals;
+
 #include "tsutil/Regex.h"
 #include "tscore/ink_time.h"
 #include "tscore/Random.h"
 #include "tsutil/PostScript.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 
 #include "proxy/hdrs/HTTP.h"
 #include "proxy/hdrs/HttpCompat.h"
@@ -44,145 +50,68 @@ TEST_CASE("HdrTestHttpParse", "[proxy][hdrtest]")
 {
   struct Test {
     swoc::TextView msg;
-    int            expected_result;
+    ParseResult    expected_result;
     int            expected_bytes_consumed;
   };
-  static const std::array<Test, 31> tests = {
-    {
-     {"GET /index.html HTTP/1.0\r\n", PARSE_RESULT_DONE, 26},
-     {"GET /index.html HTTP/1.0\r\n\r\n***BODY****", PARSE_RESULT_DONE, 28},
-     {"GET /index.html HTTP/1.0\r\nUser-Agent: foobar\r\n\r\n***BODY****", PARSE_RESULT_DONE, 48},
-     {"GET", PARSE_RESULT_ERROR, 3},
-     {"GET /index.html", PARSE_RESULT_ERROR, 15},
-     {"GET /index.html\r\n", PARSE_RESULT_ERROR, 17},
-     {"GET /index.html HTTP/1.0", PARSE_RESULT_ERROR, 24},
-     {"GET /index.html HTTP/1.0\r", PARSE_RESULT_ERROR, 25},
-     {"GET /index.html HTTP/1.0\n", PARSE_RESULT_DONE, 25},
-     {"GET /index.html HTTP/1.0\n\n", PARSE_RESULT_DONE, 26},
-     {"GET /index.html HTTP/1.0\r\n\r\n", PARSE_RESULT_DONE, 28},
-     {"GET /index.html HTTP/1.0\r\nUser-Agent: foobar", PARSE_RESULT_ERROR, 44},
-     {"GET /index.html HTTP/1.0\r\nUser-Agent: foobar\n", PARSE_RESULT_DONE, 45},
-     {"GET /index.html HTTP/1.0\r\nUser-Agent: foobar\r\n", PARSE_RESULT_DONE, 46},
-     {"GET /index.html HTTP/1.0\r\nUser-Agent: foobar\r\n\r\n", PARSE_RESULT_DONE, 48},
-     {"GET /index.html HTTP/1.0\nUser-Agent: foobar\n", PARSE_RESULT_DONE, 44},
-     {"GET /index.html HTTP/1.0\nUser-Agent: foobar\nBoo: foo\n", PARSE_RESULT_DONE, 53},
-     {"GET /index.html HTTP/1.0\r\nUser-Agent: foobar\r\n", PARSE_RESULT_DONE, 46},
-     {"GET /index.html HTTP/1.0\r\n", PARSE_RESULT_DONE, 26},
-     {"GET /index.html hTTP/1.0\r\n", PARSE_RESULT_ERROR, 26},
-     {"POST /index.html HTTP/1.0\r\nContent-Length: 0\r\n\r\n", PARSE_RESULT_DONE, 48},
-     {"POST /index.html HTTP/1.0\r\nContent-Length: 2147483648\r\n\r\n", PARSE_RESULT_DONE, 57},
-     {"POST /index.html HTTP/1.0\r\nContent-Length: 9223372036854775807\r\n\r\n", PARSE_RESULT_DONE, 66},
-     {"POST /index.html HTTP/1.0\r\nContent-Length: 9223372036854775808\r\n\r\n", PARSE_RESULT_ERROR, 66},
-     {"POST /index.html HTTP/1.0\r\nContent-Length: 99999999999999999999\r\n\r\n", PARSE_RESULT_ERROR, 67},
-     {"POST /index.html HTTP/1.0\r\nContent-Length: -1\r\n\r\n", PARSE_RESULT_ERROR, 49},
-     {"POST /index.html HTTP/1.0\r\nContent-Length: \r\n\r\n", PARSE_RESULT_ERROR, 47},
-     {"POST /index.html HTTP/1.0\r\nContent-Length:\r\n\r\n", PARSE_RESULT_ERROR, 46},
-     {"CONNECT foo.example HTTP/1.1\r\n", PARSE_RESULT_DONE, 30},
-     {"GET foo.example HTTP/1.1\r\n", PARSE_RESULT_ERROR, 26},
-     {"", PARSE_RESULT_ERROR, 0},
-     }
+
+  static const std::vector<Test> http_parse_tests = {
+    {"GET /index.html HTTP/1.0\r\n",                                              ParseResult::DONE,  26},
+    {"GET /index.html HTTP/1.0\r\n\r\n***BODY****",                               ParseResult::DONE,  28},
+    {"GET /index.html HTTP/1.0\r\nUser-Agent: foobar\r\n\r\n***BODY****",         ParseResult::DONE,  48},
+    {"GET",                                                                       ParseResult::ERROR, 3 },
+    {"GET /index.html",                                                           ParseResult::ERROR, 15},
+    {"GET /index.html\r\n",                                                       ParseResult::ERROR, 17},
+    {"GET /index.html HTTP/1.0",                                                  ParseResult::ERROR, 24},
+    {"GET /index.html HTTP/1.0\r",                                                ParseResult::ERROR, 25},
+    {"GET /index.html HTTP/1.0\n",                                                ParseResult::DONE,  25},
+    {"GET /index.html HTTP/1.0\n\n",                                              ParseResult::DONE,  26},
+    {"GET /index.html HTTP/1.0\r\n\r\n",                                          ParseResult::DONE,  28},
+    {"GET /index.html HTTP/1.0\r\nUser-Agent: foobar",                            ParseResult::ERROR, 44},
+    {"GET /index.html HTTP/1.0\r\nUser-Agent: foobar\n",                          ParseResult::DONE,  45},
+    {"GET /index.html HTTP/1.0\r\nUser-Agent: foobar\r\n",                        ParseResult::DONE,  46},
+    {"GET /index.html HTTP/1.0\r\nUser-Agent: foobar\r\n\r\n",                    ParseResult::DONE,  48},
+    {"GET /index.html HTTP/1.0\nUser-Agent: foobar\n",                            ParseResult::DONE,  44},
+    {"GET /index.html HTTP/1.0\nUser-Agent: foobar\nBoo: foo\n",                  ParseResult::DONE,  53},
+    {"GET /index.html HTTP/1.0\r\nUser-Agent: foobar\r\n",                        ParseResult::DONE,  46},
+    {"GET /index.html HTTP/1.0\r\n",                                              ParseResult::DONE,  26},
+    {"GET /index.html hTTP/1.0\r\n",                                              ParseResult::ERROR, 26},
+    {"POST /index.html HTTP/1.0\r\nContent-Length: 0\r\n\r\n",                    ParseResult::DONE,  48},
+    {"POST /index.html HTTP/1.0\r\nContent-Length: 2147483648\r\n\r\n",           ParseResult::DONE,  57},
+    {"POST /index.html HTTP/1.0\r\nContent-Length: 9223372036854775807\r\n\r\n",  ParseResult::DONE,  66},
+    {"POST /index.html HTTP/1.0\r\nContent-Length: 9223372036854775808\r\n\r\n",  ParseResult::ERROR, 66},
+    {"POST /index.html HTTP/1.0\r\nContent-Length: 99999999999999999999\r\n\r\n", ParseResult::ERROR, 67},
+    {"POST /index.html HTTP/1.0\r\nContent-Length: -1\r\n\r\n",                   ParseResult::ERROR, 49},
+    {"POST /index.html HTTP/1.0\r\nContent-Length: \r\n\r\n",                     ParseResult::ERROR, 47},
+    {"POST /index.html HTTP/1.0\r\nContent-Length:\r\n\r\n",                      ParseResult::ERROR, 46},
+    {"CONNECT foo.example HTTP/1.1\r\n",                                          ParseResult::DONE,  30},
+    {"GET foo.example HTTP/1.1\r\n",                                              ParseResult::ERROR, 26},
+    {"",                                                                          ParseResult::ERROR, 0 },
   };
 
-  HTTPParser parser;
-
-  http_parser_init(&parser);
-
-  for (auto const &test : tests) {
-    HTTPHdr  req_hdr;
-    HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64); // extra to prevent proxy allocation.
-
-    req_hdr.create(HTTP_TYPE_REQUEST, HTTP_1_1, heap);
-
-    http_parser_clear(&parser);
-
-    auto start          = test.msg.data();
-    auto ret            = req_hdr.parse_req(&parser, &start, test.msg.data_end(), true);
-    auto bytes_consumed = start - test.msg.data();
-
-    REQUIRE(bytes_consumed == test.expected_bytes_consumed);
-    REQUIRE(ret == test.expected_result);
-
-    req_hdr.destroy();
-  }
-}
-
-TEST_CASE("http_parse_status rejects high-bit bytes without UB", "[proxy][hdrtest]")
-{
-  char buf[] = {'\xff', '\xff', '\xff'};
-  CHECK(http_parse_status(buf, buf + sizeof(buf)) == HTTP_STATUS_NONE);
-}
-
-TEST_CASE("HTTP request parser tolerates high-bit bytes without UB", "[proxy][hdrtest]")
-{
-  struct Test {
-    std::string_view msg;
-    ParseResult      expected_result;
-  };
-
-  static constexpr std::array<Test, 3> tests{
-    {
-     {"GET /x HTTP/\xff.0\r\n\r\n", PARSE_RESULT_ERROR},
-     {"GET /x HTTP/1.\xff\r\n\r\n", PARSE_RESULT_ERROR},
-     {"GET /\xff HTTP/1.0\r\n\r\n", PARSE_RESULT_DONE},
-     }
-  };
+  auto test = GENERATE(from_range(http_parse_tests));
+  CAPTURE(test.msg, test.expected_result, test.expected_bytes_consumed);
 
   HTTPParser parser;
   http_parser_init(&parser);
 
-  for (auto const &test : tests) {
-    HTTPHdr  req_hdr;
-    HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
+  HTTPHdr  req_hdr;
+  HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64); // extra to prevent proxy allocation.
 
-    req_hdr.create(HTTP_TYPE_REQUEST, HTTP_1_1, heap);
+  req_hdr.create(HTTPType::REQUEST, HTTP_1_1, heap);
 
-    auto start = test.msg.data();
-    auto ret   = req_hdr.parse_req(&parser, &start, test.msg.data() + test.msg.size(), true);
+  auto start          = test.msg.data();
+  auto ret            = req_hdr.parse_req(&parser, &start, test.msg.data_end(), true);
+  auto bytes_consumed = start - test.msg.data();
 
-    CHECK(ret == test.expected_result);
+  REQUIRE(bytes_consumed == test.expected_bytes_consumed);
+  REQUIRE(ret == test.expected_result);
 
-    http_parser_clear(&parser);
-    req_hdr.destroy();
-  }
-}
-
-TEST_CASE("HTTP response parser tolerates high-bit bytes without UB", "[proxy][hdrtest]")
-{
-  struct Test {
-    std::string_view msg;
-    ParseResult      expected_result;
-  };
-
-  static constexpr std::array<Test, 3> tests{
-    {
-     {"HTTP/\xff.0 200 OK\r\n\r\n", PARSE_RESULT_ERROR},
-     {"HTTP/1.\xff 200 OK\r\n\r\n", PARSE_RESULT_ERROR},
-     {"HTTP/1.0 \xff\xff\xff OK\r\n\r\n", PARSE_RESULT_DONE},
-     }
-  };
-
-  HTTPParser parser;
-  http_parser_init(&parser);
-
-  for (auto const &test : tests) {
-    HTTPHdr  resp_hdr;
-    HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
-
-    resp_hdr.create(HTTP_TYPE_RESPONSE, HTTP_1_1, heap);
-
-    auto start = test.msg.data();
-    auto ret   = resp_hdr.parse_resp(&parser, &start, test.msg.data() + test.msg.size(), true);
-
-    CHECK(ret == test.expected_result);
-
-    http_parser_clear(&parser);
-    resp_hdr.destroy();
-  }
+  req_hdr.destroy();
 }
 
 TEST_CASE("HTTPHdr destroy clears cached request URL", "[proxy][hdrtest]")
 {
-  swoc::TextView msg{"GET /index.html HTTP/1.1\r\nHost: example.com\r\n\r\n"};
+  constexpr swoc::TextView msg = "GET /index.html HTTP/1.1\r\nHost: example.com\r\n\r\n"sv;
 
   HTTPParser parser;
   http_parser_init(&parser);
@@ -190,10 +119,10 @@ TEST_CASE("HTTPHdr destroy clears cached request URL", "[proxy][hdrtest]")
   HTTPHdr  req_hdr;
   HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
 
-  req_hdr.create(HTTP_TYPE_REQUEST, HTTP_1_1, heap);
+  req_hdr.create(HTTPType::REQUEST, HTTP_1_1, heap);
 
   auto start = msg.data();
-  REQUIRE(req_hdr.parse_req(&parser, &start, msg.data_end(), true) == PARSE_RESULT_DONE);
+  REQUIRE(req_hdr.parse_req(&parser, &start, msg.data_end(), true) == ParseResult::DONE);
 
   // Force population of m_url_cached so it holds a pointer into the heap.
   URL *u = req_hdr.url_get();
@@ -229,7 +158,7 @@ TEST_CASE("HdrTestOversizedFieldRejected", "[proxy][hdrtest]")
   HTTPHdr  req_hdr;
   HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
 
-  req_hdr.create(HTTP_TYPE_REQUEST, HTTP_1_1, heap);
+  req_hdr.create(HTTPType::REQUEST, HTTP_1_1, heap);
 
   // 70000-byte value: name+value stays under the default max_hdr_field_size
   // (131070) but the value alone exceeds UINT16_MAX (65535).
@@ -239,7 +168,7 @@ TEST_CASE("HdrTestOversizedFieldRejected", "[proxy][hdrtest]")
   auto start = tv.data();
   auto ret   = req_hdr.parse_req(&parser, &start, tv.data_end(), true);
 
-  REQUIRE(ret == PARSE_RESULT_ERROR);
+  REQUIRE(ret == ParseResult::ERROR);
 
   req_hdr.destroy();
   http_parser_clear(&parser);
@@ -252,13 +181,13 @@ TEST_CASE("MIMEScanner_fragments", "[proxy][mimescanner_fragments]")
   struct Fragment {
     swoc::TextView msg;
     bool           shares_input;
-    int            expected_result;
+    ParseResult    expected_result;
   };
   constexpr std::array<Fragment, 3> const fragments = {
     {
-     {message.substr(0, 11), true, PARSE_RESULT_CONT},
-     {message.substr(11, 11), true, PARSE_RESULT_CONT},
-     {message.substr(22), false, PARSE_RESULT_OK},
+     {message.substr(0, 11), true, ParseResult::CONT},
+     {message.substr(11, 11), true, ParseResult::CONT},
+     {message.substr(22), false, ParseResult::OK},
      }
   };
 
@@ -266,10 +195,11 @@ TEST_CASE("MIMEScanner_fragments", "[proxy][mimescanner_fragments]")
   swoc::TextView output; // only set on last call
 
   for (auto const &frag : fragments) {
+    CAPTURE(frag.msg, frag.shares_input, frag.expected_result);
     swoc::TextView       input            = frag.msg;
     bool                 got_shares_input = !frag.shares_input;
     constexpr bool const is_eof           = false;
-    ParseResult const    got_res          = scanner.get(input, output, got_shares_input, is_eof, MIMEScanner::LINE);
+    ParseResult const    got_res          = scanner.get(input, output, got_shares_input, is_eof, MIMEScanner::ScanType::LINE);
 
     REQUIRE(frag.expected_result == got_res);
     REQUIRE(frag.shares_input == got_shares_input);
@@ -288,8 +218,8 @@ TEST_CASE("MIMEScanner obs-fold single buffer", "[proxy][mimescanner_obsfold]")
   auto input  = swoc::TextView{buf};
   auto result = scanner.get(input, output, shares_input, false, MIMEScanner::ScanType::FIELD);
 
-  REQUIRE(result == PARSE_RESULT_OK);
-  REQUIRE(output == swoc::TextView{"Foo: bar   baz\r\n"});
+  REQUIRE(result == ParseResult::OK);
+  REQUIRE(output == "Foo: bar   baz\r\n"sv);
 }
 
 TEST_CASE("MIMEScanner obs-fold CR/LF split across fragments", "[proxy][mimescanner_obsfold]")
@@ -304,16 +234,16 @@ TEST_CASE("MIMEScanner obs-fold CR/LF split across fragments", "[proxy][mimescan
   char first[] = "Foo: bar\r";
   auto input   = swoc::TextView{first};
   auto result  = scanner.get(input, output, shares_input, false, MIMEScanner::ScanType::FIELD);
-  REQUIRE(result == PARSE_RESULT_CONT);
+  REQUIRE(result == ParseResult::CONT);
 
   char second[] = "\n baz\r\n";
   input         = swoc::TextView{second};
   shares_input  = true;
   result        = scanner.get(input, output, shares_input, false, MIMEScanner::ScanType::FIELD);
 
-  REQUIRE(result == PARSE_RESULT_OK);
+  REQUIRE(result == ParseResult::OK);
   REQUIRE(shares_input == false);
-  REQUIRE(output == swoc::TextView{"Foo: bar   baz\r\n"});
+  REQUIRE(output == "Foo: bar   baz\r\n"sv);
 }
 
 namespace
@@ -356,11 +286,17 @@ comp_http_hdr(HTTPHdr *h1, HTTPHdr *h2)
 int
 test_http_hdr_copy_over_aux(int testnum, const char *request, const char *response)
 {
-  int     err;
   HTTPHdr req_hdr;
   HTTPHdr resp_hdr;
   HTTPHdr copy1;
   HTTPHdr copy2;
+
+  ts::PostScript cleanup([&]() -> void {
+    req_hdr.destroy();
+    resp_hdr.destroy();
+    copy1.destroy();
+    copy2.destroy();
+  });
 
   HTTPParser  parser;
   const char *start;
@@ -369,21 +305,22 @@ test_http_hdr_copy_over_aux(int testnum, const char *request, const char *respon
 
   /*** (1) parse the request string into hdr ***/
 
-  req_hdr.create(HTTP_TYPE_REQUEST);
+  req_hdr.create(HTTPType::REQUEST);
 
   start = request;
   end   = start + strlen(start); // 1 character past end of string
 
   http_parser_init(&parser);
 
+  ParseResult err;
   while (true) {
     err = req_hdr.parse_req(&parser, &start, end, true);
-    if (err != PARSE_RESULT_CONT) {
+    if (err != ParseResult::CONT) {
       break;
     }
   }
 
-  if (err == PARSE_RESULT_ERROR) {
+  if (err == ParseResult::ERROR) {
     std::printf("FAILED: (test #%d) parse error parsing request hdr\n", testnum);
     return (0);
   }
@@ -391,7 +328,7 @@ test_http_hdr_copy_over_aux(int testnum, const char *request, const char *respon
 
   /*** (2) parse the response string into hdr ***/
 
-  resp_hdr.create(HTTP_TYPE_RESPONSE);
+  resp_hdr.create(HTTPType::RESPONSE);
 
   start = response;
   end   = start + strlen(start); // 1 character past end of string
@@ -400,29 +337,25 @@ test_http_hdr_copy_over_aux(int testnum, const char *request, const char *respon
 
   while (true) {
     err = resp_hdr.parse_resp(&parser, &start, end, true);
-    if (err != PARSE_RESULT_CONT) {
+    if (err != ParseResult::CONT) {
       break;
     }
   }
 
-  if (err == PARSE_RESULT_ERROR) {
+  if (err == ParseResult::ERROR) {
     printf("FAILED: (test #%d) parse error parsing response hdr\n", testnum);
     return (0);
   }
 
   /*** (3) Basic copy testing ***/
-  copy1.create(HTTP_TYPE_REQUEST);
+  copy1.create(HTTPType::REQUEST);
   copy1.copy(&req_hdr);
   comp_str = comp_http_hdr(&req_hdr, &copy1);
-  if (comp_str) {
-    goto done;
-  }
 
-  copy2.create(HTTP_TYPE_RESPONSE);
-  copy2.copy(&resp_hdr);
-  comp_str = comp_http_hdr(&resp_hdr, &copy2);
-  if (comp_str) {
-    goto done;
+  if (!comp_str) {
+    copy2.create(HTTPType::RESPONSE);
+    copy2.copy(&resp_hdr);
+    comp_str = comp_http_hdr(&resp_hdr, &copy2);
   }
 
   // The APIs for copying headers uses memcpy() which can be unsafe for
@@ -430,38 +363,30 @@ test_http_hdr_copy_over_aux(int testnum, const char *request, const char *respon
   // created in the first place honestly, since nothing else does this.
 
   /*** (4) Gender bending copying ***/
-  copy1.copy(&resp_hdr);
-  comp_str = comp_http_hdr(&resp_hdr, &copy1);
-  if (comp_str) {
-    goto done;
+  if (!comp_str) {
+    copy1.copy(&resp_hdr);
+    comp_str = comp_http_hdr(&resp_hdr, &copy1);
   }
 
-  copy2.copy(&req_hdr);
-  comp_str = comp_http_hdr(&req_hdr, &copy2);
-  if (comp_str) {
-    goto done;
+  if (!comp_str) {
+    copy2.copy(&req_hdr);
+    comp_str = comp_http_hdr(&req_hdr, &copy2);
   }
-
-done:
-  req_hdr.destroy();
-  resp_hdr.destroy();
-  copy1.destroy();
-  copy2.destroy();
 
   if (comp_str) {
     printf("FAILED: (test #%d) copy & compare: %s\n", testnum, comp_str);
     printf("REQ:\n[%.*s]\n", static_cast<int>(strlen(request)), request);
     printf("RESP  :\n[%.*s]\n", static_cast<int>(strlen(response)), response);
     return (0);
-  } else {
-    return (1);
   }
+
+  return (1);
 }
 
 int
 test_http_hdr_null_char(int testnum, const char *request, const char * /*request_tgt*/)
 {
-  int            err;
+  ParseResult    err;
   HTTPHdr        hdr;
   ts::PostScript hdr_defer([&]() -> void { hdr.destroy(); });
   HTTPParser     parser;
@@ -471,7 +396,7 @@ test_http_hdr_null_char(int testnum, const char *request, const char * /*request
 
   /*** (1) parse the request string into hdr ***/
 
-  hdr.create(HTTP_TYPE_REQUEST);
+  hdr.create(HTTPType::REQUEST);
 
   start = request;
 
@@ -488,12 +413,12 @@ test_http_hdr_null_char(int testnum, const char *request, const char * /*request
 
   while (true) {
     err = hdr.parse_req(&parser, &cpy_buf_ptr, cpy_buf_ptr + length, true);
-    if (err != PARSE_RESULT_CONT) {
+    if (err != ParseResult::CONT) {
       break;
     }
   }
 
-  if (err != PARSE_RESULT_ERROR) {
+  if (err != ParseResult::ERROR) {
     std::printf("FAILED: (test #%d) no parse error parsing request with null char\n", testnum);
     return (0);
   }
@@ -503,7 +428,7 @@ test_http_hdr_null_char(int testnum, const char *request, const char * /*request
 int
 test_http_hdr_ctl_char(int testnum, const char *request, const char * /*request_tgt */)
 {
-  int            err;
+  ParseResult    err;
   HTTPHdr        hdr;
   ts::PostScript hdr_defer([&]() -> void { hdr.destroy(); });
   HTTPParser     parser;
@@ -513,7 +438,7 @@ test_http_hdr_ctl_char(int testnum, const char *request, const char * /*request_
 
   /*** (1) parse the request string into hdr ***/
 
-  hdr.create(HTTP_TYPE_REQUEST);
+  hdr.create(HTTPType::REQUEST);
 
   start = request;
 
@@ -530,12 +455,12 @@ test_http_hdr_ctl_char(int testnum, const char *request, const char * /*request_
 
   while (true) {
     err = hdr.parse_req(&parser, &cpy_buf_ptr, cpy_buf_ptr + strlen(start), true);
-    if (err != PARSE_RESULT_CONT) {
+    if (err != ParseResult::CONT) {
       break;
     }
   }
 
-  if (err != PARSE_RESULT_ERROR) {
+  if (err != ParseResult::ERROR) {
     std::printf("FAILED: (test #%d) no parse error parsing method with ctl char\n", testnum);
     return (0);
   }
@@ -555,11 +480,17 @@ int
 test_http_hdr_print_and_copy_aux(int testnum, const char *request, const char *request_tgt, const char *response,
                                  const char *response_tgt)
 {
-  int         err;
+  ParseResult err;
   HTTPHdr     hdr;
+  HTTPHdr     new_hdr;
   HTTPParser  parser;
   const char *start;
   const char *end;
+
+  ts::PostScript cleanup([&]() -> void {
+    hdr.destroy();
+    new_hdr.destroy();
+  });
 
   char prt_buf[2048];
   int  prt_bufsize = sizeof(prt_buf);
@@ -574,7 +505,7 @@ test_http_hdr_print_and_copy_aux(int testnum, const char *request, const char *r
 
   /*** (1) parse the request string into hdr ***/
 
-  hdr.create(HTTP_TYPE_REQUEST);
+  hdr.create(HTTPType::REQUEST);
 
   start = request;
   end   = start + strlen(start); // 1 character past end of string
@@ -583,27 +514,27 @@ test_http_hdr_print_and_copy_aux(int testnum, const char *request, const char *r
 
   while (true) {
     err = hdr.parse_req(&parser, &start, end, true);
-    if (err != PARSE_RESULT_CONT) {
+    if (err != ParseResult::CONT) {
       break;
     }
   }
 
-  if (err == PARSE_RESULT_ERROR) {
+  if (err == ParseResult::ERROR) {
     std::printf("FAILED: (test #%d) parse error parsing request hdr\n", testnum);
     return (0);
   }
 
   /*** (2) copy the request header ***/
-  HTTPHdr         new_hdr, marshal_hdr;
+  HTTPHdr         marshal_hdr;
   TestRefCountObj ref;
 
   // Pretend to pin this object with a refcount.
   ref.refcount_inc();
 
   int marshal_len = hdr.m_heap->marshal(marshal_buf.get(), marshal_bufsize);
-  marshal_hdr.create(HTTP_TYPE_REQUEST);
+  marshal_hdr.create(HTTPType::REQUEST);
   marshal_hdr.unmarshal(marshal_buf.get(), marshal_len, &ref);
-  new_hdr.create(HTTP_TYPE_REQUEST);
+  new_hdr.create(HTTPType::REQUEST);
   new_hdr.copy(&marshal_hdr);
 
   /*** (3) print the request header and copy to buffers ***/
@@ -645,7 +576,7 @@ test_http_hdr_print_and_copy_aux(int testnum, const char *request, const char *r
 
   /*** (4) parse the response string into hdr ***/
 
-  hdr.create(HTTP_TYPE_RESPONSE);
+  hdr.create(HTTPType::RESPONSE);
 
   start = response;
   end   = start + strlen(start); // 1 character past end of string
@@ -654,19 +585,19 @@ test_http_hdr_print_and_copy_aux(int testnum, const char *request, const char *r
 
   while (true) {
     err = hdr.parse_resp(&parser, &start, end, true);
-    if (err != PARSE_RESULT_CONT) {
+    if (err != ParseResult::CONT) {
       break;
     }
   }
 
-  if (err == PARSE_RESULT_ERROR) {
+  if (err == ParseResult::ERROR) {
     std::printf("FAILED: (test #%d) parse error parsing response hdr\n", testnum);
     return (0);
   }
 
   /*** (2) copy the response header ***/
 
-  new_hdr.create(HTTP_TYPE_RESPONSE);
+  new_hdr.create(HTTPType::RESPONSE);
   new_hdr.copy(&hdr);
 
   /*** (3) print the response header and copy to buffers ***/
@@ -702,9 +633,6 @@ test_http_hdr_print_and_copy_aux(int testnum, const char *request, const char *r
     return (0);
   }
 
-  hdr.destroy();
-  new_hdr.destroy();
-
   if (test_http_hdr_copy_over_aux(testnum, request, response) == 0) {
     return 0;
   }
@@ -713,10 +641,10 @@ test_http_hdr_print_and_copy_aux(int testnum, const char *request, const char *r
 }
 
 int
-test_arena_aux(Arena *arena, int len)
+test_arena_aux(Arena &arena, int len)
 {
-  char *str        = arena->str_alloc(len);
-  int   verify_len = static_cast<int>(arena->str_length(str));
+  char *str        = arena.str_alloc(len);
+  int   verify_len = static_cast<int>(arena.str_length(str));
 
   if (len != verify_len) {
     std::printf("FAILED: requested %d, got %d bytes\n", len, verify_len);
@@ -743,45 +671,45 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
     } test_cases[] = {
       ////
       // Field Name
-      {"Content-Length: 10\r\n",     PARSE_RESULT_CONT },
-      {"Content-Length\x0b: 10\r\n", PARSE_RESULT_ERROR},
-      {"Content-Length\xff: 10\r\n", PARSE_RESULT_ERROR},
+      {"Content-Length: 10\r\n",     ParseResult::CONT },
+      {"Content-Length\x0b: 10\r\n", ParseResult::ERROR},
+      {"Content-Length\xff: 10\r\n", ParseResult::ERROR},
       // Delimiters in field name
-      {"delimiter_\": 10\r\n",       PARSE_RESULT_ERROR},
-      {"delimiter_(: 0\r\n",         PARSE_RESULT_ERROR},
-      {"delimiter_): 0\r\n",         PARSE_RESULT_ERROR},
-      {"delimiter_,: 0\r\n",         PARSE_RESULT_ERROR},
-      {"delimiter_/: 0\r\n",         PARSE_RESULT_ERROR},
-      {"delimiter_:: 0\r\n",         PARSE_RESULT_CONT }, // Parsed as field name "delimiter_" and field value ": 0", which is valid
-      {"delimiter_;: 0\r\n",         PARSE_RESULT_ERROR},
-      {"delimiter_<: 0\r\n",         PARSE_RESULT_ERROR},
-      {"delimiter_=: 0\r\n",         PARSE_RESULT_ERROR},
-      {"delimiter_>: 0\r\n",         PARSE_RESULT_ERROR},
-      {"delimiter_?: 0\r\n",         PARSE_RESULT_ERROR},
-      {"delimiter_@: 0\r\n",         PARSE_RESULT_CONT }, // Not allowed by the spec, but we use it as internal header indicator
-      {"delimiter_[: 0\r\n",         PARSE_RESULT_ERROR},
-      {"delimiter_\\: 0\r\n",        PARSE_RESULT_ERROR},
-      {"delimiter_]: 0\r\n",         PARSE_RESULT_ERROR},
-      {"delimiter_{: 0\r\n",         PARSE_RESULT_ERROR},
-      {"delimiter_}: 0\r\n",         PARSE_RESULT_ERROR},
+      {"delimiter_\": 10\r\n",       ParseResult::ERROR},
+      {"delimiter_(: 0\r\n",         ParseResult::ERROR},
+      {"delimiter_): 0\r\n",         ParseResult::ERROR},
+      {"delimiter_,: 0\r\n",         ParseResult::ERROR},
+      {"delimiter_/: 0\r\n",         ParseResult::ERROR},
+      {"delimiter_:: 0\r\n",         ParseResult::CONT }, // Parsed as field name "delimiter_" and field value ": 0", which is valid
+      {"delimiter_;: 0\r\n",         ParseResult::ERROR},
+      {"delimiter_<: 0\r\n",         ParseResult::ERROR},
+      {"delimiter_=: 0\r\n",         ParseResult::ERROR},
+      {"delimiter_>: 0\r\n",         ParseResult::ERROR},
+      {"delimiter_?: 0\r\n",         ParseResult::ERROR},
+      {"delimiter_@: 0\r\n",         ParseResult::CONT }, // Not allowed by the spec, but we use it as internal header indicator
+      {"delimiter_[: 0\r\n",         ParseResult::ERROR},
+      {"delimiter_\\: 0\r\n",        ParseResult::ERROR},
+      {"delimiter_]: 0\r\n",         ParseResult::ERROR},
+      {"delimiter_{: 0\r\n",         ParseResult::ERROR},
+      {"delimiter_}: 0\r\n",         ParseResult::ERROR},
       ////
       // Field Value
       // SP
-      {"Content-Length: 10\r\n",     PARSE_RESULT_CONT },
+      {"Content-Length: 10\r\n",     ParseResult::CONT },
       // HTAB
-      {"Foo: ab\td/cd\r\n",          PARSE_RESULT_CONT },
+      {"Foo: ab\td/cd\r\n",          ParseResult::CONT },
       // VCHAR
-      {"Foo: ab\x21/cd\r\n",         PARSE_RESULT_CONT },
-      {"Foo: ab\x7e/cd\r\n",         PARSE_RESULT_CONT },
+      {"Foo: ab\x21/cd\r\n",         ParseResult::CONT },
+      {"Foo: ab\x7e/cd\r\n",         ParseResult::CONT },
       // DEL
-      {"Foo: ab\x7f/cd\r\n",         PARSE_RESULT_ERROR},
+      {"Foo: ab\x7f/cd\r\n",         ParseResult::ERROR},
       // obs-text
-      {"Foo: ab\x80/cd\r\n",         PARSE_RESULT_CONT },
-      {"Foo: ab\xff/cd\r\n",         PARSE_RESULT_CONT },
+      {"Foo: ab\x80/cd\r\n",         ParseResult::CONT },
+      {"Foo: ab\xff/cd\r\n",         ParseResult::CONT },
       // control char
-      {"Content-Length: 10\x0b\r\n", PARSE_RESULT_ERROR},
-      {"Content-Length:\x0b 10\r\n", PARSE_RESULT_ERROR},
-      {"Foo: ab\x1d/cd\r\n",         PARSE_RESULT_ERROR},
+      {"Content-Length: 10\x0b\r\n", ParseResult::ERROR},
+      {"Content-Length:\x0b 10\r\n", ParseResult::ERROR},
+      {"Foo: ab\x1d/cd\r\n",         ParseResult::ERROR},
     };
 
     MIMEHdr        hdr;
@@ -790,14 +718,15 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
     mime_parser_init(&parser);
 
     for (const auto &t : test_cases) {
+      CAPTURE(t.line, t.expected);
       mime_parser_clear(&parser);
 
       const char *start = t.line.data();
       const char *end   = start + t.line.size();
 
-      int r = hdr.parse(&parser, &start, end, false, false, false);
+      auto r = hdr.parse(&parser, &start, end, false, false, false);
       if (r != t.expected) {
-        std::printf("Expected %s is %s, but not", t.line.data(), t.expected == PARSE_RESULT_ERROR ? "invalid" : "valid");
+        std::printf("Expected %s is %s, but not", t.line.data(), t.expected == ParseResult::ERROR ? "invalid" : "valid");
         CHECK(false);
       }
     }
@@ -1019,7 +948,8 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
       "a.b.com/xx.jpg?newpath=http://bob.dave.com",
     };
 
-    int         err, failed = 0;
+    ParseResult err;
+    int         failed = 0;
     URL         url;
     const char *start;
     const char *end;
@@ -1032,7 +962,7 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
 
       url.create(nullptr);
       err = url.parse(&start, end);
-      if (err < 0) {
+      if (static_cast<int>(err) < 0) {
         std::printf("Failed to parse url '%s'\n", start);
         failed = 1;
         break;
@@ -1078,7 +1008,7 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
       url.create(nullptr);
       err = url.parse(x, strlen(x));
       url.destroy();
-      if (err == PARSE_RESULT_DONE) {
+      if (err == ParseResult::DONE) {
         failed = 1;
         std::printf("Successfully parsed invalid url '%s'", x);
         break;
@@ -1116,7 +1046,6 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
       "\r\n",
     };
 
-    int         err;
     MIMEHdr     hdr;
     MIMEParser  parser;
     const char *start;
@@ -1132,47 +1061,46 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
     bool must_copy_strs = false;
 
     hdr.create(nullptr);
-    err = hdr.parse(&parser, &start, end, must_copy_strs, false, false);
+    auto err = hdr.parse(&parser, &start, end, must_copy_strs, false, false);
 
-    REQUIRE(err >= 0);
+    REQUIRE(static_cast<int>(err) >= 0);
 
     // Test the (new) continuation line folding to be correct. This should replace the
     // \r\n with two spaces (so a total of three between "part1" and "part2").
-    int         length       = 0;
-    const char *continuation = hdr.value_get("continuation", 12, &length);
+    auto continuation{hdr.value_get("continuation"sv)};
 
-    if ((13 != length)) {
+    if ((13 != continuation.length())) {
       std::printf("FAILED: continue header folded line was too short\n");
       REQUIRE(false);
     }
 
-    if (strncmp(continuation + 5, "   ", 3)) {
+    if (!continuation.substr(5).starts_with("   "sv)) {
       std::printf("FAILED: continue header unfolding did not produce correct WS's\n");
       REQUIRE(false);
     }
 
-    if (strncmp(continuation, "part1   part2", 13)) {
+    if (continuation != "part1   part2"sv) {
       std::printf("FAILED: continue header unfolding was not correct\n");
       REQUIRE(false);
     }
 
-    hdr.field_delete("not_there", 9);
-    hdr.field_delete("accept", 6);
-    hdr.field_delete("scooby", 6);
-    hdr.field_delete("scooby", 6);
-    hdr.field_delete("bar", 3);
-    hdr.field_delete("continuation", 12);
+    hdr.field_delete("not_there"sv);
+    hdr.field_delete("accept"sv);
+    hdr.field_delete("scooby"sv);
+    hdr.field_delete("scooby"sv);
+    hdr.field_delete("bar"sv);
+    hdr.field_delete("continuation"sv);
 
     int count = hdr.fields_count();
     std::printf("hdr.fields_count() = %d\n", count);
 
-    int i_max_forwards = hdr.value_get_int("Max-Forwards", 12);
-    int u_max_forwards = hdr.value_get_uint("Max-Forwards", 12);
+    int i_max_forwards = hdr.value_get_int("Max-Forwards"sv);
+    int u_max_forwards = hdr.value_get_uint("Max-Forwards"sv);
     std::printf("i_max_forwards = %d   u_max_forwards = %d\n", i_max_forwards, u_max_forwards);
 
     hdr.set_age(9999);
 
-    length = hdr.length_get();
+    auto length{hdr.length_get()};
     std::printf("hdr.length_get() = %d\n", length);
 
     time_t t0, t1, t2;
@@ -1192,12 +1120,12 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
       REQUIRE(false);
     }
 
-    hdr.value_append("Cache-Control", 13, "no-cache", 8, true);
+    hdr.value_append("Cache-Control"sv, "no-cache"sv, true);
 
     MIMEField *cc_field;
     StrList    slist;
 
-    cc_field = hdr.field_find("Cache-Control", 13);
+    cc_field = hdr.field_find("Cache-Control"sv);
 
     if (cc_field == nullptr) {
       std::printf("FAILED: missing Cache-Control header\n\n");
@@ -1207,23 +1135,23 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
     // TODO: Do we need to check the "count" returned?
     cc_field->value_get_comma_list(&slist); // FIX: correct usage?
 
-    if (cc_field->value_get_index("Private", 7) < 0) {
+    if (cc_field->value_get_index("Private"sv) < 0) {
       std::printf("Failed: value_get_index of Cache-Control did not find private");
       REQUIRE(false);
     }
-    if (cc_field->value_get_index("Bogus", 5) >= 0) {
+    if (cc_field->value_get_index("Bogus"sv) >= 0) {
       std::printf("Failed: value_get_index of Cache-Control incorrectly found bogus");
       REQUIRE(false);
     }
-    if (hdr.value_get_index("foo", 3, "three", 5) < 0) {
+    if (hdr.value_get_index("foo"sv, "three"sv) < 0) {
       std::printf("Failed: value_get_index of foo did not find three");
       REQUIRE(false);
     }
-    if (hdr.value_get_index("foo", 3, "bar", 3) < 0) {
+    if (hdr.value_get_index("foo"sv, "bar"sv) < 0) {
       std::printf("Failed: value_get_index of foo did not find bar");
       REQUIRE(false);
     }
-    if (hdr.value_get_index("foo", 3, "Bogus", 5) >= 0) {
+    if (hdr.value_get_index("foo"sv, "Bogus"sv) >= 0) {
       std::printf("Failed: value_get_index of foo incorrectly found bogus");
       REQUIRE(false);
     }
@@ -1237,7 +1165,7 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
 
     const char *field_name = "Test_heap_reuse";
 
-    MIMEField *f = hdr.field_create(field_name, static_cast<int>(strlen(field_name)));
+    MIMEField *f = hdr.field_create(field_name);
     REQUIRE(f->m_ptr_value == nullptr);
 
     hdr.field_attach(f);
@@ -1246,9 +1174,9 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
     const char *test_value = "mytest";
 
     std::printf("Testing Heap Reuse..\n");
-    hdr.field_value_set(f, "orig_value", strlen("orig_value"));
+    hdr.field_value_set(f, "orig_value");
     const char *m_ptr_value_orig = f->m_ptr_value;
-    hdr.field_value_set(f, test_value, strlen(test_value), true);
+    hdr.field_value_set(f, test_value, true);
     REQUIRE(f->m_ptr_value != test_value);       // should be copied
     REQUIRE(f->m_ptr_value == m_ptr_value_orig); // heap doesn't change
     REQUIRE(f->m_len_value == strlen(test_value));
@@ -1256,7 +1184,7 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
 
     m_ptr_value_orig           = f->m_ptr_value;
     const char *new_test_value = "myTest";
-    hdr.field_value_set(f, new_test_value, strlen(new_test_value), false);
+    hdr.field_value_set(f, new_test_value, false);
     REQUIRE(f->m_ptr_value != new_test_value);   // should be copied
     REQUIRE(f->m_ptr_value != m_ptr_value_orig); // new heap
     REQUIRE(f->m_len_value == strlen(new_test_value));
@@ -1638,7 +1566,7 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
       {request_blank3,        response_blank3      }
     };
 
-    int         err;
+    ParseResult err;
     HTTPHdr     req_hdr, rsp_hdr;
     HTTPParser  parser;
     const char *start;
@@ -1659,17 +1587,17 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
 
       http_parser_init(&parser);
 
-      req_hdr.create(HTTP_TYPE_REQUEST);
-      rsp_hdr.create(HTTP_TYPE_RESPONSE);
+      req_hdr.create(HTTPType::REQUEST);
+      rsp_hdr.create(HTTPType::RESPONSE);
 
       std::printf("======== parsing\n\n");
       while (true) {
         err = req_hdr.parse_req(&parser, &start, end, true);
-        if (err != PARSE_RESULT_CONT) {
+        if (err != ParseResult::CONT) {
           break;
         }
       }
-      if (err == PARSE_RESULT_ERROR) {
+      if (err == ParseResult::ERROR) {
         req_hdr.destroy();
         rsp_hdr.destroy();
         break;
@@ -1678,7 +1606,7 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
       /*** useless copy to exercise copy function ***/
 
       HTTPHdr new_hdr;
-      new_hdr.create(HTTP_TYPE_REQUEST);
+      new_hdr.create(HTTPType::REQUEST);
       new_hdr.copy(&req_hdr);
       new_hdr.destroy();
 
@@ -1706,11 +1634,11 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
 
       while (true) {
         err = rsp_hdr.parse_resp(&parser, &start, end, true);
-        if (err != PARSE_RESULT_CONT) {
+        if (err != ParseResult::CONT) {
           break;
         }
       }
-      if (err == PARSE_RESULT_ERROR) {
+      if (err == ParseResult::ERROR) {
         req_hdr.destroy();
         rsp_hdr.destroy();
         break;
@@ -1735,6 +1663,7 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
         int  bufindex, last_bufindex;
         int  tmp;
         int  i;
+        int  print_err;
 
         bufindex = 0;
 
@@ -1742,9 +1671,9 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
           last_bufindex = bufindex;
           tmp           = bufindex;
           buf[0]        = '#'; // make it obvious if hdr.print doesn't print anything
-          err           = rsp_hdr.print(buf, NNN, &bufindex, &tmp);
+          print_err     = rsp_hdr.print(buf, NNN, &bufindex, &tmp);
 
-          // std::printf("test_header: tmp = %d  err = %d  bufindex = %d\n", tmp, err, bufindex);
+          // std::printf("test_header: tmp = %d  err = %d  bufindex = %d\n", tmp, print_err, bufindex);
           putchar('{');
           for (i = 0; i < bufindex - last_bufindex; i++) {
             if (!iscntrl(buf[i])) {
@@ -1754,7 +1683,7 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
             }
           }
           putchar('}');
-        } while (!err);
+        } while (!print_err);
       }
 
       // rsp_hdr.print (NULL, 0, NULL, NULL);
@@ -1776,12 +1705,12 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
 
       http_parser_init(&parser);
 
-      req_hdr.create(HTTP_TYPE_REQUEST);
-      rsp_hdr.create(HTTP_TYPE_RESPONSE);
+      req_hdr.create(HTTPType::REQUEST);
+      rsp_hdr.create(HTTPType::RESPONSE);
 
       std::printf("======== test_http_req_parse_error parsing\n\n");
       err = req_hdr.parse_req(&parser, &start, end, true, true, 1);
-      if (err != PARSE_RESULT_ERROR) {
+      if (err != ParseResult::ERROR) {
         status = 0;
       }
 
@@ -1806,7 +1735,7 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
     std::printf("   <<< MUST BE HAND-VERIFIED FOR FULL BENEFIT>>>\n\n");
 
     HTTPHdr     resp_hdr;
-    int         err, i;
+    int         i;
     HTTPParser  parser;
     const char  base_resp[] = "HTTP/1.0 200 OK\r\n\r\n";
     const char *start, *end;
@@ -1818,11 +1747,12 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
 
     http_parser_init(&parser);
 
-    resp_hdr.create(HTTP_TYPE_RESPONSE);
+    resp_hdr.create(HTTPType::RESPONSE);
 
+    ParseResult err;
     while (true) {
       err = resp_hdr.parse_resp(&parser, &start, end, true);
-      if (err != PARSE_RESULT_CONT) {
+      if (err != ParseResult::CONT) {
         break;
       }
     }
@@ -1838,22 +1768,22 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
     for (i = 1; i <= 100; i++) {
       snprintf(field_name, sizeof(field_name), "Test%d", i);
       snprintf(field_value, sizeof(field_value), "%d %d %d %d %d", i, i, i, i, i);
-      resp_hdr.value_set(field_name, static_cast<int>(strlen(field_name)), field_value, static_cast<int>(strlen(field_value)));
+      resp_hdr.value_set(std::string_view{field_name}, std::string_view{field_value});
     }
 
     /**** (3) delete all the even numbered fields *****/
     for (i = 2; i <= 100; i += 2) {
       snprintf(field_name, sizeof(field_name), "Test%d", i);
-      resp_hdr.field_delete(field_name, static_cast<int>(strlen(field_name)));
+      resp_hdr.field_delete(std::string_view{field_name});
     }
 
     /***** (4) add in secondary fields for all multiples of 3 ***/
     for (i = 3; i <= 100; i += 3) {
       snprintf(field_name, sizeof(field_name), "Test%d", i);
-      MIMEField *f = resp_hdr.field_create(field_name, static_cast<int>(strlen(field_name)));
+      MIMEField *f = resp_hdr.field_create(field_name);
       resp_hdr.field_attach(f);
       snprintf(field_value, sizeof(field_value), "d %d %d %d %d %d", i, i, i, i, i);
-      f->value_set(resp_hdr.m_heap, resp_hdr.m_mime, field_value, static_cast<int>(strlen(field_value)));
+      f->value_set(resp_hdr.m_heap, resp_hdr.m_mime, std::string_view{field_value});
     }
 
     /***** (5) append all fields with multiples of 5 ***/
@@ -1861,14 +1791,13 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
       snprintf(field_name, sizeof(field_name), "Test%d", i);
       snprintf(field_value, sizeof(field_value), "a %d", i);
 
-      resp_hdr.value_append(field_name, static_cast<int>(strlen(field_name)), field_value, static_cast<int>(strlen(field_value)),
-                            true);
+      resp_hdr.value_append(field_name, field_value, true);
     }
 
     /**** (6) delete all multiples of nine *****/
     for (i = 9; i <= 100; i += 9) {
       snprintf(field_name, sizeof(field_name), "Test%d", i);
-      resp_hdr.field_delete(field_name, static_cast<int>(strlen(field_name)));
+      resp_hdr.field_delete(std::string_view{field_name});
     }
 
     std::printf("\n======== mutated response ==========\n\n");
@@ -1881,26 +1810,22 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
 
   SECTION("Test arena")
   {
-    Arena *arena;
+    auto arena = std::make_unique<Arena>();
 
-    arena = new Arena;
-
-    CHECK(test_arena_aux(arena, 1) != 1);
-    CHECK(test_arena_aux(arena, 127) != 1);
-    CHECK(test_arena_aux(arena, 128) != 1);
-    CHECK(test_arena_aux(arena, 129) != 1);
-    CHECK(test_arena_aux(arena, 255) != 1);
-    CHECK(test_arena_aux(arena, 256) != 1);
-    CHECK(test_arena_aux(arena, 16384) != 1);
-    CHECK(test_arena_aux(arena, 16385) != 1);
-    CHECK(test_arena_aux(arena, 16511) != 1);
-    CHECK(test_arena_aux(arena, 16512) != 1);
-    CHECK(test_arena_aux(arena, 2097152) != 1);
-    CHECK(test_arena_aux(arena, 2097153) != 1);
-    CHECK(test_arena_aux(arena, 2097279) != 1);
-    CHECK(test_arena_aux(arena, 2097280) != 1);
-
-    delete arena;
+    CHECK(test_arena_aux(*arena, 1) != 1);
+    CHECK(test_arena_aux(*arena, 127) != 1);
+    CHECK(test_arena_aux(*arena, 128) != 1);
+    CHECK(test_arena_aux(*arena, 129) != 1);
+    CHECK(test_arena_aux(*arena, 255) != 1);
+    CHECK(test_arena_aux(*arena, 256) != 1);
+    CHECK(test_arena_aux(*arena, 16384) != 1);
+    CHECK(test_arena_aux(*arena, 16385) != 1);
+    CHECK(test_arena_aux(*arena, 16511) != 1);
+    CHECK(test_arena_aux(*arena, 16512) != 1);
+    CHECK(test_arena_aux(*arena, 2097152) != 1);
+    CHECK(test_arena_aux(*arena, 2097153) != 1);
+    CHECK(test_arena_aux(*arena, 2097279) != 1);
+    CHECK(test_arena_aux(*arena, 2097280) != 1);
   }
 
   SECTION("Test regex")
@@ -2065,18 +1990,18 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
 
     ntests = sizeof(tests) / sizeof(tests[0]);
 
-    hdr.create(HTTP_TYPE_REQUEST);
+    hdr.create(HTTPType::REQUEST);
 
     for (i = 0; i < ntests; i++) {
       snprintf(field_name, sizeof(field_name), "Test%d", i);
 
-      MIMEField *f = hdr.field_create(field_name, static_cast<int>(strlen(field_name)));
+      MIMEField *f = hdr.field_create(field_name);
       REQUIRE(f->m_ptr_value == nullptr);
 
       hdr.field_attach(f);
       REQUIRE(f->m_ptr_value == nullptr);
 
-      hdr.field_value_set(f, tests[i].value, strlen(tests[i].value));
+      hdr.field_value_set(f, tests[i].value);
       REQUIRE(f->m_ptr_value != tests[i].value); // should be copied
       REQUIRE(f->m_len_value == strlen(tests[i].value));
       REQUIRE(memcmp(f->m_ptr_value, tests[i].value, f->m_len_value) == 0);
@@ -2157,14 +2082,14 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
 
     ntests = sizeof(tests) / sizeof(tests[0]);
 
-    hdr.create(HTTP_TYPE_REQUEST);
+    hdr.create(HTTPType::REQUEST);
 
     for (i = 0; i < ntests; i++) {
       snprintf(field_name, sizeof(field_name), "Test%d", i);
 
-      MIMEField *f = hdr.field_create(field_name, static_cast<int>(strlen(field_name)));
-      hdr.field_value_set(f, tests[i].old_raw, strlen(tests[i].old_raw));
-      mime_field_value_set_comma_val(hdr.m_heap, hdr.m_mime, f, tests[i].idx, tests[i].slice, strlen(tests[i].slice));
+      MIMEField *f = hdr.field_create(field_name);
+      hdr.field_value_set(f, tests[i].old_raw);
+      mime_field_value_set_comma_val(hdr.m_heap, hdr.m_mime, f, tests[i].idx, std::string_view{tests[i].slice});
       REQUIRE(f->m_ptr_value != nullptr);
 
       if ((f->m_len_value != strlen(tests[i].new_raw)) || (memcmp(f->m_ptr_value, tests[i].new_raw, f->m_len_value) != 0)) {
@@ -2288,8 +2213,8 @@ TEST_CASE("HdrTest", "[proxy][hdrtest]")
 
 // Test that HTTPHdr::host_get() returns correct length after Host header is modified.
 // This reproduces a bug where the cached host length was stale after the Host header
-// was changed via MIME layer functions, causing host_get() to return a string with
-// the wrong length (reading garbage bytes past the actual hostname).
+// was changed via MIME layer functions, causing host_get() to return a string_view
+// with the wrong length (reading garbage bytes past the actual hostname).
 TEST_CASE("HdrTestHostCacheInvalidation", "[proxy][hdrtest]")
 {
   hdrtoken_init();
@@ -2297,7 +2222,7 @@ TEST_CASE("HdrTestHostCacheInvalidation", "[proxy][hdrtest]")
   mime_init();
   http_init();
 
-  // Test case: modify Host header to a shorter value, verify host_get() returns correct length.
+  // Test case: modify Host header to a shorter value, verify host_get() returns correct length
   SECTION("Host header modification invalidates cache")
   {
     static const char request[] = {
@@ -2312,48 +2237,44 @@ TEST_CASE("HdrTestHostCacheInvalidation", "[proxy][hdrtest]")
     const char *end   = start + strlen(start);
 
     http_parser_init(&parser);
-    req_hdr.create(HTTP_TYPE_REQUEST);
+    req_hdr.create(HTTPType::REQUEST);
 
     ParseResult err;
     while (true) {
       err = req_hdr.parse_req(&parser, &start, end, true);
-      if (err != PARSE_RESULT_CONT) {
+      if (err != ParseResult::CONT) {
         break;
       }
     }
-    REQUIRE(err == PARSE_RESULT_DONE);
+    REQUIRE(err == ParseResult::DONE);
     http_parser_clear(&parser);
 
-    // First call to host_get() - this populates the cache.
-    int         host_len1 = 0;
-    const char *host1     = req_hdr.host_get(&host_len1);
-    REQUIRE(host1 != nullptr);
-    REQUIRE(host_len1 == 30);
-    REQUIRE(strncmp(host1, "very.long.hostname.example.com", 30) == 0);
+    // First call to host_get() - this populates the cache
+    std::string_view host1 = req_hdr.host_get();
+    REQUIRE(host1 == "very.long.hostname.example.com"sv);
+    REQUIRE(host1.length() == 30);
 
-    // Now modify the Host header to a SHORTER value via MIME layer.
-    MIMEField *host_field = req_hdr.field_find("Host", 4);
+    // Now modify the Host header to a SHORTER value via MIME layer
+    MIMEField *host_field = req_hdr.field_find("Host"sv);
     REQUIRE(host_field != nullptr);
 
-    // Set to a shorter hostname - this is what plugins do.
-    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "short.com", 9);
+    // Set to a shorter hostname - this is what plugins do
+    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "short.com"sv);
 
-    // Second call to host_get() - should return the NEW, SHORTER hostname.
-    // BUG: Without the fix, this returns the old cached length (30)
-    // but pointing to the new value buffer, causing it to read garbage past "short.com".
-    int         host_len2 = 0;
-    const char *host2     = req_hdr.host_get(&host_len2);
+    // Second call to host_get() - should return the NEW, SHORTER hostname
+    // BUG: Without the fix, this returns a string_view with the old cached length (30)
+    // but pointing to the new value buffer, causing it to read garbage past "short.com"
+    std::string_view host2 = req_hdr.host_get();
 
     // This is the key assertion that fails without the fix:
-    // The length should be 9 ("short.com"), not 30 (the old cached length).
-    CHECK(host2 != nullptr);
-    CHECK(host_len2 == 9);
-    CHECK(strncmp(host2, "short.com", 9) == 0);
+    // The length should be 9 ("short.com"), not 30 (the old cached length)
+    CHECK(host2.length() == 9);
+    CHECK(host2 == "short.com"sv);
 
     req_hdr.destroy();
   }
 
-  // Test case: modify Host header to a longer value.
+  // Test case: modify Host header to a longer value
   SECTION("Host header modification to longer value")
   {
     static const char request[] = {
@@ -2368,40 +2289,36 @@ TEST_CASE("HdrTestHostCacheInvalidation", "[proxy][hdrtest]")
     const char *end   = start + strlen(start);
 
     http_parser_init(&parser);
-    req_hdr.create(HTTP_TYPE_REQUEST);
+    req_hdr.create(HTTPType::REQUEST);
 
     ParseResult err;
     while (true) {
       err = req_hdr.parse_req(&parser, &start, end, true);
-      if (err != PARSE_RESULT_CONT) {
+      if (err != ParseResult::CONT) {
         break;
       }
     }
-    REQUIRE(err == PARSE_RESULT_DONE);
+    REQUIRE(err == ParseResult::DONE);
     http_parser_clear(&parser);
 
-    // First call to host_get() - populates the cache.
-    int         host_len1 = 0;
-    const char *host1     = req_hdr.host_get(&host_len1);
-    REQUIRE(host1 != nullptr);
-    REQUIRE(strncmp(host1, "short.com", 9) == 0);
+    // First call to host_get() - populates the cache
+    std::string_view host1 = req_hdr.host_get();
+    REQUIRE(host1 == "short.com"sv);
 
-    // Modify to a longer hostname.
-    MIMEField *host_field = req_hdr.field_find("Host", 4);
+    // Modify to a longer hostname
+    MIMEField *host_field = req_hdr.field_find("Host"sv);
     REQUIRE(host_field != nullptr);
-    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "very.long.hostname.example.com", 30);
+    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "very.long.hostname.example.com"sv);
 
-    // Should return the new longer hostname.
-    int         host_len2 = 0;
-    const char *host2     = req_hdr.host_get(&host_len2);
-    CHECK(host2 != nullptr);
-    CHECK(host_len2 == 30);
-    CHECK(strncmp(host2, "very.long.hostname.example.com", 30) == 0);
+    // Should return the new longer hostname
+    std::string_view host2 = req_hdr.host_get();
+    CHECK(host2.length() == 30);
+    CHECK(host2 == "very.long.hostname.example.com"sv);
 
     req_hdr.destroy();
   }
 
-  // Test case: multiple modifications.
+  // Test case: multiple modifications
   SECTION("Multiple Host header modifications")
   {
     static const char request[] = {
@@ -2416,52 +2333,44 @@ TEST_CASE("HdrTestHostCacheInvalidation", "[proxy][hdrtest]")
     const char *end   = start + strlen(start);
 
     http_parser_init(&parser);
-    req_hdr.create(HTTP_TYPE_REQUEST);
+    req_hdr.create(HTTPType::REQUEST);
 
     ParseResult err;
     while (true) {
       err = req_hdr.parse_req(&parser, &start, end, true);
-      if (err != PARSE_RESULT_CONT) {
+      if (err != ParseResult::CONT) {
         break;
       }
     }
-    REQUIRE(err == PARSE_RESULT_DONE);
+    REQUIRE(err == ParseResult::DONE);
     http_parser_clear(&parser);
 
-    MIMEField *host_field = req_hdr.field_find("Host", 4);
+    MIMEField *host_field = req_hdr.field_find("Host"sv);
     REQUIRE(host_field != nullptr);
 
-    // Initial.
-    int         host_len = 0;
-    const char *host     = req_hdr.host_get(&host_len);
-    REQUIRE(host != nullptr);
-    REQUIRE(strncmp(host, "first.example.com", 17) == 0);
+    // Initial
+    std::string_view host = req_hdr.host_get();
+    REQUIRE(host == "first.example.com"sv);
 
-    // Modification 1.
-    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "second.com", 10);
-    host = req_hdr.host_get(&host_len);
-    CHECK(host != nullptr);
-    CHECK(host_len == 10);
-    CHECK(strncmp(host, "second.com", 10) == 0);
+    // Modification 1
+    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "second.com"sv);
+    host = req_hdr.host_get();
+    CHECK(host == "second.com"sv);
 
-    // Modification 2.
-    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "third.very.long.example.org", 27);
-    host = req_hdr.host_get(&host_len);
-    CHECK(host != nullptr);
-    CHECK(host_len == 27);
-    CHECK(strncmp(host, "third.very.long.example.org", 27) == 0);
+    // Modification 2
+    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "third.very.long.example.org"sv);
+    host = req_hdr.host_get();
+    CHECK(host == "third.very.long.example.org"sv);
 
-    // Modification 3 - back to short.
-    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "x.co", 4);
-    host = req_hdr.host_get(&host_len);
-    CHECK(host != nullptr);
-    CHECK(host_len == 4);
-    CHECK(strncmp(host, "x.co", 4) == 0);
+    // Modification 3 - back to short
+    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "x.co"sv);
+    host = req_hdr.host_get();
+    CHECK(host == "x.co"sv);
 
     req_hdr.destroy();
   }
 
-  // Test case: Host header with port - incoming request has port.
+  // Test case: Host header with port - incoming request has port
   SECTION("Host header with port - modify hostname only")
   {
     static const char request[] = {
@@ -2476,46 +2385,40 @@ TEST_CASE("HdrTestHostCacheInvalidation", "[proxy][hdrtest]")
     const char *end   = start + strlen(start);
 
     http_parser_init(&parser);
-    req_hdr.create(HTTP_TYPE_REQUEST);
+    req_hdr.create(HTTPType::REQUEST);
 
     ParseResult err;
     while (true) {
       err = req_hdr.parse_req(&parser, &start, end, true);
-      if (err != PARSE_RESULT_CONT) {
+      if (err != ParseResult::CONT) {
         break;
       }
     }
-    REQUIRE(err == PARSE_RESULT_DONE);
+    REQUIRE(err == ParseResult::DONE);
     http_parser_clear(&parser);
 
-    // First call - populates the cache.
-    int         host_len1 = 0;
-    const char *host1     = req_hdr.host_get(&host_len1);
-    int         port1     = req_hdr.port_get();
-    REQUIRE(host1 != nullptr);
-    REQUIRE(host_len1 == 20);
-    REQUIRE(strncmp(host1, "original.example.com", 20) == 0);
+    // First call - populates the cache
+    std::string_view host1 = req_hdr.host_get();
+    int              port1 = req_hdr.port_get();
+    REQUIRE(host1 == "original.example.com"sv);
     REQUIRE(port1 == 8080);
 
-    // Now modify the Host header to a shorter value with different port.
-    MIMEField *host_field = req_hdr.field_find("Host", 4);
+    // Now modify the Host header to a shorter value with different port
+    MIMEField *host_field = req_hdr.field_find("Host"sv);
     REQUIRE(host_field != nullptr);
 
-    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "short.com:9090", 14);
+    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "short.com:9090"sv);
 
-    // Should return the new hostname and port.
-    int         host_len2 = 0;
-    const char *host2     = req_hdr.host_get(&host_len2);
-    int         port2     = req_hdr.port_get();
-    CHECK(host2 != nullptr);
-    CHECK(host_len2 == 9);
-    CHECK(strncmp(host2, "short.com", 9) == 0);
+    // Should return the new hostname and port
+    std::string_view host2 = req_hdr.host_get();
+    int              port2 = req_hdr.port_get();
+    CHECK(host2 == "short.com"sv);
     CHECK(port2 == 9090);
 
     req_hdr.destroy();
   }
 
-  // Test case: Host header without port - add port.
+  // Test case: Host header without port - add port
   SECTION("Host header without port - add port")
   {
     static const char request[] = {
@@ -2530,47 +2433,41 @@ TEST_CASE("HdrTestHostCacheInvalidation", "[proxy][hdrtest]")
     const char *end   = start + strlen(start);
 
     http_parser_init(&parser);
-    req_hdr.create(HTTP_TYPE_REQUEST);
+    req_hdr.create(HTTPType::REQUEST);
 
     ParseResult err;
     while (true) {
       err = req_hdr.parse_req(&parser, &start, end, true);
-      if (err != PARSE_RESULT_CONT) {
+      if (err != ParseResult::CONT) {
         break;
       }
     }
-    REQUIRE(err == PARSE_RESULT_DONE);
+    REQUIRE(err == ParseResult::DONE);
     http_parser_clear(&parser);
 
-    // First call - populates the cache.
-    // Note: port is 0 when no port in Host header and no URL scheme.
-    int         host_len1 = 0;
-    const char *host1     = req_hdr.host_get(&host_len1);
-    int         port1     = req_hdr.port_get();
-    REQUIRE(host1 != nullptr);
-    REQUIRE(host_len1 == 20);
-    REQUIRE(strncmp(host1, "original.example.com", 20) == 0);
+    // First call - populates the cache
+    // Note: port is 0 when no port in Host header and no URL scheme
+    std::string_view host1 = req_hdr.host_get();
+    int              port1 = req_hdr.port_get();
+    REQUIRE(host1 == "original.example.com"sv);
     REQUIRE(port1 == 0); // no port specified, no scheme to default from
 
-    // Modify to add a port.
-    MIMEField *host_field = req_hdr.field_find("Host", 4);
+    // Modify to add a port
+    MIMEField *host_field = req_hdr.field_find("Host"sv);
     REQUIRE(host_field != nullptr);
 
-    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "newhost.com:3128", 16);
+    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "newhost.com:3128"sv);
 
-    // Should return the new hostname and port.
-    int         host_len2 = 0;
-    const char *host2     = req_hdr.host_get(&host_len2);
-    int         port2     = req_hdr.port_get();
-    CHECK(host2 != nullptr);
-    CHECK(host_len2 == 11);
-    CHECK(strncmp(host2, "newhost.com", 11) == 0);
+    // Should return the new hostname and port
+    std::string_view host2 = req_hdr.host_get();
+    int              port2 = req_hdr.port_get();
+    CHECK(host2 == "newhost.com"sv);
     CHECK(port2 == 3128);
 
     req_hdr.destroy();
   }
 
-  // Test case: Host header with port - remove port.
+  // Test case: Host header with port - remove port
   SECTION("Host header with port - remove port")
   {
     static const char request[] = {
@@ -2585,47 +2482,41 @@ TEST_CASE("HdrTestHostCacheInvalidation", "[proxy][hdrtest]")
     const char *end   = start + strlen(start);
 
     http_parser_init(&parser);
-    req_hdr.create(HTTP_TYPE_REQUEST);
+    req_hdr.create(HTTPType::REQUEST);
 
     ParseResult err;
     while (true) {
       err = req_hdr.parse_req(&parser, &start, end, true);
-      if (err != PARSE_RESULT_CONT) {
+      if (err != ParseResult::CONT) {
         break;
       }
     }
-    REQUIRE(err == PARSE_RESULT_DONE);
+    REQUIRE(err == ParseResult::DONE);
     http_parser_clear(&parser);
 
-    // First call - populates the cache.
-    int         host_len1 = 0;
-    const char *host1     = req_hdr.host_get(&host_len1);
-    int         port1     = req_hdr.port_get();
-    REQUIRE(host1 != nullptr);
-    REQUIRE(host_len1 == 20);
-    REQUIRE(strncmp(host1, "original.example.com", 20) == 0);
+    // First call - populates the cache
+    std::string_view host1 = req_hdr.host_get();
+    int              port1 = req_hdr.port_get();
+    REQUIRE(host1 == "original.example.com"sv);
     REQUIRE(port1 == 8080);
 
-    // Modify to remove the port.
-    MIMEField *host_field = req_hdr.field_find("Host", 4);
+    // Modify to remove the port
+    MIMEField *host_field = req_hdr.field_find("Host"sv);
     REQUIRE(host_field != nullptr);
 
-    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "noport.example.org", 18);
+    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "noport.example.org"sv);
 
-    // Should return the new hostname.
-    // Note: port is 0 when no port in Host header and no URL scheme.
-    int         host_len2 = 0;
-    const char *host2     = req_hdr.host_get(&host_len2);
-    int         port2     = req_hdr.port_get();
-    CHECK(host2 != nullptr);
-    CHECK(host_len2 == 18);
-    CHECK(strncmp(host2, "noport.example.org", 18) == 0);
+    // Should return the new hostname
+    // Note: port is 0 when no port in Host header and no URL scheme
+    std::string_view host2 = req_hdr.host_get();
+    int              port2 = req_hdr.port_get();
+    CHECK(host2 == "noport.example.org"sv);
     CHECK(port2 == 0); // no port specified, no scheme to default from
 
     req_hdr.destroy();
   }
 
-  // Test case: Multiple modifications with varying ports.
+  // Test case: Multiple modifications with varying ports
   SECTION("Multiple Host modifications with ports")
   {
     static const char request[] = {
@@ -2640,69 +2531,278 @@ TEST_CASE("HdrTestHostCacheInvalidation", "[proxy][hdrtest]")
     const char *end   = start + strlen(start);
 
     http_parser_init(&parser);
-    req_hdr.create(HTTP_TYPE_REQUEST);
+    req_hdr.create(HTTPType::REQUEST);
 
     ParseResult err;
     while (true) {
       err = req_hdr.parse_req(&parser, &start, end, true);
-      if (err != PARSE_RESULT_CONT) {
+      if (err != ParseResult::CONT) {
         break;
       }
     }
-    REQUIRE(err == PARSE_RESULT_DONE);
+    REQUIRE(err == ParseResult::DONE);
     http_parser_clear(&parser);
 
-    MIMEField *host_field = req_hdr.field_find("Host", 4);
+    MIMEField *host_field = req_hdr.field_find("Host"sv);
     REQUIRE(host_field != nullptr);
 
-    // Initial.
-    int         host_len = 0;
-    const char *host     = req_hdr.host_get(&host_len);
-    int         port     = req_hdr.port_get();
-    CHECK(host != nullptr);
-    CHECK(host_len == 9);
-    CHECK(strncmp(host, "first.com", 9) == 0);
-    CHECK(port == 1111);
+    // Initial
+    CHECK(req_hdr.host_get() == "first.com"sv);
+    CHECK(req_hdr.port_get() == 1111);
 
-    // Modification 1: change host and port.
-    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "second.com:2222", 15);
-    host = req_hdr.host_get(&host_len);
-    port = req_hdr.port_get();
-    CHECK(host != nullptr);
-    CHECK(host_len == 10);
-    CHECK(strncmp(host, "second.com", 10) == 0);
-    CHECK(port == 2222);
+    // Modification 1: change host and port
+    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "second.com:2222"sv);
+    CHECK(req_hdr.host_get() == "second.com"sv);
+    CHECK(req_hdr.port_get() == 2222);
 
-    // Modification 2: longer host, remove port.
-    // Note: port is 0 when no port in Host header and no URL scheme.
-    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "very.long.third.example.org", 27);
-    host = req_hdr.host_get(&host_len);
-    port = req_hdr.port_get();
-    CHECK(host != nullptr);
-    CHECK(host_len == 27);
-    CHECK(strncmp(host, "very.long.third.example.org", 27) == 0);
-    CHECK(port == 0);
+    // Modification 2: longer host, remove port
+    // Note: port is 0 when no port in Host header and no URL scheme
+    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "very.long.third.example.org"sv);
+    CHECK(req_hdr.host_get() == "very.long.third.example.org"sv);
+    CHECK(req_hdr.port_get() == 0);
 
-    // Modification 3: short host, add port back.
-    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "x.co:443", 8);
-    host = req_hdr.host_get(&host_len);
-    port = req_hdr.port_get();
-    CHECK(host != nullptr);
-    CHECK(host_len == 4);
-    CHECK(strncmp(host, "x.co", 4) == 0);
-    CHECK(port == 443);
+    // Modification 3: short host, add port back
+    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "x.co:443"sv);
+    CHECK(req_hdr.host_get() == "x.co"sv);
+    CHECK(req_hdr.port_get() == 443);
 
-    // Modification 4: change just the port.
-    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "x.co:8443", 9);
-    host = req_hdr.host_get(&host_len);
-    port = req_hdr.port_get();
-    CHECK(host != nullptr);
-    CHECK(host_len == 4);
-    CHECK(strncmp(host, "x.co", 4) == 0);
-    CHECK(port == 8443);
+    // Modification 4: change just the port
+    host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, "x.co:8443"sv);
+    CHECK(req_hdr.host_get() == "x.co"sv);
+    CHECK(req_hdr.port_get() == 8443);
 
     req_hdr.destroy();
   }
+}
+
+TEST_CASE("HdrHostHeaderParserAcceptsValidValues", "[proxy][hdrtest]")
+{
+  struct TestCase {
+    std::string_view value;
+    std::string_view expected_host;
+    int              expected_port;
+    bool             expected_has_port;
+  };
+
+  static const std::vector<TestCase> test_cases = {
+    {"example.com",          "example.com",      0,     false},
+    {"example.com:80",       "example.com",      80,    true },
+    {"localhost:65535",      "localhost",        65535, true },
+    {"127.0.0.1",            "127.0.0.1",        0,     false},
+    {"127.0.0.1:8080",       "127.0.0.1",        8080,  true },
+    {"[::1]",                "[::1]",            0,     false},
+    {"[::1]:443",            "[::1]",            443,   true },
+    {"[::1]:00080",          "[::1]",            80,    true },
+    {"[2001:db8::1]:8443",   "[2001:db8::1]",    8443,  true },
+    {"[fe80::1%25eth0]:444", "[fe80::1%25eth0]", 444,   true },
+    {" example.com:81 ",     "example.com",      81,    true },
+    {" [::1]:444 ",          "[::1]",            444,   true },
+  };
+
+  auto test_case = GENERATE(from_range(test_cases));
+  CAPTURE(test_case.value, test_case.expected_host, test_case.expected_port, test_case.expected_has_port);
+
+  std::string_view host;
+  int              port     = -1;
+  bool             has_port = true;
+
+  bool const valid = http_parse_host_header(test_case.value, host, port, has_port);
+
+  REQUIRE(valid);
+  CHECK(host == test_case.expected_host);
+  CHECK(port == test_case.expected_port);
+  CHECK(has_port == test_case.expected_has_port);
+}
+
+TEST_CASE("HdrHostHeaderParserRejectsInvalidValues", "[proxy][hdrtest]")
+{
+  static const std::vector<std::string_view> test_cases = {
+    ""sv,
+    "   "sv,
+    ":8080"sv,
+    "example.com:"sv,
+    "example.com:-1"sv,
+    "example.com:0"sv,
+    "example.com:65536"sv,
+    "example.com:999999"sv,
+    "example.com:http"sv,
+    "example.com:80x"sv,
+    "example.com:80:90"sv,
+    "127.0.0.1:-1"sv,
+    "127.0.0.1:80:90"sv,
+    "::1"sv,
+    "::1:443"sv,
+    "[::1"sv,
+    "[::1]:"sv,
+    "[::1]:-1"sv,
+    "[::1]:0"sv,
+    "[::1]:65536"sv,
+    "[::1]:80:90"sv,
+    "[::1]extra"sv,
+  };
+
+  auto test_case = GENERATE(from_range(test_cases));
+  CAPTURE(test_case);
+
+  std::string_view host;
+  int              port     = -1;
+  bool             has_port = true;
+
+  bool const valid = http_parse_host_header(test_case, host, port, has_port);
+
+  CHECK_FALSE(valid);
+}
+
+TEST_CASE("HdrValidatesHostHeaderOnRequestParse", "[proxy][hdrtest]")
+{
+  struct TestCase {
+    std::string_view host_header;
+    ParseResult      expected_result;
+    std::string_view expected_host;
+    int              expected_port;
+    bool             expected_port_in_header;
+  };
+
+  static const std::vector<TestCase> test_cases = {
+    {"example.com",         ParseResult::DONE,  "example.com",   0,    false},
+    {"example.com:8080",    ParseResult::DONE,  "example.com",   8080, true },
+    {"localhost",           ParseResult::DONE,  "localhost",     0,    false},
+    {"127.0.0.1",           ParseResult::DONE,  "127.0.0.1",     0,    false},
+    {"127.0.0.1:81",        ParseResult::DONE,  "127.0.0.1",     81,   true },
+    {"[::1]",               ParseResult::DONE,  "[::1]",         0,    false},
+    {"[::1]:443",           ParseResult::DONE,  "[::1]",         443,  true },
+    {"[2001:db8::1]:8443",  ParseResult::DONE,  "[2001:db8::1]", 8443, true },
+    {"test:8080:9090:1234", ParseResult::ERROR, ""sv,            0,    false},
+    {"example.com:",        ParseResult::ERROR, ""sv,            0,    false},
+    {"example.com:-1",      ParseResult::ERROR, ""sv,            0,    false},
+    {"example.com:65536",   ParseResult::ERROR, ""sv,            0,    false},
+    {"example.com:http",    ParseResult::ERROR, ""sv,            0,    false},
+    {"127.0.0.1:-1",        ParseResult::ERROR, ""sv,            0,    false},
+    {"127.0.0.1:80:90",     ParseResult::ERROR, ""sv,            0,    false},
+    {"::1",                 ParseResult::ERROR, ""sv,            0,    false},
+    {"[::1]:-1",            ParseResult::ERROR, ""sv,            0,    false},
+    {"[::1]:80:90",         ParseResult::ERROR, ""sv,            0,    false},
+    {"[::1]extra",          ParseResult::ERROR, ""sv,            0,    false},
+    {"[::1",                ParseResult::ERROR, ""sv,            0,    false},
+    {":8080",               ParseResult::ERROR, ""sv,            0,    false},
+    {"",                    ParseResult::ERROR, ""sv,            0,    false},
+  };
+
+  auto test_case = GENERATE(from_range(test_cases));
+  CAPTURE(test_case.host_header, test_case.expected_result, test_case.expected_host, test_case.expected_port,
+          test_case.expected_port_in_header);
+
+  hdrtoken_init();
+  url_init();
+  mime_init();
+  http_init();
+
+  auto parse_request = [](std::string_view host_header, HTTPHdr &req_hdr, HTTPParser &parser) {
+    std::string request = "GET / HTTP/1.1\r\nHost: " + std::string(host_header) + "\r\n\r\n";
+    const char *start   = request.data();
+    const char *end     = start + request.size();
+    ParseResult err;
+
+    do {
+      err = req_hdr.parse_req(&parser, &start, end, true);
+    } while (err == ParseResult::CONT);
+
+    return err;
+  };
+
+  HTTPHdr    req_hdr;
+  HTTPParser parser;
+
+  http_parser_init(&parser);
+  req_hdr.create(HTTPType::REQUEST);
+
+  ParseResult const err = parse_request(test_case.host_header, req_hdr, parser);
+  REQUIRE(err == test_case.expected_result);
+
+  if (err == ParseResult::DONE) {
+    CHECK(req_hdr.host_get() == test_case.expected_host);
+    CHECK(req_hdr.port_get() == test_case.expected_port);
+    CHECK(req_hdr.is_port_in_header() == test_case.expected_port_in_header);
+  }
+
+  http_parser_clear(&parser);
+  req_hdr.destroy();
+}
+
+TEST_CASE("HdrPromotesOnlyValidHostHeaderMutations", "[proxy][hdrtest]")
+{
+  struct TestCase {
+    std::string_view host_header;
+    std::string_view expected_host;
+    int              expected_port;
+    bool             expected_port_in_header;
+    bool             expected_valid;
+  };
+
+  static const std::vector<TestCase> test_cases = {
+    {"rewritten.example.com",     "rewritten.example.com", 0,    false, true },
+    {"rewritten.example.com:443", "rewritten.example.com", 443,  true,  true },
+    {"127.0.0.1:81",              "127.0.0.1",             81,   true,  true },
+    {"[::1]",                     "[::1]",                 0,    false, true },
+    {"[2001:db8::1]:8443",        "[2001:db8::1]",         8443, true,  true },
+    {"test:8080:9090:1234",       ""sv,                    0,    false, false},
+    {"example.com:",              ""sv,                    0,    false, false},
+    {"example.com:-1",            ""sv,                    0,    false, false},
+    {"127.0.0.1:-1",              ""sv,                    0,    false, false},
+    {"::1",                       ""sv,                    0,    false, false},
+    {"[::1]:-1",                  ""sv,                    0,    false, false},
+    {"[::1]:80:90",               ""sv,                    0,    false, false},
+    {"[::1]extra",                ""sv,                    0,    false, false},
+    {":8080",                     ""sv,                    0,    false, false},
+  };
+
+  auto test_case = GENERATE(from_range(test_cases));
+  CAPTURE(test_case.host_header, test_case.expected_host, test_case.expected_port, test_case.expected_port_in_header,
+          test_case.expected_valid);
+
+  hdrtoken_init();
+  url_init();
+  mime_init();
+  http_init();
+
+  static constexpr std::string_view request = "GET / HTTP/1.1\r\n"
+                                              "Host: original.example.com:8080\r\n"
+                                              "\r\n";
+
+  HTTPHdr     req_hdr;
+  HTTPParser  parser;
+  const char *start = request.data();
+  const char *end   = start + request.size();
+
+  http_parser_init(&parser);
+  req_hdr.create(HTTPType::REQUEST);
+
+  ParseResult err;
+  do {
+    err = req_hdr.parse_req(&parser, &start, end, true);
+  } while (err == ParseResult::CONT);
+
+  REQUIRE(err == ParseResult::DONE);
+
+  MIMEField *host_field = req_hdr.field_find("Host"sv);
+  REQUIRE(host_field != nullptr);
+  host_field->value_set(req_hdr.m_heap, req_hdr.m_mime, test_case.host_header);
+
+  CHECK(req_hdr.host_get() == test_case.expected_host);
+  CHECK(req_hdr.port_get() == test_case.expected_port);
+  CHECK(req_hdr.is_port_in_header() == test_case.expected_port_in_header);
+
+  req_hdr.set_url_target_from_host_field(req_hdr.url_get());
+  CHECK(req_hdr.url_get()->host_get() == test_case.expected_host);
+  CHECK(req_hdr.url_get()->port_get_raw() == test_case.expected_port);
+
+  if (!test_case.expected_valid) {
+    CHECK(req_hdr.host_get().empty());
+    CHECK(req_hdr.url_get()->host_get().empty());
+  }
+
+  http_parser_clear(&parser);
+  req_hdr.destroy();
 }
 
 TEST_CASE("http_parse_status overflow protection", "[proxy][hdrtest]")
@@ -2722,22 +2822,22 @@ TEST_CASE("http_parse_status overflow protection", "[proxy][hdrtest]")
   SECTION("4-digit status returns NONE")
   {
     std::string_view s1000 = "1000";
-    CHECK(http_parse_status(s1000.data(), s1000.data() + s1000.size()) == HTTP_STATUS_NONE);
+    CHECK(http_parse_status(s1000.data(), s1000.data() + s1000.size()) == HTTPStatus::NONE);
 
     std::string_view s9999 = "9999";
-    CHECK(http_parse_status(s9999.data(), s9999.data() + s9999.size()) == HTTP_STATUS_NONE);
+    CHECK(http_parse_status(s9999.data(), s9999.data() + s9999.size()) == HTTPStatus::NONE);
   }
 
   SECTION("very long digit sequence returns NONE")
   {
     std::string s_long = "99999999999999999999";
-    CHECK(http_parse_status(s_long.data(), s_long.data() + s_long.size()) == HTTP_STATUS_NONE);
+    CHECK(http_parse_status(s_long.data(), s_long.data() + s_long.size()) == HTTPStatus::NONE);
   }
 
   SECTION("empty and zero")
   {
     std::string_view empty = "";
-    CHECK(http_parse_status(empty.data(), empty.data()) == HTTP_STATUS_NONE);
+    CHECK(http_parse_status(empty.data(), empty.data()) == HTTPStatus::NONE);
 
     std::string_view zero = "0";
     CHECK(http_parse_status(zero.data(), zero.data() + zero.size()) == static_cast<HTTPStatus>(0));
@@ -2748,4 +2848,74 @@ TEST_CASE("http_parse_status overflow protection", "[proxy][hdrtest]")
     std::string_view s = "  200";
     CHECK(http_parse_status(s.data(), s.data() + s.size()) == static_cast<HTTPStatus>(200));
   }
+
+  SECTION("high-bit bytes are rejected without UB")
+  {
+    char buf[] = {'\xff', '\xff', '\xff'};
+    CHECK(http_parse_status(buf, buf + sizeof(buf)) == static_cast<HTTPStatus>(0));
+  }
+}
+
+TEST_CASE("HTTP parser tolerates high-bit bytes without UB", "[proxy][hdrtest]")
+{
+  struct Test {
+    std::string_view msg;
+    ParseResult      expected_result;
+  };
+
+  static const std::vector<Test> tests = {
+    {"GET /x HTTP/\xff.0\r\n\r\n"sv, ParseResult::ERROR},
+    {"GET /x HTTP/1.\xff\r\n\r\n"sv, ParseResult::ERROR},
+    {"GET /\xff HTTP/1.0\r\n\r\n"sv, ParseResult::DONE },
+  };
+
+  auto test = GENERATE(from_range(tests));
+  CAPTURE(test.expected_result);
+
+  HTTPParser parser;
+  http_parser_init(&parser);
+
+  HTTPHdr  req_hdr;
+  HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
+
+  req_hdr.create(HTTPType::REQUEST, HTTP_1_1, heap);
+
+  auto start = test.msg.data();
+  auto ret   = req_hdr.parse_req(&parser, &start, test.msg.data() + test.msg.size(), true);
+
+  CHECK(ret == test.expected_result);
+
+  req_hdr.destroy();
+}
+
+TEST_CASE("HTTP response parser tolerates high-bit bytes without UB", "[proxy][hdrtest]")
+{
+  struct Test {
+    std::string_view msg;
+    ParseResult      expected_result;
+  };
+
+  static const std::vector<Test> tests = {
+    {"HTTP/\xff.0 200 OK\r\n\r\n"sv,       ParseResult::ERROR},
+    {"HTTP/1.\xff 200 OK\r\n\r\n"sv,       ParseResult::ERROR},
+    {"HTTP/1.0 \xff\xff\xff OK\r\n\r\n"sv, ParseResult::DONE },
+  };
+
+  auto test = GENERATE(from_range(tests));
+  CAPTURE(test.expected_result);
+
+  HTTPParser parser;
+  http_parser_init(&parser);
+
+  HTTPHdr  resp_hdr;
+  HdrHeap *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
+
+  resp_hdr.create(HTTPType::RESPONSE, HTTP_1_1, heap);
+
+  auto start = test.msg.data();
+  auto ret   = resp_hdr.parse_resp(&parser, &start, test.msg.data() + test.msg.size(), true);
+
+  CHECK(ret == test.expected_result);
+
+  resp_hdr.destroy();
 }

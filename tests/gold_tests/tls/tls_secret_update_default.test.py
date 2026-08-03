@@ -40,6 +40,10 @@ class TestDefaultSecretUpdate:
         '''Configure the ATS process, origin server, and test runs.'''
         self._configure_server()
         self._configure_traffic_server()
+        self._add_start_run()
+        self._add_config_touch_run()
+        self._add_config_reload_run()
+        self._add_config_reload_wait_run()
         self._add_initial_certificate_run()
         self._add_mtime_delay_run()
         self._add_shadowed_certificate_update_run()
@@ -78,14 +82,57 @@ class TestDefaultSecretUpdate:
                 'proxy.config.diags.debug.tags': 'ssl_secret_load_test',
                 'proxy.config.ssl.server.cert.path': f'{ts.Variables.SSLDir}/../',
                 'proxy.config.ssl.server.private_key.path': f'{ts.Variables.SSLDir}/../',
+                'proxy.config.ssl.server.multicert.concurrency': 1,
                 'proxy.config.exec_thread.autoconfig.scale': 1.0,
                 'proxy.config.url_remap.pristine_host_hdr': 1,
             })
 
-        ts.Disk.ssl_multicert_config.AddLine(f'dest_ip=* ssl_cert_name={self.initial_cert} ssl_key_name={self.key_file}')
-        ts.Disk.ssl_multicert_config.AddLine(f'dest_ip=* ssl_cert_name={self.shadowed_cert} ssl_key_name={self.shadowed_key_file}')
+        ts.Disk.ssl_multicert_config.AddLines(
+            [
+                f'dest_ip=* ssl_cert_name={self.initial_cert} ssl_key_name={self.key_file}',
+                f'dest_ip=* ssl_cert_name={self.shadowed_cert} ssl_key_name={self.shadowed_key_file}',
+            ])
         ts.Disk.remap_config.AddLine(f'map / http://127.0.0.1:{self._server.Variables.Port}')
         return ts
+
+    def _add_start_run(self) -> 'TestRun':
+        '''Start ATS before reloading the multicert configuration serially.'''
+        tr = Test.AddTestRun('Start ATS')
+        tr.Processes.Default.Command = 'echo starting ATS'
+        tr.Processes.Default.ReturnCode = 0
+        tr.Processes.Default.StartBefore(self._server)
+        tr.Processes.Default.StartBefore(self._ts)
+        self._keep_processes_running(tr)
+        return tr
+
+    def _add_config_reload_run(self) -> 'TestRun':
+        '''Reload the multicert configuration with deterministic ordering.'''
+        tr = Test.AddTestRun('Reload the multicert configuration serially')
+        tr.Processes.Default.Command = 'traffic_ctl config reload'
+        tr.Processes.Default.Env = self._ts.Env
+        tr.Processes.Default.ReturnCode = 0
+        self._keep_processes_running(tr)
+        return tr
+
+    def _add_config_touch_run(self) -> 'TestRun':
+        '''Mark the multicert configuration for reload.'''
+        tr = Test.AddTestRun('Mark the multicert configuration for reload')
+        tr.Processes.Default.Command = f'touch {self._ts.Disk.ssl_multicert_config.AbsPath}'
+        tr.Processes.Default.ReturnCode = 0
+        self._keep_processes_running(tr)
+        return tr
+
+    def _add_config_reload_wait_run(self) -> 'TestRun':
+        '''Wait for the serial multicert configuration reload to finish.'''
+        tr = Test.AddTestRun('Wait for the multicert configuration reload')
+        tr.Processes.Default.Command = 'echo awaiting multicert reload'
+        tr.Processes.Default.Env = self._ts.Env
+        tr.Processes.Default.ReturnCode = 0
+        await_reload = tr.Processes.Process('await_reload', 'sleep 30')
+        await_reload.Ready = When.FileContains(self._ts.Disk.diags_log.Name, 'ssl_multicert.config finished loading', 2)
+        tr.Processes.Default.StartBefore(await_reload)
+        self._keep_processes_running(tr)
+        return tr
 
     def _add_initial_certificate_run(self) -> 'TestRun':
         '''Verify the original default certificate before the secret update.'''
@@ -95,8 +142,6 @@ class TestDefaultSecretUpdate:
             unexpected_cn='signer2.yahoo.com',
             expected_description='Initial cert uses signer.',
             unexpected_description='Initial cert is not updated yet.')
-        tr.Processes.Default.StartBefore(self._server)
-        tr.Processes.Default.StartBefore(self._ts)
         tr.Processes.Default.Streams.All += Testers.ContainsExpression(r'subject:.*CN=bar\.com', 'Default cert is bar.com.')
         tr.Processes.Default.Streams.All += Testers.ExcludesExpression(r'subject:.*CN=foo\.com', 'Shadowed cert is not served.')
         return tr

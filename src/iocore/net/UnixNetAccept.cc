@@ -215,13 +215,13 @@ NetAccept::init_accept_loop()
   if (do_blocking_listen()) {
     return;
   }
-  REC_ReadConfigInteger(stacksize, "proxy.config.thread.default.stacksize");
+  stacksize = RecGetRecordInt("proxy.config.thread.default.stacksize").value_or(0);
   SET_CONTINUATION_HANDLER(this, &NetAccept::acceptLoopEvent);
 
   n = opt.accept_threads;
   // Fill in accept thread from configuration if necessary.
   if (n < 0) {
-    REC_ReadConfigInteger(n, "proxy.config.accept_threads");
+    n = RecGetRecordInt("proxy.config.accept_threads").value_or(0);
   }
 
   for (i = 0; i < n; i++) {
@@ -265,7 +265,7 @@ int
 NetAccept::accept_per_thread(int /* event ATS_UNUSED */, void * /* ep ATS_UNUSED */)
 {
   int listen_per_thread = 0;
-  REC_ReadConfigInteger(listen_per_thread, "proxy.config.exec_thread.listen");
+  listen_per_thread     = RecGetRecordInt("proxy.config.exec_thread.listen").value_or(0);
 
   if (listen_per_thread == 1) {
     if (ats_is_unix(server.accept_addr)) {
@@ -294,7 +294,7 @@ NetAccept::init_accept_per_thread()
   int i, n;
   int listen_per_thread = 0;
 
-  REC_ReadConfigInteger(listen_per_thread, "proxy.config.exec_thread.listen");
+  listen_per_thread = RecGetRecordInt("proxy.config.exec_thread.listen").value_or(0);
 
   if (listen_per_thread == 0) {
     if (do_listen()) {
@@ -317,9 +317,7 @@ NetAccept::init_accept_per_thread()
 void
 NetAccept::stop_accept()
 {
-  if (!action_->cancelled) {
-    action_->cancel();
-  }
+  action_->cancel();
   server.close();
 }
 
@@ -479,6 +477,7 @@ NetAccept::acceptEvent(int event, void *ep)
   MUTEX_TRY_LOCK(lock, m, e->ethread);
   if (lock.is_locked()) {
     if (action_->cancelled) {
+      // Server was already closed by whoever called cancel().
       e->cancel();
       Metrics::Gauge::decrement(net_rsb.accepts_currently_open);
       delete this;
@@ -487,6 +486,7 @@ NetAccept::acceptEvent(int event, void *ep)
 
     int res;
     if ((res = net_accept(this, e, false)) < 0) {
+      action_->cancel();
       Metrics::Gauge::decrement(net_rsb.accepts_currently_open);
       /* INKqa11179 */
       Warning("Accept on port %d failed with error no %d", ats_ip_port_host_order(&server.addr), res);
@@ -637,6 +637,7 @@ Ldone:
   return EVENT_CONT;
 
 Lerror:
+  action_->cancel();
   server.close();
   e->cancel();
   Metrics::Gauge::decrement(net_rsb.accepts_currently_open);
@@ -656,6 +657,7 @@ NetAccept::acceptLoopEvent(int event, Event *e)
   }
 
   // Don't think this ever happens ...
+  action_->cancel();
   Metrics::Gauge::decrement(net_rsb.accepts_currently_open);
   delete this;
   return EVENT_DONE;

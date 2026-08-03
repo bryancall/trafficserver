@@ -23,6 +23,7 @@
 
 #include "proxy/http/PreWarmConfig.h"
 #include "proxy/http/PreWarmManager.h"
+#include "mgmt/config/ConfigRegistry.h"
 
 ////
 // PreWarmConfigParams
@@ -30,11 +31,11 @@
 PreWarmConfigParams::PreWarmConfigParams()
 {
   // RECU_RESTART_TS
-  REC_EstablishStaticConfigByte(enabled, "proxy.config.tunnel.prewarm.enabled");
+  RecEstablishStaticConfigByte(enabled, "proxy.config.tunnel.prewarm.enabled");
 
   // RECU_DYNAMIC
-  REC_ReadConfigInteger(event_period, "proxy.config.tunnel.prewarm.event_period");
-  REC_ReadConfigInteger(algorithm, "proxy.config.tunnel.prewarm.algorithm");
+  event_period = RecGetRecordInt("proxy.config.tunnel.prewarm.event_period").value_or(0);
+  algorithm    = RecGetRecordInt("proxy.config.tunnel.prewarm.algorithm").value_or(0);
 }
 
 ////
@@ -43,22 +44,21 @@ PreWarmConfigParams::PreWarmConfigParams()
 void
 PreWarmConfig::startup()
 {
-  _config_update_handler = std::make_unique<ConfigUpdateHandler<PreWarmConfig>>();
-
-  // dynamic configs
-  _config_update_handler->attach("proxy.config.tunnel.prewarm.event_period");
-  _config_update_handler->attach("proxy.config.tunnel.prewarm.algorithm");
+  config::ConfigRegistry::Get_Instance().register_record_config(
+    "prewarm", [](ConfigContext ctx) { PreWarmConfig::reconfigure(ctx); },
+    {"proxy.config.tunnel.prewarm.event_period", "proxy.config.tunnel.prewarm.algorithm"});
 
   reconfigure();
 }
 
 void
-PreWarmConfig::reconfigure()
+PreWarmConfig::reconfigure(ConfigContext ctx)
 {
   PreWarmConfigParams *params = new PreWarmConfigParams();
   _config_id                  = configProcessor.set(_config_id, params);
 
   prewarmManager.reconfigure();
+  ctx.complete("PreWarm config published");
 }
 
 PreWarmConfigParams *

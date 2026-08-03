@@ -176,10 +176,9 @@ sessions:
 
     <<: *200_ok_response
 
-- protocol:
-    stack: https
-    tls:
-      sni: www.tls.com
+- protocol: [ {name: tls, sni: www.tls.com },
+              {name: tcp },
+              {name: ip} ]
 
   transactions:
   - client-request:
@@ -194,10 +193,10 @@ sessions:
 
     <<: *200_ok_response
 
-- protocol:
-    stack: http2
-    tls:
-      sni: www.tls.com
+- protocol: [ {name: http, version: 2},
+              {name: tls, sni: www.tls.com},
+              {name: tcp},
+              {name: ip} ]
 
   transactions:
   - client-request:
@@ -222,10 +221,9 @@ sessions:
 
     <<: *200_ok_response
 
-- protocol:
-    stack: https
-    tls:
-      sni: www.client_only_tls.com
+- protocol: [ {name: tls, sni: www.client_only_tls.com},
+              {name: tcp},
+              {name: ip} ]
 
   transactions:
   - client-request:

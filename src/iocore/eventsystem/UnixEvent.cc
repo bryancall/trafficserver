@@ -27,8 +27,9 @@
 
 
 *****************************************************************************/
-#include "P_EventSystem.h"
 
+#include "iocore/eventsystem/Event.h"
+#include "iocore/eventsystem/EThread.h"
 #include "tscore/ink_stack_trace.h"
 
 ClassAllocator<Event, false> eventAllocator("eventAllocator", 256);

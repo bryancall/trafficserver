@@ -26,6 +26,7 @@
 #include <unordered_map>
 #include <string_view>
 #include <string>
+#include <charconv>
 
 #include "iocore/net/NetVConnection.h"
 #include "iocore/net/NetHandler.h"
@@ -50,6 +51,7 @@
 #include "proxy/PoolableSession.h"
 #include "proxy/http/HttpSM.h"
 #include "proxy/http/HttpConfig.h"
+#include "proxy/http/OverridableConfigDefs.h"
 #include "proxy/PluginHttpConnect.h"
 #include "../iocore/net/P_Net.h"
 #include "../iocore/net/P_UnixNet.h"
@@ -91,6 +93,7 @@
 
 #include "mgmt/rpc/jsonrpc/JsonRPC.h"
 #include <swoc/bwf_base.h>
+#include <swoc/IPRange.h>
 #include "ts/ts.h"
 
 /****************************************************************
@@ -177,7 +180,7 @@ sdk_alloc_field_handle(TSMBuffer /* bufp ATS_UNUSED */, MIMEHdrImpl *mh)
   // TODO: Should remove this when memory allocation can't fail.
   sdk_assert(sdk_sanity_check_null_ptr((void *)handle) == TS_SUCCESS);
 
-  obj_init_header(handle, HDR_HEAP_OBJ_FIELD_SDK_HANDLE, sizeof(MIMEFieldSDKHandle), 0);
+  obj_init_header(handle, HdrHeapObjType::FIELD_SDK_HANDLE, sizeof(MIMEFieldSDKHandle), 0);
   handle->mh = mh;
 
   return handle;
@@ -363,9 +366,9 @@ inline MIMEHdrImpl *
 _hdr_obj_to_mime_hdr_impl(HdrHeapObjImpl *obj)
 {
   MIMEHdrImpl *impl;
-  if (obj->m_type == HDR_HEAP_OBJ_HTTP_HEADER) {
+  if (static_cast<HdrHeapObjType>(obj->m_type) == HdrHeapObjType::HTTP_HEADER) {
     impl = static_cast<HTTPHdrImpl *>(obj)->m_fields_impl;
-  } else if (obj->m_type == HDR_HEAP_OBJ_MIME_HEADER) {
+  } else if (static_cast<HdrHeapObjType>(obj->m_type) == HdrHeapObjType::MIME_HEADER) {
     impl = static_cast<MIMEHdrImpl *>(obj);
   } else {
     ink_release_assert(!"mloc not a header type");
@@ -388,7 +391,7 @@ sdk_sanity_check_field_handle(TSMLoc field, TSMLoc parent_hdr = nullptr)
   }
 
   MIMEFieldSDKHandle *field_handle = reinterpret_cast<MIMEFieldSDKHandle *>(field);
-  if (field_handle->m_type != HDR_HEAP_OBJ_FIELD_SDK_HANDLE) {
+  if (static_cast<HdrHeapObjType>(field_handle->m_type) != HdrHeapObjType::FIELD_SDK_HANDLE) {
     return TS_ERROR;
   }
 
@@ -405,7 +408,7 @@ TSReturnCode
 sdk_sanity_check_mbuffer(TSMBuffer bufp)
 {
   HdrHeapSDKHandle *handle = reinterpret_cast<HdrHeapSDKHandle *>(bufp);
-  if ((handle == nullptr) || (handle->m_heap == nullptr) || (handle->m_heap->m_magic != HDR_BUF_MAGIC_ALIVE)) {
+  if ((handle == nullptr) || (handle->m_heap == nullptr) || (handle->m_heap->m_magic != HdrBufMagic::ALIVE)) {
     return TS_ERROR;
   }
 
@@ -420,7 +423,7 @@ sdk_sanity_check_mime_hdr_handle(TSMLoc field)
   }
 
   MIMEFieldSDKHandle *field_handle = reinterpret_cast<MIMEFieldSDKHandle *>(field);
-  if (field_handle->m_type != HDR_HEAP_OBJ_MIME_HEADER) {
+  if (static_cast<HdrHeapObjType>(field_handle->m_type) != HdrHeapObjType::MIME_HEADER) {
     return TS_ERROR;
   }
 
@@ -435,7 +438,7 @@ sdk_sanity_check_url_handle(TSMLoc field)
   }
 
   MIMEFieldSDKHandle *field_handle = reinterpret_cast<MIMEFieldSDKHandle *>(field);
-  if (field_handle->m_type != HDR_HEAP_OBJ_URL) {
+  if (static_cast<HdrHeapObjType>(field_handle->m_type) != HdrHeapObjType::URL) {
     return TS_ERROR;
   }
 
@@ -450,7 +453,7 @@ sdk_sanity_check_http_hdr_handle(TSMLoc field)
   }
 
   HTTPHdrImpl *field_handle = reinterpret_cast<HTTPHdrImpl *>(field);
-  if (field_handle->m_type != HDR_HEAP_OBJ_HTTP_HEADER) {
+  if (static_cast<HdrHeapObjType>(field_handle->m_type) != HdrHeapObjType::HTTP_HEADER) {
     return TS_ERROR;
   }
 
@@ -490,7 +493,7 @@ sdk_sanity_check_http_ssn(TSHttpSsn ssnp)
 TSReturnCode
 sdk_sanity_check_txn(TSHttpTxn txnp)
 {
-  if ((txnp != nullptr) && ((reinterpret_cast<HttpSM *>(txnp))->magic == HTTP_SM_MAGIC_ALIVE)) {
+  if ((txnp != nullptr) && ((reinterpret_cast<HttpSM *>(txnp))->magic == HttpSmMagic_t::ALIVE)) {
     return TS_SUCCESS;
   }
   return TS_ERROR;
@@ -842,13 +845,13 @@ TSHandleMLocRelease(TSMBuffer bufp, TSMLoc parent, TSMLoc mloc)
 
   sdk_assert(sdk_sanity_check_mbuffer(bufp) == TS_SUCCESS);
 
-  switch (obj->m_type) {
-  case HDR_HEAP_OBJ_URL:
-  case HDR_HEAP_OBJ_HTTP_HEADER:
-  case HDR_HEAP_OBJ_MIME_HEADER:
+  switch (static_cast<HdrHeapObjType>(obj->m_type)) {
+  case HdrHeapObjType::URL:
+  case HdrHeapObjType::HTTP_HEADER:
+  case HdrHeapObjType::MIME_HEADER:
     return TS_SUCCESS;
 
-  case HDR_HEAP_OBJ_FIELD_SDK_HANDLE:
+  case HdrHeapObjType::FIELD_SDK_HANDLE:
     field_handle = static_cast<MIMEFieldSDKHandle *>(obj);
     if (sdk_sanity_check_field_handle(mloc, parent) != TS_SUCCESS) {
       return TS_ERROR;
@@ -1051,22 +1054,21 @@ TSUrlStringGet(TSMBuffer bufp, TSMLoc obj, int *length)
   return url_string_get(url_impl, nullptr, length, nullptr);
 }
 
-using URLPartGetF = const char *(URL::*)(int *);
-using URLPartSetF = void (URL::*)(const char *, int);
+using URLPartGetF = std::string_view (URL::*)() const noexcept;
+using URLPartSetF = void (URL::*)(std::string_view);
 
-static const char *
-URLPartGet(TSMBuffer bufp, TSMLoc obj, int *length, URLPartGetF url_f)
+static const std::string_view
+URLPartGet(TSMBuffer bufp, TSMLoc obj, URLPartGetF url_f)
 {
   sdk_assert(sdk_sanity_check_mbuffer(bufp) == TS_SUCCESS);
   sdk_assert(sdk_sanity_check_url_handle(obj) == TS_SUCCESS);
-  sdk_assert(sdk_sanity_check_null_ptr((void *)length) == TS_SUCCESS);
 
   URL u;
 
   u.m_heap     = (reinterpret_cast<HdrHeapSDKHandle *>(bufp))->m_heap;
   u.m_url_impl = reinterpret_cast<URLImpl *>(obj);
 
-  return (u.*url_f)(length);
+  return (u.*url_f)();
 }
 
 static TSReturnCode
@@ -1088,7 +1090,7 @@ URLPartSet(TSMBuffer bufp, TSMLoc obj, const char *value, int length, URLPartSet
   } else if (length < 0) {
     length = strlen(value);
   }
-  (u.*url_f)(value, length);
+  (u.*url_f)(std::string_view{value, static_cast<std::string_view::size_type>(length)});
 
   return TS_SUCCESS;
 }
@@ -1096,7 +1098,11 @@ URLPartSet(TSMBuffer bufp, TSMLoc obj, const char *value, int length, URLPartSet
 const char *
 TSUrlRawSchemeGet(TSMBuffer bufp, TSMLoc obj, int *length)
 {
-  return URLPartGet(bufp, obj, length, &URL::scheme_get);
+  auto scheme{URLPartGet(bufp, obj, &URL::scheme_get)};
+  if (length) {
+    *length = static_cast<int>(scheme.length());
+  }
+  return scheme.data();
 }
 
 const char *
@@ -1107,13 +1113,13 @@ TSUrlSchemeGet(TSMBuffer bufp, TSMLoc obj, int *length)
     return data;
   }
   switch (reinterpret_cast<URLImpl *>(obj)->m_url_type) {
-  case URL_TYPE_HTTP:
-    data    = URL_SCHEME_HTTP;
-    *length = URL_LEN_HTTP;
+  case URLType::HTTP:
+    data    = URL_SCHEME_HTTP.c_str();
+    *length = static_cast<int>(URL_SCHEME_HTTP.length());
     break;
-  case URL_TYPE_HTTPS:
-    data    = URL_SCHEME_HTTPS;
-    *length = URL_LEN_HTTPS;
+  case URLType::HTTPS:
+    data    = URL_SCHEME_HTTPS.c_str();
+    *length = static_cast<int>(URL_SCHEME_HTTPS.length());
     break;
   default:
     *length = 0;
@@ -1133,7 +1139,11 @@ TSUrlSchemeSet(TSMBuffer bufp, TSMLoc obj, const char *value, int length)
 const char *
 TSUrlUserGet(TSMBuffer bufp, TSMLoc obj, int *length)
 {
-  return URLPartGet(bufp, obj, length, &URL::user_get);
+  auto user{URLPartGet(bufp, obj, &URL::user_get)};
+  if (length) {
+    *length = static_cast<int>(user.length());
+  }
+  return user.data();
 }
 
 TSReturnCode
@@ -1145,7 +1155,11 @@ TSUrlUserSet(TSMBuffer bufp, TSMLoc obj, const char *value, int length)
 const char *
 TSUrlPasswordGet(TSMBuffer bufp, TSMLoc obj, int *length)
 {
-  return URLPartGet(bufp, obj, length, &URL::password_get);
+  auto password{URLPartGet(bufp, obj, &URL::password_get)};
+  if (length) {
+    *length = static_cast<int>(password.length());
+  }
+  return password.data();
 }
 
 TSReturnCode
@@ -1157,7 +1171,11 @@ TSUrlPasswordSet(TSMBuffer bufp, TSMLoc obj, const char *value, int length)
 const char *
 TSUrlHostGet(TSMBuffer bufp, TSMLoc obj, int *length)
 {
-  return URLPartGet(bufp, obj, length, &URL::host_get);
+  auto host{URLPartGet(bufp, obj, &URL::host_get)};
+  if (length) {
+    *length = static_cast<int>(host.length());
+  }
+  return host.data();
 }
 
 TSReturnCode
@@ -1215,7 +1233,11 @@ TSUrlPortSet(TSMBuffer bufp, TSMLoc obj, int port)
 const char *
 TSUrlPathGet(TSMBuffer bufp, TSMLoc obj, int *length)
 {
-  return URLPartGet(bufp, obj, length, &URL::path_get);
+  auto path{URLPartGet(bufp, obj, &URL::path_get)};
+  if (length) {
+    *length = static_cast<int>(path.length());
+  }
+  return path.data();
 }
 
 TSReturnCode
@@ -1263,7 +1285,11 @@ TSUrlFtpTypeSet(TSMBuffer bufp, TSMLoc obj, int type)
 const char *
 TSUrlHttpQueryGet(TSMBuffer bufp, TSMLoc obj, int *length)
 {
-  return URLPartGet(bufp, obj, length, &URL::query_get);
+  auto query{URLPartGet(bufp, obj, &URL::query_get)};
+  if (length) {
+    *length = static_cast<int>(query.length());
+  }
+  return query.data();
 }
 
 TSReturnCode
@@ -1275,7 +1301,11 @@ TSUrlHttpQuerySet(TSMBuffer bufp, TSMLoc obj, const char *value, int length)
 const char *
 TSUrlHttpFragmentGet(TSMBuffer bufp, TSMLoc obj, int *length)
 {
-  return URLPartGet(bufp, obj, length, &URL::fragment_get);
+  auto fragment{URLPartGet(bufp, obj, &URL::fragment_get)};
+  if (length) {
+    *length = static_cast<int>(fragment.length());
+  }
+  return fragment.data();
 }
 
 TSReturnCode
@@ -1633,10 +1663,12 @@ TSMimeFieldValueSet(TSMBuffer bufp, TSMLoc field_obj, int idx, const char *value
   }
 
   if (idx >= 0) {
-    mime_field_value_set_comma_val(heap, handle->mh, handle->field_ptr, idx, value, length);
+    mime_field_value_set_comma_val(heap, handle->mh, handle->field_ptr, idx,
+                                   std::string_view{value, static_cast<std::string_view::size_type>(length)});
     return true;
   }
-  return mime_field_value_set(heap, handle->mh, handle->field_ptr, value, length, true);
+  return mime_field_value_set(heap, handle->mh, handle->field_ptr,
+                              std::string_view{value, static_cast<std::string_view::size_type>(length)}, true);
 }
 
 static void
@@ -1649,7 +1681,8 @@ TSMimeFieldValueInsert(TSMBuffer bufp, TSMLoc field_obj, const char *value, int 
     length = strlen(value);
   }
 
-  mime_field_value_insert_comma_val(heap, handle->mh, handle->field_ptr, idx, value, length);
+  mime_field_value_insert_comma_val(heap, handle->mh, handle->field_ptr, idx,
+                                    std::string_view{value, static_cast<std::string_view::size_type>(length)});
 }
 
 /****************/
@@ -1693,7 +1726,7 @@ TSMimeHdrFieldFind(TSMBuffer bufp, TSMLoc hdr_obj, const char *name, int length)
   }
 
   MIMEHdrImpl *mh = _hdr_mloc_to_mime_hdr_impl(hdr_obj);
-  MIMEField   *f  = mime_hdr_field_find(mh, name, length);
+  MIMEField   *f  = mime_hdr_field_find(mh, std::string_view{name, static_cast<std::string_view::size_type>(length)});
 
   if (f == nullptr) {
     return TS_NULL_MLOC;
@@ -1864,7 +1897,7 @@ TSMimeHdrFieldCreateNamed(TSMBuffer bufp, TSMLoc mh_mloc, const char *name, int 
   MIMEHdrImpl        *mh   = _hdr_mloc_to_mime_hdr_impl(mh_mloc);
   HdrHeap            *heap = ((reinterpret_cast<HdrHeapSDKHandle *>(bufp))->m_heap);
   MIMEFieldSDKHandle *h    = sdk_alloc_field_handle(bufp, mh);
-  h->field_ptr             = mime_field_create_named(heap, mh, name, name_len);
+  h->field_ptr = mime_field_create_named(heap, mh, std::string_view{name, static_cast<std::string_view::size_type>(name_len)});
   if (h->field_ptr == nullptr) {
     // The name exceeds the uint16_t field-length limit; nothing was created.
     sdk_free_field_handle(bufp, h);
@@ -1912,9 +1945,11 @@ TSMimeHdrFieldCopy(TSMBuffer dest_bufp, TSMLoc dest_hdr, TSMLoc dest_field, TSMB
     mime_hdr_field_detach(d_handle->mh, d_handle->field_ptr, false);
   }
 
-  mime_field_name_value_set(d_heap, d_handle->mh, d_handle->field_ptr, s_handle->field_ptr->m_wks_idx,
-                            s_handle->field_ptr->m_ptr_name, s_handle->field_ptr->m_len_name, s_handle->field_ptr->m_ptr_value,
-                            s_handle->field_ptr->m_len_value, 0, 0, true);
+  mime_field_name_value_set(
+    d_heap, d_handle->mh, d_handle->field_ptr, s_handle->field_ptr->m_wks_idx,
+    std::string_view{s_handle->field_ptr->m_ptr_name, static_cast<std::string_view::size_type>(s_handle->field_ptr->m_len_name)},
+    std::string_view{s_handle->field_ptr->m_ptr_value, static_cast<std::string_view::size_type>(s_handle->field_ptr->m_len_value)},
+    0, 0, true);
 
   if (dest_attached) {
     mime_hdr_field_attach(d_handle->mh, d_handle->field_ptr, 1, nullptr);
@@ -1978,7 +2013,9 @@ TSMimeHdrFieldCopyValues(TSMBuffer dest_bufp, TSMLoc dest_hdr, TSMLoc dest_field
 
   s_field = s_handle->field_ptr;
   d_field = d_handle->field_ptr;
-  mime_field_value_set(d_heap, d_handle->mh, d_field, s_field->m_ptr_value, s_field->m_len_value, true);
+  mime_field_value_set(d_heap, d_handle->mh, d_field,
+                       std::string_view{s_field->m_ptr_value, static_cast<std::string_view::size_type>(s_field->m_len_value)},
+                       true);
   return TS_SUCCESS;
 }
 
@@ -2075,7 +2112,8 @@ TSMimeHdrFieldNameSet(TSMBuffer bufp, TSMLoc hdr, TSMLoc field, const char *name
     mime_hdr_field_detach(handle->mh, handle->field_ptr, false);
   }
 
-  bool const stored = handle->field_ptr->name_set(heap, handle->mh, name, length);
+  bool const stored =
+    handle->field_ptr->name_set(heap, handle->mh, std::string_view{name, static_cast<std::string_view::size_type>(length)});
 
   if (attached) {
     mime_hdr_field_attach(handle->mh, handle->field_ptr, 1, nullptr);
@@ -2108,7 +2146,7 @@ TSMimeHdrFieldValuesClear(TSMBuffer bufp, TSMLoc hdr, TSMLoc field)
    * An empty string is also considered to be a token. The correct value of
    * the field after this function should be null.
    */
-  mime_field_value_set(heap, handle->mh, handle->field_ptr, nullptr, 0, true);
+  mime_field_value_set(heap, handle->mh, handle->field_ptr, std::string_view{nullptr, 0}, true);
   return TS_SUCCESS;
 }
 
@@ -2363,7 +2401,8 @@ TSMimeHdrFieldValueAppend(TSMBuffer bufp, TSMLoc hdr, TSMLoc field, int idx, con
   if (length == -1) {
     length = strlen(value);
   }
-  mime_field_value_extend_comma_val(heap, handle->mh, handle->field_ptr, idx, value, length);
+  mime_field_value_extend_comma_val(heap, handle->mh, handle->field_ptr, idx,
+                                    std::string_view{value, static_cast<std::string_view::size_type>(length)});
   return TS_SUCCESS;
 }
 
@@ -2528,7 +2567,7 @@ TSHttpHdrCreate(TSMBuffer bufp)
 
   HTTPHdr h;
   h.m_heap = (reinterpret_cast<HdrHeapSDKHandle *>(bufp))->m_heap;
-  h.create(HTTP_TYPE_UNKNOWN);
+  h.create(HTTPType::UNKNOWN);
   return reinterpret_cast<TSMLoc>(h.m_http);
 }
 
@@ -2565,7 +2604,7 @@ TSHttpHdrClone(TSMBuffer dest_bufp, TSMBuffer src_bufp, TSMLoc src_hdr, TSMLoc *
   d_heap = (reinterpret_cast<HdrHeapSDKHandle *>(dest_bufp))->m_heap;
   s_hh   = reinterpret_cast<HTTPHdrImpl *>(src_hdr);
 
-  if (s_hh->m_type != HDR_HEAP_OBJ_HTTP_HEADER) {
+  if (static_cast<HdrHeapObjType>(s_hh->m_type) != HdrHeapObjType::HTTP_HEADER) {
     return TS_ERROR;
   }
 
@@ -2602,7 +2641,8 @@ TSHttpHdrCopy(TSMBuffer dest_bufp, TSMLoc dest_obj, TSMBuffer src_bufp, TSMLoc s
   s_hh   = reinterpret_cast<HTTPHdrImpl *>(src_obj);
   d_hh   = reinterpret_cast<HTTPHdrImpl *>(dest_obj);
 
-  if ((s_hh->m_type != HDR_HEAP_OBJ_HTTP_HEADER) || (d_hh->m_type != HDR_HEAP_OBJ_HTTP_HEADER)) {
+  if ((static_cast<HdrHeapObjType>(s_hh->m_type) != HdrHeapObjType::HTTP_HEADER) ||
+      (static_cast<HdrHeapObjType>(d_hh->m_type) != HdrHeapObjType::HTTP_HEADER)) {
     return TS_ERROR;
   }
 
@@ -2627,7 +2667,7 @@ TSHttpHdrPrint(TSMBuffer bufp, TSMLoc obj, TSIOBuffer iobufp)
   int            done;
 
   SET_HTTP_HDR(h, bufp, obj);
-  ink_assert(h.m_http->m_type == HDR_HEAP_OBJ_HTTP_HEADER);
+  ink_assert(static_cast<HdrHeapObjType>(h.m_http->m_type) == HdrHeapObjType::HTTP_HEADER);
 
   dumpoffset = 0;
   do {
@@ -2663,7 +2703,7 @@ TSHttpHdrParseReq(TSHttpParser parser, TSMBuffer bufp, TSMLoc obj, const char **
   HTTPHdr h;
 
   SET_HTTP_HDR(h, bufp, obj);
-  ink_assert(h.m_http->m_type == HDR_HEAP_OBJ_HTTP_HEADER);
+  ink_assert(static_cast<HdrHeapObjType>(h.m_http->m_type) == HdrHeapObjType::HTTP_HEADER);
   TSHttpHdrTypeSet(bufp, obj, TS_HTTP_TYPE_REQUEST);
   return static_cast<TSParseResult>(h.parse_req(reinterpret_cast<HTTPParser *>(parser), start, end, false));
 }
@@ -2684,7 +2724,7 @@ TSHttpHdrParseResp(TSHttpParser parser, TSMBuffer bufp, TSMLoc obj, const char *
   HTTPHdr h;
 
   SET_HTTP_HDR(h, bufp, obj);
-  ink_assert(h.m_http->m_type == HDR_HEAP_OBJ_HTTP_HEADER);
+  ink_assert(static_cast<HdrHeapObjType>(h.m_http->m_type) == HdrHeapObjType::HTTP_HEADER);
   TSHttpHdrTypeSet(bufp, obj, TS_HTTP_TYPE_RESPONSE);
   return static_cast<TSParseResult>(h.parse_resp(reinterpret_cast<HTTPParser *>(parser), start, end, false));
 }
@@ -2698,7 +2738,7 @@ TSHttpHdrLengthGet(TSMBuffer bufp, TSMLoc obj)
   HTTPHdr h;
 
   SET_HTTP_HDR(h, bufp, obj);
-  ink_assert(h.m_http->m_type == HDR_HEAP_OBJ_HTTP_HEADER);
+  ink_assert(static_cast<HdrHeapObjType>(h.m_http->m_type) == HdrHeapObjType::HTTP_HEADER);
   return h.length_get();
 }
 
@@ -2711,7 +2751,7 @@ TSHttpHdrTypeGet(TSMBuffer bufp, TSMLoc obj)
   HTTPHdr h;
   SET_HTTP_HDR(h, bufp, obj);
   /* Don't need the assert as the check is done in sdk_sanity_check_http_hdr_handle
-     ink_assert(h.m_http->m_type == HDR_HEAP_OBJ_HTTP_HEADER);
+     ink_assert(h.m_http->m_type == HdrHeapObjType::HTTP_HEADER);
    */
   return static_cast<TSHttpType>(h.type_get());
 }
@@ -2734,7 +2774,7 @@ TSHttpHdrTypeSet(TSMBuffer bufp, TSMLoc obj, TSHttpType type)
   HTTPHdr h;
 
   SET_HTTP_HDR(h, bufp, obj);
-  ink_assert(h.m_http->m_type == HDR_HEAP_OBJ_HTTP_HEADER);
+  ink_assert(static_cast<HdrHeapObjType>(h.m_http->m_type) == HdrHeapObjType::HTTP_HEADER);
 
   // FIX: why are we using an HTTPHdr here?  why can't we
   //      just manipulate the impls directly?
@@ -2744,11 +2784,11 @@ TSHttpHdrTypeSet(TSMBuffer bufp, TSMLoc obj, TSHttpType type)
   //   fake the difference.  We not going to let
   //   people change the types of a header.  If they
   //   try, too bad.
-  if (h.m_http->m_polarity == HTTP_TYPE_UNKNOWN) {
-    if (type == static_cast<TSHttpType>(HTTP_TYPE_REQUEST)) {
+  if (h.m_http->m_polarity == HTTPType::UNKNOWN) {
+    if (type == static_cast<TSHttpType>(HTTPType::REQUEST)) {
       h.m_http->u.req.m_url_impl = url_create(h.m_heap);
       h.m_http->m_polarity       = static_cast<HTTPType>(type);
-    } else if (type == static_cast<TSHttpType>(HTTP_TYPE_RESPONSE)) {
+    } else if (type == static_cast<TSHttpType>(HTTPType::RESPONSE)) {
       h.m_http->m_polarity = static_cast<HTTPType>(type);
     }
   }
@@ -2786,7 +2826,7 @@ TSHttpHdrVersionSet(TSMBuffer bufp, TSMLoc obj, int ver)
   HTTPVersion version{ver};
 
   SET_HTTP_HDR(h, bufp, obj);
-  ink_assert(h.m_http->m_type == HDR_HEAP_OBJ_HTTP_HEADER);
+  ink_assert(static_cast<HdrHeapObjType>(h.m_http->m_type) == HdrHeapObjType::HTTP_HEADER);
 
   h.version_set(version);
   return TS_SUCCESS;
@@ -2802,7 +2842,9 @@ TSHttpHdrMethodGet(TSMBuffer bufp, TSMLoc obj, int *length)
   HTTPHdr h;
 
   SET_HTTP_HDR(h, bufp, obj);
-  return h.method_get(length);
+  auto method{h.method_get()};
+  *length = static_cast<int>(method.length());
+  return method.data();
 }
 
 TSReturnCode
@@ -2827,7 +2869,7 @@ TSHttpHdrMethodSet(TSMBuffer bufp, TSMLoc obj, const char *value, int length)
     length = strlen(value);
   }
 
-  h.method_set(value, length);
+  h.method_set(std::string_view{value, static_cast<std::string_view::size_type>(length)});
   return TS_SUCCESS;
 }
 
@@ -2841,7 +2883,9 @@ TSHttpHdrHostGet(TSMBuffer bufp, TSMLoc obj, int *length)
   HTTPHdr h;
 
   SET_HTTP_HDR(h, bufp, obj);
-  return h.host_get(length);
+  auto host{h.host_get()};
+  *length = static_cast<int>(host.length());
+  return host.data();
 }
 
 TSReturnCode
@@ -2852,7 +2896,7 @@ TSHttpHdrUrlGet(TSMBuffer bufp, TSMLoc obj, TSMLoc *locp)
 
   HTTPHdrImpl *hh = reinterpret_cast<HTTPHdrImpl *>(obj);
 
-  if (hh->m_polarity != HTTP_TYPE_REQUEST) {
+  if (hh->m_polarity != HTTPType::REQUEST) {
     return TS_ERROR;
   }
 
@@ -2878,7 +2922,7 @@ TSHttpHdrUrlSet(TSMBuffer bufp, TSMLoc obj, TSMLoc url)
   HdrHeap     *heap = (reinterpret_cast<HdrHeapSDKHandle *>(bufp))->m_heap;
   HTTPHdrImpl *hh   = reinterpret_cast<HTTPHdrImpl *>(obj);
 
-  if (hh->m_type != HDR_HEAP_OBJ_HTTP_HEADER) {
+  if (static_cast<HdrHeapObjType>(hh->m_type) != HdrHeapObjType::HTTP_HEADER) {
     return TS_ERROR;
   }
 
@@ -2916,7 +2960,7 @@ TSHttpHdrStatusSet(TSMBuffer bufp, TSMLoc obj, TSHttpStatus status, TSHttpTxn tx
   HTTPHdr h;
 
   SET_HTTP_HDR(h, bufp, obj);
-  ink_assert(h.m_http->m_type == HDR_HEAP_OBJ_HTTP_HEADER);
+  ink_assert(static_cast<HdrHeapObjType>(h.m_http->m_type) == HdrHeapObjType::HTTP_HEADER);
   h.status_set(static_cast<HTTPStatus>(status));
 
   if (txnp != nullptr && !setter.empty()) {
@@ -2943,7 +2987,9 @@ TSHttpHdrReasonGet(TSMBuffer bufp, TSMLoc obj, int *length)
   HTTPHdr h;
 
   SET_HTTP_HDR(h, bufp, obj);
-  return h.reason_get(length);
+  auto reason{h.reason_get()};
+  *length = static_cast<int>(reason.length());
+  return reason.data();
 }
 
 TSReturnCode
@@ -2965,13 +3011,13 @@ TSHttpHdrReasonSet(TSMBuffer bufp, TSMLoc obj, const char *value, int length)
 
   SET_HTTP_HDR(h, bufp, obj);
   /* Don't need the assert as the check is done in sdk_sanity_check_http_hdr_handle
-     ink_assert(h.m_http->m_type == HDR_HEAP_OBJ_HTTP_HEADER);
+     ink_assert(h.m_http->m_type == HdrHeapObjType::HTTP_HEADER);
   */
 
   if (length < 0) {
     length = strlen(value);
   }
-  h.reason_set(value, length);
+  h.reason_set(std::string_view{value, static_cast<std::string_view::size_type>(length)});
   return TS_SUCCESS;
 }
 
@@ -3268,10 +3314,10 @@ TSMgmtUpdateRegister(TSCont contp, const char *plugin_name, const char *plugin_f
 TSReturnCode
 TSMgmtIntGet(const char *var_name, TSMgmtInt *result)
 {
-  auto res = RecGetRecordInt(const_cast<char *>(var_name), static_cast<RecInt *>(result));
+  auto tmp{RecGetRecordInt(var_name)};
 
   // Try the old librecords first
-  if (res == REC_ERR_FAIL) {
+  if (!tmp) {
     int id = global_api_metrics.lookup(var_name);
 
     if (id == ts::Metrics::NOT_FOUND) {
@@ -3279,6 +3325,8 @@ TSMgmtIntGet(const char *var_name, TSMgmtInt *result)
     } else {
       *result = global_api_metrics[id].load();
     }
+  } else {
+    *result = tmp.value();
   }
 
   return TS_SUCCESS;
@@ -3287,10 +3335,10 @@ TSMgmtIntGet(const char *var_name, TSMgmtInt *result)
 TSReturnCode
 TSMgmtCounterGet(const char *var_name, TSMgmtCounter *result)
 {
-  auto res = RecGetRecordCounter(const_cast<char *>(var_name), static_cast<RecCounter *>(result));
+  auto tmp{RecGetRecordCounter(var_name)};
 
   // Try the old librecords first
-  if (res == REC_ERR_FAIL) {
+  if (!tmp) {
     int id = global_api_metrics.lookup(var_name);
 
     if (id == ts::Metrics::NOT_FOUND) {
@@ -3298,6 +3346,8 @@ TSMgmtCounterGet(const char *var_name, TSMgmtCounter *result)
     } else {
       *result = global_api_metrics[id].load();
     }
+  } else {
+    *result = tmp.value();
   }
 
   return TS_SUCCESS;
@@ -3307,17 +3357,22 @@ TSMgmtCounterGet(const char *var_name, TSMgmtCounter *result)
 TSReturnCode
 TSMgmtFloatGet(const char *var_name, TSMgmtFloat *result)
 {
-  return RecGetRecordFloat(const_cast<char *>(var_name), static_cast<RecFloat *>(result)) == REC_ERR_OKAY ? TS_SUCCESS : TS_ERROR;
+  auto tmp{RecGetRecordFloat(const_cast<char *>(var_name))};
+  if (tmp) {
+    *result = tmp.value();
+    return TS_SUCCESS;
+  }
+  return TS_ERROR;
 }
 
 TSReturnCode
 TSMgmtStringGet(const char *var_name, TSMgmtString *result)
 {
-  RecString tmp = nullptr;
-  (void)RecGetRecordString_Xmalloc(const_cast<char *>(var_name), &tmp);
+  auto tmp_str{RecGetRecordStringAlloc(const_cast<char *>(var_name))};
+  auto tmp{ats_as_c_str(tmp_str)};
 
   if (tmp) {
-    *result = tmp;
+    *result = ats_strdup(tmp);
     return TS_SUCCESS;
   }
 
@@ -3980,7 +4035,7 @@ TSHttpHdrEffectiveUrlBufGet(TSMBuffer hdr_buf, TSMLoc hdr_loc, char *buf, int64_
   auto buf_handle = reinterpret_cast<HTTPHdr *>(hdr_buf);
   auto hdr_handle = reinterpret_cast<HTTPHdrImpl *>(hdr_loc);
 
-  if (hdr_handle->m_polarity != HTTP_TYPE_REQUEST) {
+  if (hdr_handle->m_polarity != HTTPType::REQUEST) {
     Dbg(dbg_ctl_plugin, "Trying to get a URL from response header %p", hdr_loc);
     return TS_ERROR;
   }
@@ -4186,21 +4241,21 @@ TSHttpTxnCacheLookupStatusGet(TSHttpTxn txnp, int *lookup_status)
   HttpSM *sm = reinterpret_cast<HttpSM *>(txnp);
 
   switch (sm->t_state.cache_lookup_result) {
-  case HttpTransact::CACHE_LOOKUP_MISS:
-  case HttpTransact::CACHE_LOOKUP_DOC_BUSY:
+  case HttpTransact::CacheLookupResult_t::MISS:
+  case HttpTransact::CacheLookupResult_t::DOC_BUSY:
     *lookup_status = TS_CACHE_LOOKUP_MISS;
     break;
-  case HttpTransact::CACHE_LOOKUP_HIT_STALE:
+  case HttpTransact::CacheLookupResult_t::HIT_STALE:
     *lookup_status = TS_CACHE_LOOKUP_HIT_STALE;
     break;
-  case HttpTransact::CACHE_LOOKUP_HIT_WARNING:
-  case HttpTransact::CACHE_LOOKUP_HIT_FRESH:
+  case HttpTransact::CacheLookupResult_t::HIT_WARNING:
+  case HttpTransact::CacheLookupResult_t::HIT_FRESH:
     *lookup_status = TS_CACHE_LOOKUP_HIT_FRESH;
     break;
-  case HttpTransact::CACHE_LOOKUP_SKIPPED:
+  case HttpTransact::CacheLookupResult_t::SKIPPED:
     *lookup_status = TS_CACHE_LOOKUP_SKIPPED;
     break;
-  case HttpTransact::CACHE_LOOKUP_NONE:
+  case HttpTransact::CacheLookupResult_t::NONE:
   default:
     return TS_ERROR;
   };
@@ -4231,12 +4286,12 @@ TSHttpTxnCacheLookupStatusSet(TSHttpTxn txnp, int cachelookup)
   HttpTransact::CacheLookupResult_t *sm_status = &(sm->t_state.cache_lookup_result);
 
   // converting from a miss to a hit is not allowed
-  if (*sm_status == HttpTransact::CACHE_LOOKUP_MISS && cachelookup != TS_CACHE_LOOKUP_MISS) {
+  if (*sm_status == HttpTransact::CacheLookupResult_t::MISS && cachelookup != TS_CACHE_LOOKUP_MISS) {
     return TS_ERROR;
   }
 
   // here is to handle converting a hit to a miss
-  if (cachelookup == TS_CACHE_LOOKUP_MISS && *sm_status != HttpTransact::CACHE_LOOKUP_MISS) {
+  if (cachelookup == TS_CACHE_LOOKUP_MISS && *sm_status != HttpTransact::CacheLookupResult_t::MISS) {
     sm->t_state.api_cleanup_cache_read = true;
     ink_assert(sm->t_state.transact_return_point != nullptr);
     sm->t_state.transact_return_point = HttpTransact::HandleCacheOpenRead;
@@ -4244,15 +4299,46 @@ TSHttpTxnCacheLookupStatusSet(TSHttpTxn txnp, int cachelookup)
 
   switch (cachelookup) {
   case TS_CACHE_LOOKUP_MISS:
-    *sm_status = HttpTransact::CACHE_LOOKUP_MISS;
+    *sm_status = HttpTransact::CacheLookupResult_t::MISS;
     break;
   case TS_CACHE_LOOKUP_HIT_STALE:
-    *sm_status = HttpTransact::CACHE_LOOKUP_HIT_STALE;
+    *sm_status = HttpTransact::CacheLookupResult_t::HIT_STALE;
     break;
   case TS_CACHE_LOOKUP_HIT_FRESH:
-    *sm_status = HttpTransact::CACHE_LOOKUP_HIT_FRESH;
+    *sm_status = HttpTransact::CacheLookupResult_t::HIT_FRESH;
     break;
   default:
+    return TS_ERROR;
+  }
+
+  return TS_SUCCESS;
+}
+
+TSReturnCode
+TSHttpTxnVerifiedAddrSet(TSHttpTxn txnp, const struct sockaddr *addr)
+{
+  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
+  sdk_assert(sdk_sanity_check_null_ptr((void *)addr) == TS_SUCCESS);
+
+  HttpSM           *sm     = reinterpret_cast<HttpSM *>(txnp);
+  ProxyTransaction *prxtxn = sm->get_ua_txn();
+
+  prxtxn->set_verified_client_addr(addr);
+
+  return TS_SUCCESS;
+}
+
+TSReturnCode
+TSHttpTxnVerifiedAddrGet(TSHttpTxn txnp, const struct sockaddr **addr)
+{
+  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
+  sdk_assert(sdk_sanity_check_null_ptr((void *)addr) == TS_SUCCESS);
+
+  HttpSM           *sm     = reinterpret_cast<HttpSM *>(txnp);
+  ProxyTransaction *prxtxn = sm->get_ua_txn();
+
+  *addr = prxtxn->get_verified_client_addr();
+  if ((*addr)->sa_family == AF_UNSPEC) {
     return TS_ERROR;
   }
 
@@ -4403,6 +4489,35 @@ TSHttpTxnCacheLookupUrlSet(TSHttpTxn txnp, TSMBuffer bufp, TSMLoc obj)
   return TS_SUCCESS;
 }
 
+TSReturnCode
+TSHttpTxnCacheKeyDigestGet(TSHttpTxn txnp, char *buffer, int *length)
+{
+  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
+  sdk_assert(length != nullptr);
+
+  HttpSM           *sm              = reinterpret_cast<HttpSM *>(txnp);
+  const CryptoHash &hash            = sm->get_cache_sm().get_cache_key().hash;
+  constexpr int     size            = CRYPTO_HASH_SIZE;
+  int               provided_length = *length;
+
+  *length = size;
+
+  if (hash.is_zero()) {
+    return TS_ERROR;
+  }
+
+  if (buffer == nullptr) {
+    return TS_SUCCESS;
+  }
+
+  if (provided_length < size) {
+    return TS_ERROR;
+  }
+
+  memcpy(buffer, hash.u8, size);
+  return TS_SUCCESS;
+}
+
 /**
  * timeout is in msec
  * overrides as proxy.config.http.transaction_active_timeout_out
@@ -4523,9 +4638,9 @@ TSHttpTxnAborted(TSHttpTxn txnp, bool *client_abort)
   *client_abort = false;
   HttpSM *sm    = reinterpret_cast<HttpSM *>(txnp);
   switch (sm->t_state.squid_codes.log_code) {
-  case SQUID_LOG_ERR_CLIENT_ABORT:
-  case SQUID_LOG_ERR_CLIENT_READ_ERROR:
-  case SQUID_LOG_TCP_SWAPFAIL:
+  case SquidLogCode::ERR_CLIENT_ABORT:
+  case SquidLogCode::ERR_CLIENT_READ_ERROR:
+  case SquidLogCode::TCP_SWAPFAIL:
     // check for client abort and cache read error
     *client_abort = true;
     return TS_SUCCESS;
@@ -4586,11 +4701,11 @@ TSHttpTxnUpdateCachedObject(TSHttpTxn txnp)
     return TS_ERROR;
   }
 
-  if (s->cache_info.write_lock_state == HttpTransact::CACHE_WL_READ_RETRY) {
+  if (s->cache_info.write_lock_state == HttpTransact::CacheWriteLock_t::READ_RETRY) {
     return TS_ERROR;
   }
 
-  s->api_update_cached_object = HttpTransact::UPDATE_CACHED_OBJECT_PREPARE;
+  s->api_update_cached_object = HttpTransact::UpdateCachedObject_t::PREPARE;
   return TS_SUCCESS;
 }
 
@@ -4925,6 +5040,59 @@ TSHttpTxnServerRequestBodySet(TSHttpTxn txnp, char *buf, int64_t buflength)
     s->internal_msg_buffer_size    = 0;
   }
   s->internal_msg_buffer_fast_allocator_size = -1;
+}
+
+void const *
+TSHttpTxnNextHopStrategyGet(TSHttpTxn txnp)
+{
+  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
+
+  auto sm = reinterpret_cast<HttpSM const *>(txnp);
+
+  return static_cast<void *>(sm->t_state.next_hop_strategy);
+}
+
+void
+TSHttpTxnNextHopStrategySet(TSHttpTxn txnp, void const *stratptr)
+{
+  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
+  // null strategy falls back to parent.config
+  // sdk_assert(sdk_sanity_check_null_ptr(strategy) == TS_SUCCESS);
+
+  auto sm       = reinterpret_cast<HttpSM *>(txnp);
+  auto strategy = reinterpret_cast<NextHopSelectionStrategy const *>(stratptr);
+
+  sm->t_state.next_hop_strategy = const_cast<NextHopSelectionStrategy *>(strategy);
+}
+
+char const *
+TSHttpNextHopStrategyNameGet(void const *stratptr)
+{
+  char const *name = nullptr;
+  if (nullptr != stratptr) {
+    auto strategy = reinterpret_cast<NextHopSelectionStrategy const *>(stratptr);
+    name          = strategy->strategy_name.c_str();
+  }
+
+  return name;
+}
+
+void const *
+TSHttpTxnNextHopNamedStrategyGet(TSHttpTxn txnp, const char *name)
+{
+  sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
+  sdk_assert(sdk_sanity_check_null_ptr((void *)name) == TS_SUCCESS);
+
+  auto sm = reinterpret_cast<HttpSM const *>(txnp);
+
+  sdk_assert(sdk_sanity_check_null_ptr((void *)sm->m_remap.get()) == TS_SUCCESS);
+  sdk_assert(sdk_sanity_check_null_ptr((void *)sm->m_remap->strategyFactory) == TS_SUCCESS);
+
+  // HttpSM has a reference count handle to UrlRewrite which has a
+  // pointer to NextHopStrategyFactory
+  NextHopSelectionStrategy const *const strat = sm->m_remap->strategyFactory->strategyInstance(name);
+
+  return static_cast<void const *>(strat);
 }
 
 TSReturnCode
@@ -5951,7 +6119,7 @@ TSHttpTxnServerIntercept(TSCont contp, TSHttpTxn txnp)
   TSIOBufferSizeIndex buffer_index      = TSPluginVCIOBufferIndexGet(txnp);
   TSIOBufferWaterMark buffer_water_mark = TSPluginVCIOBufferWaterMarkGet(txnp);
 
-  http_sm->plugin_tunnel_type = HTTP_PLUGIN_AS_SERVER;
+  http_sm->plugin_tunnel_type = HttpPluginTunnel_t::AS_SERVER;
   http_sm->plugin_tunnel      = PluginVCCore::alloc(reinterpret_cast<INKContInternal *>(contp), buffer_index, buffer_water_mark);
 }
 
@@ -5966,7 +6134,7 @@ TSHttpTxnIntercept(TSCont contp, TSHttpTxn txnp)
   TSIOBufferSizeIndex buffer_index      = TSPluginVCIOBufferIndexGet(txnp);
   TSIOBufferWaterMark buffer_water_mark = TSPluginVCIOBufferWaterMarkGet(txnp);
 
-  http_sm->plugin_tunnel_type = HTTP_PLUGIN_AS_INTERCEPT;
+  http_sm->plugin_tunnel_type = HttpPluginTunnel_t::AS_INTERCEPT;
   http_sm->plugin_tunnel      = PluginVCCore::alloc(reinterpret_cast<INKContInternal *>(contp), buffer_index, buffer_water_mark);
 }
 
@@ -6229,7 +6397,8 @@ TSCacheRead(TSCont contp, TSCacheKey key)
   CacheInfo    *info = reinterpret_cast<CacheInfo *>(key);
   Continuation *i    = reinterpret_cast<INKContInternal *>(contp);
 
-  return reinterpret_cast<TSAction>(cacheProcessor.open_read(i, &info->cache_key, info->frag_type, info->hostname, info->len));
+  return reinterpret_cast<TSAction>(cacheProcessor.open_read(
+    i, &info->cache_key, info->frag_type, std::string_view{info->hostname, static_cast<std::string_view::size_type>(info->len)}));
 }
 
 TSAction
@@ -6244,7 +6413,8 @@ TSCacheWrite(TSCont contp, TSCacheKey key)
   Continuation *i    = reinterpret_cast<INKContInternal *>(contp);
 
   return reinterpret_cast<TSAction>(
-    cacheProcessor.open_write(i, &info->cache_key, info->frag_type, 0, false, info->pin_in_cache, info->hostname, info->len));
+    cacheProcessor.open_write(i, &info->cache_key, info->frag_type, 0, false, info->pin_in_cache,
+                              std::string_view{info->hostname, static_cast<std::string_view::size_type>(info->len)}));
 }
 
 TSAction
@@ -6258,7 +6428,8 @@ TSCacheRemove(TSCont contp, TSCacheKey key)
   CacheInfo       *info = reinterpret_cast<CacheInfo *>(key);
   INKContInternal *i    = reinterpret_cast<INKContInternal *>(contp);
 
-  return reinterpret_cast<TSAction>(cacheProcessor.remove(i, &info->cache_key, info->frag_type, info->hostname, info->len));
+  return reinterpret_cast<TSAction>(cacheProcessor.remove(
+    i, &info->cache_key, info->frag_type, std::string_view{info->hostname, static_cast<std::string_view::size_type>(info->len)}));
 }
 
 TSAction
@@ -6273,9 +6444,10 @@ TSCacheScan(TSCont contp, TSCacheKey key, int KB_per_second)
 
   if (key) {
     CacheInfo *info = reinterpret_cast<CacheInfo *>(key);
-    return reinterpret_cast<TSAction>(cacheProcessor.scan(i, info->hostname, info->len, KB_per_second));
+    return reinterpret_cast<TSAction>(
+      cacheProcessor.scan(i, std::string_view{info->hostname, static_cast<std::string_view::size_type>(info->len)}, KB_per_second));
   }
-  return reinterpret_cast<TSAction>(cacheProcessor.scan(i, nullptr, 0, KB_per_second));
+  return reinterpret_cast<TSAction>(cacheProcessor.scan(i, std::string_view{}, KB_per_second));
 }
 
 /************************   REC Stats API    **************************/
@@ -6853,7 +7025,7 @@ TSHttpTxnServerPush(TSHttpTxn txnp, const char *url, int url_len)
 
   URL url_obj;
   url_obj.create(nullptr);
-  if (url_obj.parse(url, url_len) == PARSE_RESULT_ERROR) {
+  if (url_obj.parse(url, url_len) == ParseResult::ERROR) {
     url_obj.destroy();
     return TS_ERROR;
   }
@@ -6876,7 +7048,7 @@ TSHttpTxnServerPush(TSHttpTxn txnp, const char *url, int url_len)
   TSMLoc   obj  = reinterpret_cast<TSMLoc>(hptr->m_http);
 
   MIMEHdrImpl *mh = _hdr_mloc_to_mime_hdr_impl(obj);
-  MIMEField   *f  = mime_hdr_field_find(mh, MIME_FIELD_ACCEPT_ENCODING, MIME_LEN_ACCEPT_ENCODING);
+  MIMEField   *f  = mime_hdr_field_find(mh, static_cast<std::string_view>(MIME_FIELD_ACCEPT_ENCODING));
   if (!stream->push_promise(url_obj, f)) {
     url_obj.destroy();
     return TS_ERROR;
@@ -6944,11 +7116,13 @@ TSAIORead(int fd, off_t offset, char *buf, size_t buffSize, TSCont contp)
   pAIO->aiocb.aio_buf = buf;
   pAIO->action        = pCont;
   pAIO->thread        = pCont->mutex->thread_holding;
+  pAIO->from_ts_api   = true;
 
   if (ink_aio_read(pAIO, 1) == 1) {
     return TS_SUCCESS;
   }
 
+  delete pAIO;
   return TS_ERROR;
 }
 
@@ -6983,11 +7157,13 @@ TSAIOWrite(int fd, off_t offset, char *buf, const size_t bufSize, TSCont contp)
   pAIO->aiocb.aio_nbytes = bufSize;
   pAIO->action           = pCont;
   pAIO->thread           = pCont->mutex->thread_holding;
+  pAIO->from_ts_api      = true;
 
   if (ink_aio_write(pAIO, 1) == 1) {
     return TS_SUCCESS;
   }
 
+  delete pAIO;
   return TS_ERROR;
 }
 
@@ -7090,7 +7266,109 @@ _memberp_to_generic(MgmtFloat *ptr, MgmtConverter const *&conv) -> typename std:
   return ptr;
 }
 
-// Little helper function to find the struct member
+/**
+ * X-Macro Dispatch for _conf_to_memberp()
+ *
+ * Don't be intimidated by the macros below - they're simpler than they look!
+ * The end result is just a switch statement with one case per config, like:
+ *
+ *   switch (conf) {
+ *     case TS_CONFIG_HTTP_CHUNKING_ENABLED:
+ *       ret = _memberp_to_generic(&overridableHttpConfig->chunking_enabled, conv);
+ *       break;
+ *     case TS_CONFIG_HTTP_DOWN_SERVER_CACHE_TIME:
+ *       conv = &HttpDownServerCacheTimeConv;
+ *       ret = &overridableHttpConfig->down_server_timeout;
+ *       break;
+ *     // ... ~130 more cases, one per overridable config ...
+ *   }
+ *
+ * The macros just auto-generate these cases from OverridableConfigDefs.h so we
+ * don't have to maintain them by hand. Here's how an entry becomes a case:
+ *
+ * Example 1 - Standard config (GENERIC converter):
+ *   Entry in OverridableConfigDefs.h:
+ *     X(HTTP_CHUNKING_ENABLED, chunking_enabled, "...", INT, GENERIC)
+ *   Generates this case:
+ *     case TS_CONFIG_HTTP_CHUNKING_ENABLED:
+ *       ret = _memberp_to_generic(&overridableHttpConfig->chunking_enabled, conv);
+ *       break;
+ *
+ * Example 2 - Custom converter:
+ *   Entry in OverridableConfigDefs.h:
+ *     X(HTTP_DOWN_SERVER_CACHE_TIME, down_server_timeout, "...", INT, HttpDownServerCacheTimeConv)
+ *   Generates this case:
+ *     case TS_CONFIG_HTTP_DOWN_SERVER_CACHE_TIME:
+ *       conv = &HttpDownServerCacheTimeConv;
+ *       ret = &overridableHttpConfig->down_server_timeout;
+ *       break;
+ *
+ * The magic is in _CONF_CASE_DISPATCH which uses the CONV parameter (5th field)
+ * to select which _CONF_CASE_* macro generates the case. Token pasting (##)
+ * turns "GENERIC" into _CONF_CASE_GENERIC, "NONE" into _CONF_CASE_NONE, etc.
+ *
+ * Built-in converter types:
+ *   - GENERIC: Auto-selects converter based on member type (most common).
+ *   - NONE: No-op for configs handled elsewhere (e.g., SSL strings).
+ *   - Custom: Any other name maps to a _CONF_CASE_<name> macro defined below.
+ *
+ * To add a new custom converter:
+ *   1. Define your MgmtConverter (e.g., MyConv with load/store lambdas).
+ *   2. Add a macro here following this pattern:
+ *        #define _CONF_CASE_MyConv(KEY, MEMBER) \
+ *          case TS_CONFIG_##KEY: conv = &MyConv; \
+ *            ret = &overridableHttpConfig->MEMBER; break;
+ *   3. Add #undef _CONF_CASE_MyConv after _conf_to_memberp().
+ *   4. Use "MyConv" as the CONV parameter in OverridableConfigDefs.h.
+ */
+
+// clang-format off
+
+// GENERIC: Use _memberp_to_generic() which selects converter based on member type.
+#define _CONF_CASE_GENERIC(KEY, MEMBER)                                         \
+  case TS_CONFIG_##KEY: ret = _memberp_to_generic(&overridableHttpConfig->MEMBER, conv); break;
+
+// NONE: No-op case for configs handled specially elsewhere.
+#define _CONF_CASE_NONE(KEY, MEMBER)                                            \
+  case TS_CONFIG_##KEY: break;
+
+// Custom converter: Converts ts_seconds to/from integer seconds.
+#define _CONF_CASE_HttpDownServerCacheTimeConv(KEY, MEMBER)                     \
+  case TS_CONFIG_##KEY: conv = &HttpDownServerCacheTimeConv; ret = &overridableHttpConfig->MEMBER; break;
+
+// Custom converter: Parses/formats HTTP status code lists (e.g., "404 500").
+#define _CONF_CASE_HttpStatusCodeList_Conv(KEY, MEMBER)                         \
+  case TS_CONFIG_##KEY: ret = &overridableHttpConfig->MEMBER; conv = &HttpStatusCodeList::Conv; break;
+
+// Custom converters for ConnectionTracker config variables.
+#define _CONF_CASE_ConnectionTracker_MIN_SERVER_CONV(KEY, MEMBER)               \
+  case TS_CONFIG_##KEY: ret = &overridableHttpConfig->MEMBER; conv = &ConnectionTracker::MIN_SERVER_CONV; break;
+#define _CONF_CASE_ConnectionTracker_MAX_SERVER_CONV(KEY, MEMBER)               \
+  case TS_CONFIG_##KEY: ret = &overridableHttpConfig->MEMBER; conv = &ConnectionTracker::MAX_SERVER_CONV; break;
+#define _CONF_CASE_ConnectionTracker_SERVER_MATCH_CONV(KEY, MEMBER)             \
+  case TS_CONFIG_##KEY: ret = &overridableHttpConfig->MEMBER; conv = &ConnectionTracker::SERVER_MATCH_CONV; break;
+
+// Custom converter: Parses/formats host resolution preference strings.
+#define _CONF_CASE_HttpTransact_HOST_RES_CONV(KEY, MEMBER)                      \
+  case TS_CONFIG_##KEY: ret = &overridableHttpConfig->MEMBER; conv = &HttpTransact::HOST_RES_CONV; break;
+
+// Custom converter: Parses/formats targeted cache control header lists.
+#define _CONF_CASE_TargetedCacheControlHeaders_Conv(KEY, MEMBER)                \
+  case TS_CONFIG_##KEY: ret = &overridableHttpConfig->MEMBER; conv = &TargetedCacheControlHeaders::Conv; break;
+
+// Dispatcher: Routes to _CONF_CASE_<CONV> based on the CONV parameter.
+#define _CONF_CASE_DISPATCH(KEY, MEMBER, RECORD_NAME, DATA_TYPE, CONV) _CONF_CASE_##CONV(KEY, MEMBER)
+
+// clang-format on
+
+/**
+ * Map a TSOverridableConfigKey to its corresponding struct member pointer.
+ *
+ * @param[in] conf The config key to look up.
+ * @param[in] overridableHttpConfig Pointer to the config struct.
+ * @param[out] conv set to the appropriate MgmtConverter.
+ * @return Pointer to the struct member, or nullptr if not found/applicable.
+ */
 static void *
 _conf_to_memberp(TSOverridableConfigKey conf, OverridableHttpConfigParams *overridableHttpConfig, MgmtConverter const *&conv)
 {
@@ -7098,396 +7376,20 @@ _conf_to_memberp(TSOverridableConfigKey conf, OverridableHttpConfigParams *overr
   conv      = nullptr;
 
   switch (conf) {
-  case TS_CONFIG_URL_REMAP_PRISTINE_HOST_HDR:
-    ret = _memberp_to_generic(&overridableHttpConfig->maintain_pristine_host_hdr, conv);
-    break;
-  case TS_CONFIG_HTTP_CHUNKING_ENABLED:
-    ret = _memberp_to_generic(&overridableHttpConfig->chunking_enabled, conv);
-    break;
-  case TS_CONFIG_HTTP_NEGATIVE_CACHING_ENABLED:
-    ret = _memberp_to_generic(&overridableHttpConfig->negative_caching_enabled, conv);
-    break;
-  case TS_CONFIG_HTTP_NEGATIVE_CACHING_LIFETIME:
-    ret = _memberp_to_generic(&overridableHttpConfig->negative_caching_lifetime, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_WHEN_TO_REVALIDATE:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_when_to_revalidate, conv);
-    break;
-  case TS_CONFIG_HTTP_KEEP_ALIVE_ENABLED_IN:
-    ret = _memberp_to_generic(&overridableHttpConfig->keep_alive_enabled_in, conv);
-    break;
-  case TS_CONFIG_HTTP_KEEP_ALIVE_ENABLED_OUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->keep_alive_enabled_out, conv);
-    break;
-  case TS_CONFIG_HTTP_KEEP_ALIVE_POST_OUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->keep_alive_post_out, conv);
-    break;
-  case TS_CONFIG_HTTP_SERVER_SESSION_SHARING_MATCH:
-    ret = _memberp_to_generic(&overridableHttpConfig->server_session_sharing_match, conv);
-    break;
-  case TS_CONFIG_NET_SOCK_RECV_BUFFER_SIZE_OUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->sock_recv_buffer_size_out, conv);
-    break;
-  case TS_CONFIG_NET_SOCK_SEND_BUFFER_SIZE_OUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->sock_send_buffer_size_out, conv);
-    break;
-  case TS_CONFIG_NET_SOCK_OPTION_FLAG_OUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->sock_option_flag_out, conv);
-    break;
-  case TS_CONFIG_HTTP_FORWARD_PROXY_AUTH_TO_PARENT:
-    ret = _memberp_to_generic(&overridableHttpConfig->fwd_proxy_auth_to_parent, conv);
-    break;
-  case TS_CONFIG_HTTP_ANONYMIZE_REMOVE_FROM:
-    ret = _memberp_to_generic(&overridableHttpConfig->anonymize_remove_from, conv);
-    break;
-  case TS_CONFIG_HTTP_ANONYMIZE_REMOVE_REFERER:
-    ret = _memberp_to_generic(&overridableHttpConfig->anonymize_remove_referer, conv);
-    break;
-  case TS_CONFIG_HTTP_ANONYMIZE_REMOVE_USER_AGENT:
-    ret = _memberp_to_generic(&overridableHttpConfig->anonymize_remove_user_agent, conv);
-    break;
-  case TS_CONFIG_HTTP_ANONYMIZE_REMOVE_COOKIE:
-    ret = _memberp_to_generic(&overridableHttpConfig->anonymize_remove_cookie, conv);
-    break;
-  case TS_CONFIG_HTTP_ANONYMIZE_REMOVE_CLIENT_IP:
-    ret = _memberp_to_generic(&overridableHttpConfig->anonymize_remove_client_ip, conv);
-    break;
-  case TS_CONFIG_HTTP_ANONYMIZE_INSERT_CLIENT_IP:
-    ret = _memberp_to_generic(&overridableHttpConfig->anonymize_insert_client_ip, conv);
-    break;
-  case TS_CONFIG_HTTP_RESPONSE_SERVER_ENABLED:
-    ret = _memberp_to_generic(&overridableHttpConfig->proxy_response_server_enabled, conv);
-    break;
-  case TS_CONFIG_HTTP_INSERT_SQUID_X_FORWARDED_FOR:
-    ret = _memberp_to_generic(&overridableHttpConfig->insert_squid_x_forwarded_for, conv);
-    break;
-  case TS_CONFIG_HTTP_INSERT_FORWARDED:
-    ret = _memberp_to_generic(&overridableHttpConfig->insert_forwarded, conv);
-    break;
-  case TS_CONFIG_HTTP_PROXY_PROTOCOL_OUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->proxy_protocol_out, conv);
-    break;
-  case TS_CONFIG_HTTP_SEND_HTTP11_REQUESTS:
-    ret = _memberp_to_generic(&overridableHttpConfig->send_http11_requests, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_HTTP:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_http, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_IGNORE_CLIENT_NO_CACHE:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_ignore_client_no_cache, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_IGNORE_CLIENT_CC_MAX_AGE:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_ignore_client_cc_max_age, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_IMS_ON_CLIENT_NO_CACHE:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_ims_on_client_no_cache, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_IGNORE_SERVER_NO_CACHE:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_ignore_server_no_cache, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_CACHE_RESPONSES_TO_COOKIES:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_responses_to_cookies, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_IGNORE_AUTHENTICATION:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_ignore_auth, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_IGNORE_QUERY:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_ignore_query, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_REQUIRED_HEADERS:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_required_headers, conv);
-    break;
-  case TS_CONFIG_HTTP_INSERT_REQUEST_VIA_STR:
-    ret = _memberp_to_generic(&overridableHttpConfig->insert_request_via_string, conv);
-    break;
-  case TS_CONFIG_HTTP_INSERT_RESPONSE_VIA_STR:
-    ret = _memberp_to_generic(&overridableHttpConfig->insert_response_via_string, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_HEURISTIC_MIN_LIFETIME:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_heuristic_min_lifetime, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_HEURISTIC_MAX_LIFETIME:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_heuristic_max_lifetime, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_GUARANTEED_MIN_LIFETIME:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_guaranteed_min_lifetime, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_GUARANTEED_MAX_LIFETIME:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_guaranteed_max_lifetime, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_MAX_STALE_AGE:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_max_stale_age, conv);
-    break;
-  case TS_CONFIG_HTTP_KEEP_ALIVE_NO_ACTIVITY_TIMEOUT_IN:
-    ret = _memberp_to_generic(&overridableHttpConfig->keep_alive_no_activity_timeout_in, conv);
-    break;
-  case TS_CONFIG_HTTP_KEEP_ALIVE_NO_ACTIVITY_TIMEOUT_OUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->keep_alive_no_activity_timeout_out, conv);
-    break;
-  case TS_CONFIG_HTTP_TRANSACTION_NO_ACTIVITY_TIMEOUT_IN:
-    ret = _memberp_to_generic(&overridableHttpConfig->transaction_no_activity_timeout_in, conv);
-    break;
-  case TS_CONFIG_HTTP_TRANSACTION_NO_ACTIVITY_TIMEOUT_OUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->transaction_no_activity_timeout_out, conv);
-    break;
-  case TS_CONFIG_HTTP_TRANSACTION_ACTIVE_TIMEOUT_OUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->transaction_active_timeout_out, conv);
-    break;
-  case TS_CONFIG_HTTP_CONNECT_ATTEMPTS_MAX_RETRIES:
-    ret = _memberp_to_generic(&overridableHttpConfig->connect_attempts_max_retries, conv);
-    break;
-  case TS_CONFIG_HTTP_CONNECT_ATTEMPTS_MAX_RETRIES_DOWN_SERVER:
-    ret = _memberp_to_generic(&overridableHttpConfig->connect_attempts_max_retries_down_server, conv);
-    break;
-  case TS_CONFIG_HTTP_CONNECT_DOWN_POLICY:
-    ret = _memberp_to_generic(&overridableHttpConfig->connect_down_policy, conv);
-    break;
-  case TS_CONFIG_HTTP_CONNECT_ATTEMPTS_RR_RETRIES:
-    ret = _memberp_to_generic(&overridableHttpConfig->connect_attempts_rr_retries, conv);
-    break;
-  case TS_CONFIG_HTTP_CONNECT_ATTEMPTS_TIMEOUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->connect_attempts_timeout, conv);
-    break;
-  case TS_CONFIG_HTTP_DOWN_SERVER_CACHE_TIME:
-    conv = &HttpDownServerCacheTimeConv;
-    ret  = &overridableHttpConfig->down_server_timeout;
-    break;
-  case TS_CONFIG_HTTP_DOC_IN_CACHE_SKIP_DNS:
-    ret = _memberp_to_generic(&overridableHttpConfig->doc_in_cache_skip_dns, conv);
-    break;
-  case TS_CONFIG_HTTP_BACKGROUND_FILL_ACTIVE_TIMEOUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->background_fill_active_timeout, conv);
-    break;
-  case TS_CONFIG_HTTP_RESPONSE_SERVER_STR:
-    ret = _memberp_to_generic(&overridableHttpConfig->proxy_response_server_string, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_HEURISTIC_LM_FACTOR:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_heuristic_lm_factor, conv);
-    break;
-  case TS_CONFIG_HTTP_BACKGROUND_FILL_COMPLETED_THRESHOLD:
-    ret = _memberp_to_generic(&overridableHttpConfig->background_fill_threshold, conv);
-    break;
-  case TS_CONFIG_NET_SOCK_PACKET_MARK_OUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->sock_packet_mark_out, conv);
-    break;
-  case TS_CONFIG_NET_SOCK_PACKET_TOS_OUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->sock_packet_tos_out, conv);
-    break;
-  case TS_CONFIG_HTTP_INSERT_AGE_IN_RESPONSE:
-    ret = _memberp_to_generic(&overridableHttpConfig->insert_age_in_response, conv);
-    break;
-  case TS_CONFIG_HTTP_CHUNKING_SIZE:
-    ret = _memberp_to_generic(&overridableHttpConfig->http_chunking_size, conv);
-    break;
-  case TS_CONFIG_HTTP_DROP_CHUNKED_TRAILERS:
-    ret = _memberp_to_generic(&overridableHttpConfig->http_drop_chunked_trailers, conv);
-    break;
-  case TS_CONFIG_HTTP_STRICT_CHUNK_PARSING:
-    ret = _memberp_to_generic(&overridableHttpConfig->http_strict_chunk_parsing, conv);
-    break;
-  case TS_CONFIG_HTTP_FLOW_CONTROL_ENABLED:
-    ret = _memberp_to_generic(&overridableHttpConfig->flow_control_enabled, conv);
-    break;
-  case TS_CONFIG_HTTP_FLOW_CONTROL_LOW_WATER_MARK:
-    ret = _memberp_to_generic(&overridableHttpConfig->flow_low_water_mark, conv);
-    break;
-  case TS_CONFIG_HTTP_FLOW_CONTROL_HIGH_WATER_MARK:
-    ret = _memberp_to_generic(&overridableHttpConfig->flow_high_water_mark, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_RANGE_LOOKUP:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_range_lookup, conv);
-    break;
-  case TS_CONFIG_HTTP_NORMALIZE_AE:
-    ret = _memberp_to_generic(&overridableHttpConfig->normalize_ae, conv);
-    break;
-  case TS_CONFIG_HTTP_DEFAULT_BUFFER_SIZE:
-    ret = _memberp_to_generic(&overridableHttpConfig->default_buffer_size_index, conv);
-    break;
-  case TS_CONFIG_HTTP_DEFAULT_BUFFER_WATER_MARK:
-    ret = _memberp_to_generic(&overridableHttpConfig->default_buffer_water_mark, conv);
-    break;
-  case TS_CONFIG_HTTP_REQUEST_HEADER_MAX_SIZE:
-    ret = _memberp_to_generic(&overridableHttpConfig->request_hdr_max_size, conv);
-    break;
-  case TS_CONFIG_HTTP_RESPONSE_HEADER_MAX_SIZE:
-    ret = _memberp_to_generic(&overridableHttpConfig->response_hdr_max_size, conv);
-    break;
-  case TS_CONFIG_HTTP_NEGATIVE_REVALIDATING_ENABLED:
-    ret = _memberp_to_generic(&overridableHttpConfig->negative_revalidating_enabled, conv);
-    break;
-  case TS_CONFIG_HTTP_NEGATIVE_REVALIDATING_LIFETIME:
-    ret = _memberp_to_generic(&overridableHttpConfig->negative_revalidating_lifetime, conv);
-    break;
-  case TS_CONFIG_SSL_HSTS_MAX_AGE:
-    ret = _memberp_to_generic(&overridableHttpConfig->proxy_response_hsts_max_age, conv);
-    break;
-  case TS_CONFIG_SSL_HSTS_INCLUDE_SUBDOMAINS:
-    ret = _memberp_to_generic(&overridableHttpConfig->proxy_response_hsts_include_subdomains, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_OPEN_READ_RETRY_TIME:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_open_read_retry_time, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_MAX_OPEN_READ_RETRIES:
-    ret = _memberp_to_generic(&overridableHttpConfig->max_cache_open_read_retries, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_RANGE_WRITE:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_range_write, conv);
-    break;
-  case TS_CONFIG_HTTP_POST_CHECK_CONTENT_LENGTH_ENABLED:
-    ret = _memberp_to_generic(&overridableHttpConfig->post_check_content_length_enabled, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_POST_METHOD:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_post_method, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_DEFER_WRITE_ON_MISS:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_defer_write_on_miss, conv);
-    break;
-  case TS_CONFIG_HTTP_REQUEST_BUFFER_ENABLED:
-    ret = _memberp_to_generic(&overridableHttpConfig->request_buffer_enabled, conv);
-    break;
-  case TS_CONFIG_HTTP_GLOBAL_USER_AGENT_HEADER:
-    ret = _memberp_to_generic(&overridableHttpConfig->global_user_agent_header, conv);
-    break;
-  case TS_CONFIG_HTTP_AUTH_SERVER_SESSION_PRIVATE:
-    ret = _memberp_to_generic(&overridableHttpConfig->auth_server_session_private, conv);
-    break;
-  case TS_CONFIG_HTTP_SLOW_LOG_THRESHOLD:
-    ret = _memberp_to_generic(&overridableHttpConfig->slow_log_threshold, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_GENERATION:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_generation_number, conv);
-    break;
-  case TS_CONFIG_BODY_FACTORY_TEMPLATE_BASE:
-    ret = _memberp_to_generic(&overridableHttpConfig->body_factory_template_base, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_OPEN_WRITE_FAIL_ACTION:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_open_write_fail_action, conv);
-    break;
-  case TS_CONFIG_HTTP_NUMBER_OF_REDIRECTIONS:
-    ret = _memberp_to_generic(&overridableHttpConfig->number_of_redirections, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_MAX_OPEN_WRITE_RETRIES:
-    ret = _memberp_to_generic(&overridableHttpConfig->max_cache_open_write_retries, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_MAX_OPEN_WRITE_RETRY_TIMEOUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->max_cache_open_write_retry_timeout, conv);
-    break;
-  case TS_CONFIG_HTTP_REDIRECT_USE_ORIG_CACHE_KEY:
-    ret = _memberp_to_generic(&overridableHttpConfig->redirect_use_orig_cache_key, conv);
-    break;
-  case TS_CONFIG_HTTP_ATTACH_SERVER_SESSION_TO_CLIENT:
-    ret = _memberp_to_generic(&overridableHttpConfig->attach_server_session_to_client, conv);
-    break;
-  case TS_CONFIG_HTTP_MAX_PROXY_CYCLES:
-    ret = _memberp_to_generic(&overridableHttpConfig->max_proxy_cycles, conv);
-    break;
-  case TS_CONFIG_WEBSOCKET_NO_ACTIVITY_TIMEOUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->websocket_inactive_timeout, conv);
-    break;
-  case TS_CONFIG_WEBSOCKET_ACTIVE_TIMEOUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->websocket_active_timeout, conv);
-    break;
-  case TS_CONFIG_HTTP_UNCACHEABLE_REQUESTS_BYPASS_PARENT:
-    ret = _memberp_to_generic(&overridableHttpConfig->uncacheable_requests_bypass_parent, conv);
-    break;
-  case TS_CONFIG_HTTP_PARENT_PROXY_TOTAL_CONNECT_ATTEMPTS:
-    ret = _memberp_to_generic(&overridableHttpConfig->parent_connect_attempts, conv);
-    break;
-  case TS_CONFIG_HTTP_TRANSACTION_ACTIVE_TIMEOUT_IN:
-    ret = _memberp_to_generic(&overridableHttpConfig->transaction_active_timeout_in, conv);
-    break;
-  case TS_CONFIG_SRV_ENABLED:
-    ret = _memberp_to_generic(&overridableHttpConfig->srv_enabled, conv);
-    break;
-  case TS_CONFIG_HTTP_FORWARD_CONNECT_METHOD:
-    ret = _memberp_to_generic(&overridableHttpConfig->forward_connect_method, conv);
-    break;
-  case TS_CONFIG_SSL_CLIENT_VERIFY_SERVER_POLICY:
-  case TS_CONFIG_SSL_CLIENT_VERIFY_SERVER_PROPERTIES:
-  case TS_CONFIG_SSL_CLIENT_SNI_POLICY:
-  case TS_CONFIG_SSL_CLIENT_CERT_FILENAME:
-  case TS_CONFIG_SSL_CERT_FILEPATH:
-  case TS_CONFIG_SSL_CLIENT_PRIVATE_KEY_FILENAME:
-  case TS_CONFIG_SSL_CLIENT_CA_CERT_FILENAME:
-  case TS_CONFIG_SSL_CLIENT_CA_CERT_PATH:
-  case TS_CONFIG_SSL_CLIENT_ALPN_PROTOCOLS:
-    // String, must be handled elsewhere
-    break;
-  case TS_CONFIG_PARENT_FAILURES_UPDATE_HOSTDB:
-    ret = _memberp_to_generic(&overridableHttpConfig->parent_failures_update_hostdb, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_IGNORE_ACCEPT_MISMATCH:
-    ret = _memberp_to_generic(&overridableHttpConfig->ignore_accept_mismatch, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_IGNORE_ACCEPT_LANGUAGE_MISMATCH:
-    ret = _memberp_to_generic(&overridableHttpConfig->ignore_accept_language_mismatch, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_IGNORE_ACCEPT_ENCODING_MISMATCH:
-    ret = _memberp_to_generic(&overridableHttpConfig->ignore_accept_encoding_mismatch, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_IGNORE_ACCEPT_CHARSET_MISMATCH:
-    ret = _memberp_to_generic(&overridableHttpConfig->ignore_accept_charset_mismatch, conv);
-    break;
-  case TS_CONFIG_HTTP_PARENT_PROXY_FAIL_THRESHOLD:
-    ret = _memberp_to_generic(&overridableHttpConfig->parent_fail_threshold, conv);
-    break;
-  case TS_CONFIG_HTTP_PARENT_PROXY_RETRY_TIME:
-    ret = _memberp_to_generic(&overridableHttpConfig->parent_retry_time, conv);
-    break;
-  case TS_CONFIG_HTTP_PER_PARENT_CONNECT_ATTEMPTS:
-    ret = _memberp_to_generic(&overridableHttpConfig->per_parent_connect_attempts, conv);
-    break;
-  case TS_CONFIG_HTTP_ALLOW_MULTI_RANGE:
-    ret = _memberp_to_generic(&overridableHttpConfig->allow_multi_range, conv);
-    break;
-  case TS_CONFIG_HTTP_ALLOW_HALF_OPEN:
-    ret = _memberp_to_generic(&overridableHttpConfig->allow_half_open, conv);
-    break;
-  case TS_CONFIG_HTTP_PER_SERVER_CONNECTION_MAX:
-    ret  = &overridableHttpConfig->connection_tracker_config.server_max;
-    conv = &ConnectionTracker::MAX_SERVER_CONV;
-    break;
-  case TS_CONFIG_HTTP_SERVER_MIN_KEEP_ALIVE_CONNS:
-    ret  = &overridableHttpConfig->connection_tracker_config.server_min;
-    conv = &ConnectionTracker::MIN_SERVER_CONV;
-    break;
-  case TS_CONFIG_HTTP_PER_SERVER_CONNECTION_MATCH:
-    ret  = &overridableHttpConfig->connection_tracker_config.server_match;
-    conv = &ConnectionTracker::SERVER_MATCH_CONV;
-    break;
-  case TS_CONFIG_HTTP_HOST_RESOLUTION_PREFERENCE:
-    ret  = &overridableHttpConfig->host_res_data;
-    conv = &HttpTransact::HOST_RES_CONV;
-    break;
-  case TS_CONFIG_HTTP_NO_DNS_JUST_FORWARD_TO_PARENT:
-    ret = _memberp_to_generic(&overridableHttpConfig->no_dns_forward_to_parent, conv);
-    break;
-  case TS_CONFIG_PLUGIN_VC_DEFAULT_BUFFER_INDEX:
-    ret = _memberp_to_generic(&overridableHttpConfig->plugin_vc_default_buffer_index, conv);
-    break;
-  case TS_CONFIG_PLUGIN_VC_DEFAULT_BUFFER_WATER_MARK:
-    ret = _memberp_to_generic(&overridableHttpConfig->plugin_vc_default_buffer_water_mark, conv);
-    break;
-  case TS_CONFIG_NET_SOCK_NOTSENT_LOWAT:
-    ret = _memberp_to_generic(&overridableHttpConfig->sock_packet_notsent_lowat, conv);
-    break;
-  case TS_CONFIG_BODY_FACTORY_RESPONSE_SUPPRESSION_MODE:
-    ret = _memberp_to_generic(&overridableHttpConfig->response_suppression_mode, conv);
-    break;
-  case TS_CONFIG_HTTP_ENABLE_PARENT_TIMEOUT_MARKDOWNS:
-    ret = _memberp_to_generic(&overridableHttpConfig->enable_parent_timeout_markdowns, conv);
-    break;
-  case TS_CONFIG_HTTP_DISABLE_PARENT_MARKDOWNS:
-    ret = _memberp_to_generic(&overridableHttpConfig->disable_parent_markdowns, conv);
-    break;
-  case TS_CONFIG_NET_DEFAULT_INACTIVITY_TIMEOUT:
-    ret = _memberp_to_generic(&overridableHttpConfig->default_inactivity_timeout, conv);
-    break;
-  case TS_CONFIG_HTTP_CACHE_CACHE_URLS_THAT_LOOK_DYNAMIC:
-    ret = _memberp_to_generic(&overridableHttpConfig->cache_urls_that_look_dynamic, conv);
-    break;
-
-  // This helps avoiding compiler warnings, yet detect unhandled enum members.
+    // This uses OVERRIDABLE_CONFIGS to generate cases for each config.
+    // For example:
+    //
+    // case TS_CONFIG_HTTP_CHUNKING_ENABLED:
+    //   ret = _memberp_to_generic(&overridableHttpConfig->chunking_enabled, conv);
+    //   break;
+    // case TS_CONFIG_HTTP_DOWN_SERVER_CACHE_TIME:
+    //   conv = &HttpDownServerCacheTimeConv;
+    //   ret = &overridableHttpConfig->down_server_timeout;
+    //   break;
+    //
+    // ... ~130 more cases, one per overridable config ...
+    //
+    OVERRIDABLE_CONFIGS(_CONF_CASE_DISPATCH)
   case TS_CONFIG_NULL:
   case TS_CONFIG_LAST_ENTRY:
     break;
@@ -7496,11 +7398,36 @@ _conf_to_memberp(TSOverridableConfigKey conf, OverridableHttpConfigParams *overr
   return ret;
 }
 
+#undef _CONF_CASE_GENERIC
+#undef _CONF_CASE_NONE
+#undef _CONF_CASE_HttpDownServerCacheTimeConv
+#undef _CONF_CASE_HttpStatusCodeList_Conv
+#undef _CONF_CASE_ConnectionTracker_MIN_SERVER_CONV
+#undef _CONF_CASE_ConnectionTracker_MAX_SERVER_CONV
+#undef _CONF_CASE_ConnectionTracker_SERVER_MATCH_CONV
+#undef _CONF_CASE_HttpTransact_HOST_RES_CONV
+#undef _CONF_CASE_TargetedCacheControlHeaders_Conv
+#undef _CONF_CASE_DISPATCH
+
 // 2nd little helper function to find the struct member for getting.
 static const void *
 _conf_to_memberp(TSOverridableConfigKey conf, const OverridableHttpConfigParams *overridableHttpConfig, MgmtConverter const *&conv)
 {
   return _conf_to_memberp(conf, const_cast<OverridableHttpConfigParams *>(overridableHttpConfig), conv);
+}
+
+// 3rd little helper function to find and eval MgmtConverter
+static TSReturnCode
+_eval_conv(OverridableHttpConfigParams *target, TSOverridableConfigKey conf, const char *value, int length)
+{
+  MgmtConverter const *conv;
+  void                *dest = _conf_to_memberp(conf, target, conv);
+  if (dest != nullptr && conv != nullptr && conv->store_string) {
+    conv->store_string(dest, std::string_view(value, length));
+  } else {
+    return TS_ERROR;
+  }
+  return TS_SUCCESS;
 }
 
 /* APIs to manipulate the overridable configuration options.
@@ -7626,19 +7553,15 @@ TSHttpTxnConfigStringSet(TSHttpTxn txnp, TSOverridableConfigKey conf, const char
     break;
   case TS_CONFIG_HTTP_INSERT_FORWARDED:
     if (value && length > 0) {
-      swoc::LocalBufferWriter<1024> error;
-      HttpForwarded::OptionBitSet   bs = HttpForwarded::optStrToBitset(std::string_view(value, length), error);
-      if (!error.size()) {
-        s->t_state.my_txn_conf().insert_forwarded = bs;
-      } else {
-        Error("HTTP %.*s", static_cast<int>(error.size()), error.data());
-      }
+      auto &parsed                              = ParsedConfigCache::lookup(conf, std::string_view(value, length));
+      s->t_state.my_txn_conf().insert_forwarded = std::get<HttpForwarded::OptionBitSet>(parsed.parsed);
     }
     break;
   case TS_CONFIG_HTTP_SERVER_SESSION_SHARING_MATCH:
     if (value && length > 0) {
-      HttpConfig::load_server_session_sharing_match(value, s->t_state.my_txn_conf().server_session_sharing_match);
-      s->t_state.my_txn_conf().server_session_sharing_match_str = const_cast<char *>(value);
+      auto &parsed                                              = ParsedConfigCache::lookup(conf, std::string_view(value, length));
+      s->t_state.my_txn_conf().server_session_sharing_match     = std::get<MgmtByte>(parsed.parsed);
+      s->t_state.my_txn_conf().server_session_sharing_match_str = const_cast<char *>(parsed.conf_value_storage.data());
     }
     break;
   case TS_CONFIG_SSL_CLIENT_VERIFY_SERVER_POLICY:
@@ -7684,20 +7607,43 @@ TSHttpTxnConfigStringSet(TSHttpTxn txnp, TSOverridableConfigKey conf, const char
   case TS_CONFIG_SSL_CERT_FILEPATH:
     /* noop */
     break;
+  case TS_CONFIG_HTTP_NEGATIVE_CACHING_LIST:
+    if (value && length > 0) {
+      auto &parsed                                   = ParsedConfigCache::lookup(conf, std::string_view(value, length));
+      s->t_state.my_txn_conf().negative_caching_list = std::get<HttpStatusCodeList>(parsed.parsed);
+    }
+    break;
+  case TS_CONFIG_HTTP_NEGATIVE_REVALIDATING_LIST:
+    if (value && length > 0) {
+      auto &parsed                                        = ParsedConfigCache::lookup(conf, std::string_view(value, length));
+      s->t_state.my_txn_conf().negative_revalidating_list = std::get<HttpStatusCodeList>(parsed.parsed);
+    }
+    break;
   case TS_CONFIG_HTTP_HOST_RESOLUTION_PREFERENCE:
     if (value && length > 0) {
-      s->t_state.my_txn_conf().host_res_data.conf_value = const_cast<char *>(value);
+      auto &parsed                           = ParsedConfigCache::lookup(conf, std::string_view(value, length));
+      s->t_state.my_txn_conf().host_res_data = std::get<HostResData>(parsed.parsed);
     }
-    [[fallthrough]];
+    break;
+  case TS_CONFIG_HTTP_CACHE_TARGETED_CACHE_CONTROL_HEADERS:
+    if (value && length > 0) {
+      auto &parsed = ParsedConfigCache::lookup(conf, std::string_view(value, length));
+      // This is intentionally a non-owning copy of the parsed representation.
+      // ParsedConfigCache::ParsedValue owns the backing string in conf_value_storage,
+      // and TargetedCacheControlHeaders stores string_view entries into that stable
+      // storage. The per-transaction override struct in HttpTransact::State is raw
+      // storage (not an owning/destructed HttpConfigParams object), so this path
+      // does not free conf_value. Reusing the cached parsed object avoids reparsing
+      // and avoids allocating/duplicating a second backing string on every txn
+      // override update, while preserving valid lifetimes for all string_view data.
+      s->t_state.my_txn_conf().targeted_cache_control_headers = std::get<TargetedCacheControlHeaders>(parsed.parsed);
+    } else {
+      s->t_state.my_txn_conf().targeted_cache_control_headers = TargetedCacheControlHeaders{};
+    }
+    break;
   default: {
     if (value && length > 0) {
-      MgmtConverter const *conv;
-      void                *dest = _conf_to_memberp(conf, &(s->t_state.my_txn_conf()), conv);
-      if (dest != nullptr && conv != nullptr && conv->store_string) {
-        conv->store_string(dest, std::string_view(value, length));
-      } else {
-        return TS_ERROR;
-      }
+      return _eval_conv(&(s->t_state.my_txn_conf()), conf, value, length);
     }
     break;
   }
@@ -7823,14 +7769,14 @@ TSHttpTxnCloseAfterResponse(TSHttpTxn txnp, int should_close)
 
   HttpSM *sm = reinterpret_cast<HttpSM *>(txnp);
   if (should_close) {
-    sm->t_state.client_info.keep_alive = HTTP_NO_KEEPALIVE;
+    sm->t_state.client_info.keep_alive = HTTPKeepAlive::NO_KEEPALIVE;
     if (sm->get_ua_txn()) {
       sm->set_ua_half_close_flag();
     }
   }
   // Don't change if PIPELINE is set...
-  else if (sm->t_state.client_info.keep_alive == HTTP_NO_KEEPALIVE) {
-    sm->t_state.client_info.keep_alive = HTTP_KEEPALIVE;
+  else if (sm->t_state.client_info.keep_alive == HTTPKeepAlive::NO_KEEPALIVE) {
+    sm->t_state.client_info.keep_alive = HTTPKeepAlive::KEEPALIVE;
   }
 
   return TS_SUCCESS;
@@ -7887,7 +7833,7 @@ TSHttpTxnBackgroundFillStarted(TSHttpTxn txnp)
   sdk_assert(sdk_sanity_check_txn(txnp) == TS_SUCCESS);
   HttpSM *s = reinterpret_cast<HttpSM *>(txnp);
 
-  return (s->background_fill == BACKGROUND_FILL_STARTED);
+  return (s->background_fill == BackgroundFill_t::STARTED);
 }
 
 int
@@ -8272,7 +8218,7 @@ TSSslServerContextCreate(TSSslX509 cert, const char *certname, const char *rsp_f
     if (ret && SSLConfigParams::ssl_ocsp_enabled && cert && certname) {
       if (SSL_CTX_set_tlsext_status_cb(reinterpret_cast<SSL_CTX *>(ret), ssl_callback_ocsp_stapling)) {
         if (!ssl_stapling_init_cert(reinterpret_cast<SSL_CTX *>(ret), reinterpret_cast<X509 *>(cert), certname, rsp_file)) {
-          Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", (const char *)certname);
+          Warning("failed to configure SSL_CTX for OCSP Stapling info for certificate at %s", certname);
         }
       }
     }
@@ -8859,12 +8805,12 @@ TSHttpTxnRedoCacheLookup(TSHttpTxn txnp, const char *url, int length)
 
   HttpSM              *sm = reinterpret_cast<HttpSM *>(txnp);
   HttpTransact::State *s  = &(sm->t_state);
-  sdk_assert(s->next_action == HttpTransact::SM_ACTION_CACHE_LOOKUP);
+  sdk_assert(s->next_action == HttpTransact::StateMachineAction_t::CACHE_LOOKUP);
 
   // Because of where this is in the state machine, the storage for the cache_info URL must
   // have already been initialized and @a lookup_url must be valid.
   auto result = s->cache_info.lookup_url->parse(url, length < 0 ? strlen(url) : length);
-  if (PARSE_RESULT_DONE == result) {
+  if (ParseResult::DONE == result) {
     s->transact_return_point = nullptr;
     sm->rewind_state_machine();
     return TS_SUCCESS;
@@ -9120,6 +9066,52 @@ TSHttpTxnTypeGet(TSHttpTxn txnp)
   return retval;
 }
 
+TSReturnCode
+TSConnectionLimitExemptListAdd(std::string_view ip_ranges)
+{
+  swoc::TextView ip_ranges_tv{ip_ranges};
+
+  while (auto ip_range_tv = ip_ranges_tv.take_prefix_at(',')) {
+    swoc::IPRange ip_range;
+
+    if (!ip_range.load(ip_range_tv)) {
+      return TS_ERROR;
+    }
+    bool success = ConnectionTracker::add_client_exempt_range(ip_range);
+
+    if (!success) {
+      return TS_ERROR;
+    }
+  }
+  return TS_SUCCESS;
+}
+
+TSReturnCode
+TSConnectionLimitExemptListRemove(std::string_view ip_ranges)
+{
+  swoc::TextView ip_ranges_tv{ip_ranges};
+
+  while (auto ip_range_tv = ip_ranges_tv.take_prefix_at(',')) {
+    swoc::IPRange ip_range;
+
+    if (!ip_range.load(ip_range_tv)) {
+      return TS_ERROR;
+    }
+    bool success = ConnectionTracker::remove_client_exempt_range(ip_range);
+
+    if (!success) {
+      return TS_ERROR;
+    }
+  }
+  return TS_SUCCESS;
+}
+
+void
+TSConnectionLimitExemptListClear()
+{
+  ConnectionTracker::clear_client_exempt_list();
+}
+
 bool
 TSClientHello::is_available() const
 {
@@ -9187,4 +9179,158 @@ int
 TSClientHello::TSExtensionTypeList::Iterator::operator*() const
 {
   return *(*reinterpret_cast<const TLSSNISupport::ClientHello::ExtensionIdIterator *>(_real_iterator));
+}
+
+TSReturnCode
+TSLogFieldRegister(std::string_view name, std::string_view symbol, TSLogType type, TSLogMarshalCallback marshal_cb,
+                   TSLogUnmarshalCallback unmarshal_cb, bool replace)
+{
+  if (auto ite = Log::field_symbol_hash.find(symbol.data()); ite != Log::field_symbol_hash.end()) {
+    if (replace) {
+      // Symbol is registered and the plugin wants to replace it.
+      // Need to unregister the existing entry first.
+      Log::global_field_list.remove(ite->second);
+      Log::field_symbol_hash.erase(ite);
+    } else {
+      // Symbol conflict.
+      return TS_ERROR;
+    }
+  }
+
+  // TSLogType mirrors LogField::Type's values and is static_cast to it below.
+  // apidefs.h.in can't reference LogField::Type, so pin the alignment here (the
+  // only TU that sees both) -- a reorder then fails to compile.
+  static_assert(static_cast<int>(TS_LOG_TYPE_INT) == static_cast<int>(LogField::Type::sINT));
+  static_assert(static_cast<int>(TS_LOG_TYPE_STRING) == static_cast<int>(LogField::Type::STRING));
+  static_assert(static_cast<int>(TS_LOG_TYPE_ADDR) == static_cast<int>(LogField::Type::IP));
+
+  // Reject anything outside the public set before the cast, so a bad plugin
+  // value can't become an INVALID/out-of-range LogField::Type and trip the ctor.
+  if (type != TS_LOG_TYPE_INT && type != TS_LOG_TYPE_STRING && type != TS_LOG_TYPE_ADDR) {
+    return TS_ERROR;
+  }
+
+  LogField *field = new LogField(
+    name.data(), symbol.data(), static_cast<LogField::Type>(type),
+    [marshal_cb](void *sm, char *buf) -> int { return marshal_cb(reinterpret_cast<TSHttpTxn>(sm), buf); }, unmarshal_cb);
+  Log::global_field_list.add(field, false);
+  Log::field_symbol_hash.emplace(symbol.data(), field);
+
+  return TS_SUCCESS;
+}
+
+int
+TSLogStringMarshal(char *buf, std::string_view str)
+{
+  if (buf) {
+    ink_strlcpy(buf, str.data(), str.length() + 1);
+  }
+  return str.length() + 1;
+}
+
+std::tuple<int, int>
+TSLogStringUnmarshal(char **buf, char *dest, int len)
+{
+  // We cannot use LogAccess::unmarshal_str, etc. here because those internal
+  // functions take care of log buffer alignment. This function needs to be
+  // implemented as if it's a piece of code in plugin code, which is unaware
+  // of the alignment.
+  if (int l = strlen(*buf); l < len) {
+    memcpy(dest, *buf, l);
+    return {l, l};
+  } else {
+    return {-1, -1};
+  }
+}
+
+int
+TSLogIntMarshal(char *buf, int64_t value)
+{
+  if (buf) {
+    *(reinterpret_cast<int64_t *>(buf)) = value;
+  }
+  return sizeof(int64_t);
+}
+
+std::tuple<int, int>
+TSLogIntUnmarshal(char **buf, char *dest, int len)
+{
+  int64_t val     = *(reinterpret_cast<int64_t *>(*buf));
+  auto [end, err] = std::to_chars(dest, dest + len, val);
+  if (err == std::errc()) {
+    *end = '\0';
+    return {sizeof(uint64_t), end - dest};
+  }
+
+  return {-1, -1};
+}
+
+int
+TSLogAddrMarshal(char *buf, sockaddr *addr)
+{
+  LogFieldIpStorage data;
+  int               len = sizeof(data._ip);
+
+  if (nullptr == addr) {
+    data._ip._family = AF_UNSPEC;
+  } else if (ats_is_ip4(addr)) {
+    if (buf) {
+      data._ip4._family = AF_INET;
+      data._ip4._addr   = ats_ip4_addr_cast(addr);
+    }
+    len = sizeof(data._ip4);
+  } else if (ats_is_ip6(addr)) {
+    if (buf) {
+      data._ip6._family = AF_INET6;
+      data._ip6._addr   = ats_ip6_addr_cast(addr);
+    }
+    len = sizeof(data._ip6);
+  } else if (ats_is_unix(addr)) {
+    if (buf) {
+      data._un._family = AF_UNIX;
+      strncpy(data._un._path, ats_unix_cast(addr)->sun_path, TS_UNIX_SIZE);
+    }
+    len = sizeof(data._un);
+  } else {
+    data._ip._family = AF_UNSPEC;
+  }
+
+  if (buf) {
+    memcpy(buf, &data, len);
+  }
+  return len;
+}
+
+std::tuple<int, int>
+TSLogAddrUnmarshal(char **buf, char *dest, int len)
+{
+  IpEndpoint endpoint;
+  int        read_len = sizeof(LogFieldIp);
+
+  LogFieldIp *raw = reinterpret_cast<LogFieldIp *>(*buf);
+  if (AF_INET == raw->_family) {
+    LogFieldIp4 *ip4 = static_cast<LogFieldIp4 *>(raw);
+    ats_ip4_set(&endpoint, ip4->_addr);
+    read_len = sizeof(*ip4);
+  } else if (AF_INET6 == raw->_family) {
+    LogFieldIp6 *ip6 = static_cast<LogFieldIp6 *>(raw);
+    ats_ip6_set(&endpoint, ip6->_addr);
+    read_len = sizeof(*ip6);
+  } else if (AF_UNIX == raw->_family) {
+    LogFieldUn *un = static_cast<LogFieldUn *>(raw);
+    ats_unix_set(&endpoint, un->_path, TS_UNIX_SIZE);
+    read_len = sizeof(*un);
+  } else {
+    ats_ip_invalidate(&endpoint);
+  }
+
+  if (!ats_is_ip(&endpoint) && !ats_is_unix(&endpoint)) {
+    dest[0] = '0';
+    dest[1] = '\0';
+    return {-1, 1};
+  } else if (ats_ip_ntop(&endpoint, dest, len)) {
+    return {read_len, static_cast<int>(::strlen(dest))};
+  }
+
+  return {-1, -1};
 }

@@ -23,25 +23,20 @@
 
 #pragma once
 
-#ifdef HAVE_PCRE_PCRE_H
-#include <pcre/pcre.h>
-#else
-#include <pcre.h>
-#endif
-
 #include "common.h"
 
+class Regex;
+
 /**
- * @brief PCRE matching, capturing and replacing
+ * @brief PCRE2 matching, capturing and replacing
  */
 class Pattern
 {
 public:
-  static const int TOKENCOUNT = 10;             /**< @brief Capturing groups $0..$9 */
-  static const int OVECOUNT   = TOKENCOUNT * 3; /**< @brief pcre_exec() array count, handle 10 capture groups */
+  static const int TOKENCOUNT = 10; /**< @brief Capturing groups $0..$9 */
 
   Pattern();
-  virtual ~Pattern();
+  ~Pattern(); // Keep in pattern.cc for pimpl use of Regex.
 
   bool   init(const String &pattern, const String &replacement, bool replace);
   bool   init(const String &config);
@@ -54,13 +49,11 @@ public:
 
 private:
   bool compile();
-  void pcreFree();
 
-  pcre       *_re    = nullptr; /**< @brief PCRE compiled info structure, computed during initialization */
-  pcre_extra *_extra = nullptr; /**< @brief PCRE study data block, computed during initialization */
+  std::unique_ptr<Regex> _re; /**< @brief Regex compiled object, computed during initialization */
 
-  String _pattern;     /**< @brief PCRE pattern string, containing PCRE patterns and capturing groups. */
-  String _replacement; /**< @brief PCRE replacement string, containing $0..$9 to be replaced with content of the capturing groups */
+  String _pattern;     /**< @brief PCRE2 pattern string, containing PCRE2 patterns and capturing groups. */
+  String _replacement; /**< @brief PCRE2 replacement string with $0..$9 placeholders for capturing groups */
 
   bool _replace = false; /**< @brief true if a replacement is needed, false if not, this is to distinguish between an empty
                     replacement string and no replacement needed case */
@@ -80,14 +73,14 @@ public:
   virtual ~MultiPattern();
 
   bool          empty() const;
-  void          add(Pattern *pattern);
+  void          add(std::unique_ptr<Pattern> pattern);
   virtual bool  match(const String &subject) const;
   virtual bool  match(const String &subject, String &pattern) const;
   const String &name() const;
 
 protected:
-  std::vector<Pattern *> _list; /**< @brief vector which dictates the order of the pattern evaluation. */
-  String                 _name; /**< @brief multi-pattern name */
+  std::vector<std::unique_ptr<Pattern>> _list; /**< @brief vector which dictates the order of the pattern evaluation. */
+  String                                _name; /**< @brief multi-pattern name */
 
   // noncopyable
   MultiPattern(const MultiPattern &)            = delete; // disallow
@@ -136,7 +129,7 @@ public:
   bool classify(const String &subject, String &name, String &pattern) const;
   bool matchAll(const String &subject, String &name, String &pattern) const;
 
-  void add(MultiPattern *pattern);
+  void add(std::unique_ptr<MultiPattern> pattern);
   bool empty();
 
   // noncopyable
@@ -144,5 +137,5 @@ public:
   Classifier &operator=(const Classifier &) = delete; // disallow
 
 private:
-  std::vector<MultiPattern *> _list; /**< @brief vector which dictates the multi-pattern evaluation order */
+  std::vector<std::unique_ptr<MultiPattern>> _list; /**< @brief vector which dictates the multi-pattern evaluation order */
 };

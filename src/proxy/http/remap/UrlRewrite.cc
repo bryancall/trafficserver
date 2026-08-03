@@ -26,6 +26,7 @@
 
 #include "proxy/http/remap/UrlRewrite.h"
 #include "iocore/eventsystem/ConfigProcessor.h"
+#include "mgmt/config/ConfigContextDiags.h"
 #include "proxy/ReverseProxy.h"
 #include "tscore/Layout.h"
 #include "tscore/Filenames.h"
@@ -50,11 +51,10 @@ DbgCtl dbg_ctl_url_rewrite{"url_rewrite"};
 void
 SetHomePageRedirectFlag(url_mapping *new_mapping, URL &new_to_url)
 {
-  int         fromLen, toLen;
-  const char *from_path = new_mapping->fromURL.path_get(&fromLen);
-  const char *to_path   = new_to_url.path_get(&toLen);
+  auto from_path{new_mapping->fromURL.path_get()};
+  auto to_path{new_to_url.path_get()};
 
-  new_mapping->homePageRedirect = (from_path && !to_path) ? true : false;
+  new_mapping->homePageRedirect = (!from_path.empty() && to_path.empty()) ? true : false;
 }
 } // end anonymous namespace
 
@@ -62,7 +62,7 @@ bool
 UrlRewrite::get_acl_behavior_policy(ACLBehaviorPolicy &policy)
 {
   int behavior_policy = 0;
-  REC_ReadConfigInteger(behavior_policy, "proxy.config.url_remap.acl_behavior_policy");
+  behavior_policy     = RecGetRecordInt("proxy.config.url_remap.acl_behavior_policy").value_or(0);
   switch (behavior_policy) {
   case 0:
     policy = ACLBehaviorPolicy::ACL_BEHAVIOR_LEGACY;
@@ -78,31 +78,35 @@ UrlRewrite::get_acl_behavior_policy(ACLBehaviorPolicy &policy)
 }
 
 bool
-UrlRewrite::load()
+UrlRewrite::load(ConfigContext ctx)
 {
   ats_scoped_str config_file_path;
 
   config_file_path = RecConfigReadConfigPath("proxy.config.url_remap.filename", ts::filename::REMAP);
   if (!config_file_path) {
-    Warning("%s Unable to locate %s. No remappings in effect", modulePrefix, ts::filename::REMAP);
+    CfgLoadLog(ctx, DL_Warning, "%s Unable to locate %s. No remappings in effect", modulePrefix, ts::filename::REMAP);
     return false;
   }
 
   this->ts_name = nullptr;
-  REC_ReadConfigStringAlloc(this->ts_name, "proxy.config.proxy_name");
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.proxy_name")}; rec_str) {
+    this->ts_name = ats_stringdup(rec_str);
+  }
   if (this->ts_name == nullptr) {
-    Warning("%s Unable to determine proxy name.  Incorrect redirects could be generated", modulePrefix);
+    CfgLoadLog(ctx, DL_Warning, "%s Unable to determine proxy name.  Incorrect redirects could be generated", modulePrefix);
     this->ts_name = ats_strdup("");
   }
 
   this->http_default_redirect_url = nullptr;
-  REC_ReadConfigStringAlloc(this->http_default_redirect_url, "proxy.config.http.referer_default_redirect");
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.http.referer_default_redirect")}; rec_str) {
+    this->http_default_redirect_url = ats_stringdup(rec_str);
+  }
   if (this->http_default_redirect_url == nullptr) {
-    Warning("%s Unable to determine default redirect url for \"referer\" filter.", modulePrefix);
+    CfgLoadLog(ctx, DL_Warning, "%s Unable to determine default redirect url for \"referer\" filter.", modulePrefix);
     this->http_default_redirect_url = ats_strdup("http://www.apache.org");
   }
 
-  REC_ReadConfigInteger(reverse_proxy, "proxy.config.reverse_proxy.enabled");
+  reverse_proxy = RecGetRecordInt("proxy.config.reverse_proxy.enabled").value_or(0);
 
   /* Initialize the plugin factory */
   pluginFactory.setRuntimeDir(RecConfigReadRuntimeDir()).addSearchDir(RecConfigReadPluginDir());
@@ -118,7 +122,7 @@ UrlRewrite::load()
     fs::file_status status       = fs::status(compilerPath, ec);
 
     if (ec || !swoc::file::is_regular_file(status)) {
-      Error("Configured plugin compiler path '%s' is not a regular file", buf);
+      CfgLoadFail(ctx, "Configured plugin compiler path '%s' is not a regular file", buf);
       return false;
     } else {
       // This also adds the configuration directory (etc/trafficserver) to find Cripts etc.
@@ -131,20 +135,21 @@ UrlRewrite::load()
   Dbg(dbg_ctl_url_rewrite_regex, "strategyFactory file: %s", sf.c_str());
   strategyFactory = new NextHopStrategyFactory(sf.c_str());
 
-  if (TS_SUCCESS == this->BuildTable(config_file_path)) {
+  if (TS_SUCCESS == this->BuildTable(config_file_path, ctx)) {
     int n_rules = this->rule_count(); // Minimum # of rules to be considered a valid configuration.
     int required_rules;
-    REC_ReadConfigInteger(required_rules, "proxy.config.url_remap.min_rules_required");
+    required_rules = RecGetRecordInt("proxy.config.url_remap.min_rules_required").value_or(0);
     if (n_rules >= required_rules) {
       _valid = true;
       if (dbg_ctl_url_rewrite.on()) {
         Print();
       }
     } else {
-      Warning("%s %d rules defined but %d rules required, configuration is invalid.", modulePrefix, n_rules, required_rules);
+      CfgLoadLog(ctx, DL_Warning, "%s %d rules defined but %d rules required, configuration is invalid.", modulePrefix, n_rules,
+                 required_rules);
     }
   } else {
-    Warning("something failed during BuildTable() -- check your remap plugins!");
+    CfgLoadLog(ctx, DL_Warning, "something failed during BuildTable() -- check your remap plugins!");
   }
 
   // ACL Matching Policy
@@ -314,77 +319,66 @@ UrlRewrite::_tableLookup(std::unique_ptr<URLTable> &h_table, URL *request_url, i
 void
 url_rewrite_remap_request(const UrlMappingContainer &mapping_container, URL *request_url, int method)
 {
-  URL        *map_to   = mapping_container.getToURL();
-  URL        *map_from = mapping_container.getFromURL();
-  const char *toHost;
-  int         toHostLen;
-
-  toHost = map_to->host_get(&toHostLen);
+  URL *map_to   = mapping_container.getToURL();
+  URL *map_from = mapping_container.getFromURL();
 
   Dbg(dbg_ctl_url_rewrite, "%s: Remapping rule id: %d matched", __func__, mapping_container.getMapping()->map_id);
 
-  request_url->host_set(toHost, toHostLen);
+  request_url->host_set(map_to->host_get());
   request_url->port_set(map_to->port_get_raw());
 
   // With the CONNECT method, we have to avoid messing with the scheme and path, because it's not part of
   // the CONNECT request (only host and port is).
   if (HTTP_WKSIDX_CONNECT != method) {
-    const char *toScheme;
-    int         toSchemeLen;
-    const char *requestPath;
-    int         requestPathLen = 0;
-    int         fromPathLen    = 0;
-    const char *toPath;
-    int         toPathLen;
+    request_url->scheme_set(map_to->scheme_get());
 
-    toScheme = map_to->scheme_get(&toSchemeLen);
-    request_url->scheme_set(toScheme, toSchemeLen);
-
-    map_from->path_get(&fromPathLen);
-    toPath      = map_to->path_get(&toPathLen);
-    requestPath = request_url->path_get(&requestPathLen);
+    auto fromPathLen{static_cast<int>(map_from->path_get().length())};
+    auto toPath{map_to->path_get()};
+    auto toPathLen{static_cast<int>(toPath.length())};
+    auto requestPath{request_url->path_get()};
+    auto requestPathLen{static_cast<int>(requestPath.length())};
 
     // Should be +3, little extra padding won't hurt.
     char newPath[(requestPathLen - fromPathLen) + toPathLen + 8];
     int  newPathLen = 0;
 
     *newPath = 0;
-    if (toPath) {
-      memcpy(newPath, toPath, toPathLen);
+    if (!toPath.empty()) {
+      memcpy(newPath, toPath.data(), toPathLen);
       newPathLen += toPathLen;
     }
 
     // We might need to insert a trailing slash in the new portion of the path
     // if more will be added and none is present and one will be needed.
-    if (!fromPathLen && requestPathLen && newPathLen && toPathLen && *(newPath + newPathLen - 1) != '/') {
-      *(newPath + newPathLen) = '/';
+    if (!fromPathLen && requestPathLen && newPathLen && toPathLen && newPath[newPathLen - 1] != '/') {
+      newPath[newPathLen] = '/';
       newPathLen++;
     }
 
-    if (requestPath) {
+    if (!requestPath.empty()) {
       // avoid adding another trailing slash if the requestPath already had one and so does the toPath
       if (requestPathLen < fromPathLen) {
-        if (toPath && requestPath[requestPathLen - 1] == '/' && toPath[toPathLen - 1] == '/') {
+        if (!toPath.empty() && requestPath[requestPathLen - 1] == '/' && toPath[toPathLen - 1] == '/') {
           fromPathLen++;
         }
-      } else {
-        if (toPath && requestPath[fromPathLen] == '/' && toPath[toPathLen - 1] == '/') {
+      } else if (requestPathLen > fromPathLen) {
+        if (!toPath.empty() && requestPath[fromPathLen] == '/' && toPath[toPathLen - 1] == '/') {
           fromPathLen++;
         }
       }
 
       // copy the end of the path past what has been mapped
       if ((requestPathLen - fromPathLen) > 0) {
-        memcpy(newPath + newPathLen, requestPath + fromPathLen, requestPathLen - fromPathLen);
+        memcpy(newPath + newPathLen, requestPath.data() + fromPathLen, requestPathLen - fromPathLen);
         newPathLen += (requestPathLen - fromPathLen);
       }
     }
 
     // Skip any leading / in the path when setting the new URL path
     if (*newPath == '/') {
-      request_url->path_set(newPath + 1, newPathLen - 1);
+      request_url->path_set({newPath + 1, static_cast<std::string_view::size_type>(newPathLen - 1)});
     } else {
-      request_url->path_set(newPath, newPathLen);
+      request_url->path_set({newPath, static_cast<std::string_view::size_type>(newPathLen)});
     }
   }
 }
@@ -394,23 +388,16 @@ url_rewrite_remap_request(const UrlMappingContainer &mapping_container, URL *req
 bool
 UrlRewrite::ReverseMap(HTTPHdr *response_header)
 {
-  const char *location_hdr;
-  URL         location_url;
-  int         loc_length;
-  bool        remap_found = false;
-  const char *host;
-  int         host_len;
-  char       *new_loc_hdr;
-  int         new_loc_length;
-  int         i;
-  const struct {
-    const char *const field;
-    const int         len;
-  } url_headers[N_URL_HEADERS] = {
-    {MIME_FIELD_LOCATION,         MIME_LEN_LOCATION        },
-    {MIME_FIELD_CONTENT_LOCATION, MIME_LEN_CONTENT_LOCATION},
-    {"URI",                       3                        },
-    {"Destination",               11                       }
+  URL                    location_url;
+  bool                   remap_found = false;
+  char                  *new_loc_hdr;
+  int                    new_loc_length;
+  int                    i;
+  const std::string_view url_headers[N_URL_HEADERS] = {
+    static_cast<std::string_view>(MIME_FIELD_LOCATION),
+    static_cast<std::string_view>(MIME_FIELD_CONTENT_LOCATION),
+    "URI"sv,
+    "Destination"sv,
   };
 
   if (unlikely(num_rules_reverse == 0)) {
@@ -419,26 +406,28 @@ UrlRewrite::ReverseMap(HTTPHdr *response_header)
   }
 
   for (i = 0; i < N_URL_HEADERS; ++i) {
-    location_hdr = response_header->value_get(url_headers[i].field, url_headers[i].len, &loc_length);
+    auto location_hdr{response_header->value_get(url_headers[i])};
 
-    if (location_hdr == nullptr) {
+    if (location_hdr.empty()) {
       continue;
     }
 
     location_url.create(nullptr);
-    location_url.parse(location_hdr, loc_length);
+    location_url.parse(location_hdr.data(), static_cast<int>(location_hdr.length()));
 
-    host = location_url.host_get(&host_len);
+    auto host{location_url.host_get()};
 
     UrlMappingContainer reverse_mapping(response_header->m_heap);
 
-    if (reverseMappingLookup(&location_url, location_url.port_get(), host, host_len, reverse_mapping)) {
+    if (reverseMappingLookup(&location_url, location_url.port_get(), host.data(), static_cast<int>(host.length()),
+                             reverse_mapping)) {
       if (i == 0) {
         remap_found = true;
       }
       url_rewrite_remap_request(reverse_mapping, &location_url);
       new_loc_hdr = location_url.string_get_ref(&new_loc_length);
-      response_header->value_set(url_headers[i].field, url_headers[i].len, new_loc_hdr, new_loc_length);
+      response_header->value_set(url_headers[i],
+                                 std::string_view{new_loc_hdr, static_cast<std::string_view::size_type>(new_loc_length)});
     }
 
     location_url.destroy();
@@ -472,6 +461,10 @@ UrlRewrite::PerformACLFiltering(HttpTransact::State *s, const url_mapping *const
         src_addr   = &pp_info.src_addr;
         local_addr = &pp_info.dst_addr;
         break;
+      } else if (IpAllow::Subject::PLUGIN == IpAllow::subjects[i]) {
+        src_addr   = reinterpret_cast<const IpEndpoint *>(s->state_machine->get_ua_txn()->get_verified_client_addr());
+        local_addr = &s->client_info.dst_addr;
+        break;
       }
     }
 
@@ -493,9 +486,8 @@ UrlRewrite::PerformACLFiltering(HttpTransact::State *s, const url_mapping *const
         } else if (rp->nonstandard_methods.empty()) {
           method_matches = false; // No nonstandard methods, nothing to match against
         } else {
-          int         method_str_len;
-          const char *method_str = s->hdr_info.client_request.method_get(&method_str_len);
-          method_matches         = rp->nonstandard_methods.count(std::string(method_str, method_str_len));
+          auto method{s->hdr_info.client_request.method_get()};
+          method_matches = rp->nonstandard_methods.count(std::string{method});
         }
       } else {
         // No method specified, therefore all match.
@@ -649,15 +641,13 @@ UrlRewrite::Remap_redirect(HTTPHdr *request_header, URL *redirect_url)
 {
   URL         *request_url;
   mapping_type mappingType;
-  const char  *host     = nullptr;
-  int          host_len = 0, request_port = 0;
   bool         prt, trt; // existence of permanent and temporary redirect tables, respectively
 
   prt = (num_rules_redirect_permanent != 0);
   trt = (num_rules_redirect_temporary != 0);
 
   if (prt + trt == 0) {
-    return NONE;
+    return mapping_type::NONE;
   }
 
   // Since are called before request validity checking
@@ -666,65 +656,48 @@ UrlRewrite::Remap_redirect(HTTPHdr *request_header, URL *redirect_url)
   //
   if (request_header == nullptr) {
     Dbg(dbg_ctl_url_rewrite, "request_header was invalid.  UrlRewrite::Remap_redirect bailing out.");
-    return NONE;
+    return mapping_type::NONE;
   }
   request_url = request_header->url_get();
   if (!request_url->valid()) {
     Dbg(dbg_ctl_url_rewrite, "request_url was invalid.  UrlRewrite::Remap_redirect bailing out.");
-    return NONE;
+    return mapping_type::NONE;
   }
 
-  host         = request_url->host_get(&host_len);
-  request_port = request_url->port_get();
+  auto host{request_url->host_get()};
+  auto request_port{request_url->port_get()};
 
-  if (host_len == 0 && reverse_proxy != 0) { // Server request.  Use the host header to figure out where
-                                             // it goes.  Host header parsing is same as in ::Remap
-    int         host_hdr_len;
-    const char *host_hdr = request_header->value_get(MIME_FIELD_HOST, MIME_LEN_HOST, &host_hdr_len);
+  if (host.empty() && reverse_proxy != 0) { // Server request.  Use the host header to figure out where
+                                            // it goes.  Host header parsing is same as in ::Remap
+    auto host_hdr{request_header->value_get(static_cast<std::string_view>(MIME_FIELD_HOST))};
+    int  parsed_port = 0;
+    bool has_port    = false;
 
-    if (!host_hdr) {
-      host_hdr     = "";
-      host_hdr_len = 0;
+    if (http_parse_host_header(host_hdr, host, parsed_port, has_port)) {
+      request_port = has_port ? parsed_port : request_url->port_get();
     }
-
-    const char *tmp = static_cast<const char *>(memchr(host_hdr, ':', host_hdr_len));
-
-    if (tmp == nullptr) {
-      host_len = host_hdr_len;
-    } else {
-      host_len     = tmp - host_hdr;
-      request_port = ink_atoi(tmp + 1, host_hdr_len - host_len);
-
-      // If atoi fails, try the default for the
-      //   protocol
-      if (request_port == 0) {
-        request_port = request_url->port_get();
-      }
-    }
-
-    host = host_hdr;
   }
   // Temporary Redirects have precedence over Permanent Redirects
   // the rationale behind this is that network administrators might
   // want quick redirects and not want to worry about all the existing
   // permanent rules
-  mappingType = NONE;
+  mappingType = mapping_type::NONE;
 
   UrlMappingContainer redirect_mapping(request_header->m_heap);
 
   if (trt) {
-    if (temporaryRedirectLookup(request_url, request_port, host, host_len, redirect_mapping)) {
-      mappingType = TEMPORARY_REDIRECT;
+    if (temporaryRedirectLookup(request_url, request_port, host.data(), static_cast<int>(host.length()), redirect_mapping)) {
+      mappingType = mapping_type::TEMPORARY_REDIRECT;
     }
   }
-  if ((mappingType == NONE) && prt) {
-    if (permanentRedirectLookup(request_url, request_port, host, host_len, redirect_mapping)) {
-      mappingType = PERMANENT_REDIRECT;
+  if ((mappingType == mapping_type::NONE) && prt) {
+    if (permanentRedirectLookup(request_url, request_port, host.data(), static_cast<int>(host.length()), redirect_mapping)) {
+      mappingType = mapping_type::PERMANENT_REDIRECT;
     }
   }
 
-  if (mappingType != NONE) {
-    ink_assert((mappingType == PERMANENT_REDIRECT) || (mappingType == TEMPORARY_REDIRECT));
+  if (mappingType != mapping_type::NONE) {
+    ink_assert((mappingType == mapping_type::PERMANENT_REDIRECT) || (mappingType == mapping_type::TEMPORARY_REDIRECT));
 
     // Make a copy of the request url so that we can munge it
     //   for the redirect
@@ -736,9 +709,9 @@ UrlRewrite::Remap_redirect(HTTPHdr *request_header, URL *redirect_url)
 
     return mappingType;
   }
-  ink_assert(mappingType == NONE);
+  ink_assert(mappingType == mapping_type::NONE);
 
-  return NONE;
+  return mapping_type::NONE;
 }
 
 bool
@@ -769,25 +742,25 @@ UrlRewrite::InsertMapping(mapping_type maptype, url_mapping *new_mapping, RegexM
 
   // Now add the mapping to appropriate container
   switch (maptype) {
-  case FORWARD_MAP:
-  case FORWARD_MAP_REFERER:
+  case mapping_type::FORWARD_MAP:
+  case mapping_type::FORWARD_MAP_REFERER:
     success = _addToStore(forward_mappings, new_mapping, reg_map, src_host, is_cur_mapping_regex, num_rules_forward);
     if (success) {
       // @todo: is this applicable to regex mapping too?
       SetHomePageRedirectFlag(new_mapping, new_mapping->toURL);
     }
     break;
-  case REVERSE_MAP:
+  case mapping_type::REVERSE_MAP:
     success = _addToStore(reverse_mappings, new_mapping, reg_map, src_host, is_cur_mapping_regex, num_rules_reverse);
     new_mapping->homePageRedirect = false;
     break;
-  case PERMANENT_REDIRECT:
+  case mapping_type::PERMANENT_REDIRECT:
     success = _addToStore(permanent_redirects, new_mapping, reg_map, src_host, is_cur_mapping_regex, num_rules_redirect_permanent);
     break;
-  case TEMPORARY_REDIRECT:
+  case mapping_type::TEMPORARY_REDIRECT:
     success = _addToStore(temporary_redirects, new_mapping, reg_map, src_host, is_cur_mapping_regex, num_rules_redirect_temporary);
     break;
-  case FORWARD_MAP_WITH_RECV_PORT:
+  case mapping_type::FORWARD_MAP_WITH_RECV_PORT:
     success = _addToStore(forward_mappings_with_recv_port, new_mapping, reg_map, src_host, is_cur_mapping_regex,
                           num_rules_forward_with_recv_port);
     break;
@@ -805,7 +778,7 @@ UrlRewrite::InsertForwardMapping(mapping_type maptype, url_mapping *mapping, con
 {
   bool success;
 
-  if (maptype == FORWARD_MAP_WITH_RECV_PORT) {
+  if (maptype == mapping_type::FORWARD_MAP_WITH_RECV_PORT) {
     success = TableInsert(forward_mappings_with_recv_port.hash_lookup, mapping, src_host);
   } else {
     success = TableInsert(forward_mappings.hash_lookup, mapping, src_host);
@@ -813,16 +786,16 @@ UrlRewrite::InsertForwardMapping(mapping_type maptype, url_mapping *mapping, con
 
   if (success) {
     switch (maptype) {
-    case FORWARD_MAP:
-    case FORWARD_MAP_REFERER:
-    case FORWARD_MAP_WITH_RECV_PORT:
+    case mapping_type::FORWARD_MAP:
+    case mapping_type::FORWARD_MAP_REFERER:
+    case mapping_type::FORWARD_MAP_WITH_RECV_PORT:
       SetHomePageRedirectFlag(mapping, mapping->toURL);
       break;
     default:
       break;
     }
 
-    (maptype != FORWARD_MAP_WITH_RECV_PORT) ? ++num_rules_forward : ++num_rules_forward_with_recv_port;
+    (maptype != mapping_type::FORWARD_MAP_WITH_RECV_PORT) ? ++num_rules_forward : ++num_rules_forward_with_recv_port;
   }
 
   return success;
@@ -835,7 +808,7 @@ UrlRewrite::InsertForwardMapping(mapping_type maptype, url_mapping *mapping, con
 
 */
 int
-UrlRewrite::BuildTable(const char *path)
+UrlRewrite::BuildTable(const char *path, ConfigContext ctx)
 {
   ink_assert(forward_mappings.empty());
   ink_assert(reverse_mappings.empty());
@@ -854,7 +827,7 @@ UrlRewrite::BuildTable(const char *path)
   temporary_redirects.hash_lookup.reset(new URLTable);
   forward_mappings_with_recv_port.hash_lookup.reset(new URLTable);
 
-  if (!remap_parse_config(path, this)) {
+  if (!remap_parse_config(path, this, ctx)) {
     return TS_ERROR;
   }
 
@@ -1027,17 +1000,12 @@ UrlRewrite::_regexMappingLookup(RegexMappingList &regex_mappings, URL *request_u
     Dbg(dbg_ctl_url_rewrite_regex, "Going to match regexes with rank <= %d", rank_ceiling);
   }
 
-  int         request_scheme_len, reg_map_scheme_len;
-  const char *request_scheme = request_url->scheme_get(&request_scheme_len), *reg_map_scheme;
-
-  int         request_path_len, reg_map_path_len;
-  const char *request_path = request_url->path_get(&request_path_len), *reg_map_path;
+  auto request_scheme{request_url->scheme_get()};
 
   // If the scheme is empty (e.g. because of a CONNECT method), guess it based on port
   // This is equivalent to the logic in UrlMappingPathIndex::_GetTrie().
-  if (request_scheme_len == 0) {
-    request_scheme     = request_port == 80 ? URL_SCHEME_HTTP : URL_SCHEME_HTTPS;
-    request_scheme_len = hdrtoken_wks_to_length(request_scheme);
+  if (request_scheme.empty()) {
+    request_scheme = std::string_view{request_port == 80 ? URL_SCHEME_HTTP : URL_SCHEME_HTTPS};
   }
 
   // Loop over the entire linked list, or until we're satisfied
@@ -1049,8 +1017,7 @@ UrlRewrite::_regexMappingLookup(RegexMappingList &regex_mappings, URL *request_u
       break;
     }
 
-    reg_map_scheme = list_iter->url_map->fromURL.scheme_get(&reg_map_scheme_len);
-    if ((request_scheme_len != reg_map_scheme_len) || strncmp(request_scheme, reg_map_scheme, request_scheme_len)) {
+    if (auto reg_map_scheme{list_iter->url_map->fromURL.scheme_get()}; request_scheme != reg_map_scheme) {
       Dbg(dbg_ctl_url_rewrite_regex, "Skipping regex with rank %d as scheme does not match request scheme", reg_map_rank);
       continue;
     }
@@ -1063,14 +1030,15 @@ UrlRewrite::_regexMappingLookup(RegexMappingList &regex_mappings, URL *request_u
       continue;
     }
 
-    reg_map_path = list_iter->url_map->fromURL.path_get(&reg_map_path_len);
-    if ((request_path_len < reg_map_path_len) ||
-        strncmp(reg_map_path, request_path, reg_map_path_len)) { // use the shorter path length here
+    auto request_path{request_url->path_get()};
+    auto reg_map_path{list_iter->url_map->fromURL.path_get()};
+    if ((request_path.length() < reg_map_path.length()) ||
+        strncmp(reg_map_path.data(), request_path.data(), reg_map_path.length())) { // use the shorter path length here
       Dbg(dbg_ctl_url_rewrite_regex, "Skipping regex with rank %d as path does not cover request path", reg_map_rank);
       continue;
     }
 
-    // The regex is compiled anchored with full-subject matching (see process_regex_mapping_config), so a
+    // The regex is compiled anchored at both ends (see process_regex_mapping_config), so a
     // successful match spans the entire request host, never a leading or trailing substring.
     int match_result = list_iter->regular_expression.exec(std::string_view(request_host, request_host_len), matches);
 
@@ -1090,7 +1058,7 @@ UrlRewrite::_regexMappingLookup(RegexMappingList &regex_mappings, URL *request_u
       buf_len              = _expandSubstitutions(matches_info, list_iter, request_host, buf, sizeof(buf));
       URL *expanded_url    = mapping_container.createNewToURL();
       expanded_url->copy(&((list_iter->url_map)->toURL));
-      expanded_url->host_set(buf, buf_len);
+      expanded_url->host_set({buf, static_cast<std::string_view::size_type>(buf_len)});
 
       Dbg(dbg_ctl_url_rewrite_regex, "Expanded toURL to [%.*s]", expanded_url->length_get(), expanded_url->string_get_ref());
       retval = true;

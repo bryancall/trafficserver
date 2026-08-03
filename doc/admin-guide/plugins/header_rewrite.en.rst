@@ -83,7 +83,7 @@ This plugin may be enabled globally, so that the conditions and header
 rewriting rules are evaluated for every request made to your |TS| instance.
 This is done by adding the following line to your :file:`plugin.config`::
 
-  header_rewrite.so [--geo-db-path=path/to/geoip.db] config_file_1.conf config_file_2.conf ...
+  header_rewrite.so config_file_1.conf config_file_2.conf ...
 
 You may specify multiple configuration files. Their rules will be evaluated in
 the order the files are listed.
@@ -138,12 +138,14 @@ Rewriting Rules
 
 Header rewriting rules consist of zero or more `Conditions`_ followed by one or
 more `Operators`_. Conditions are used to limit the requests which will be
-affected by the operator(s). Additionally, both conditions and operators may
-have flags which modify their behavior.
+affected by the operator(s) and define when the ruleset is run during the
+transaction (through the `Hook Conditions`_). Additionally, both conditions
+and operators may have flags which modify their behavior.
 
 A complete rule, consisting of two conditions and a single operator might look
 like the following::
 
+    cond %{READ_RESPONSE_HDR_HOOK} [AND]
     cond %{STATUS} >399 [AND]
     cond %{STATUS} <500
       set-status 404
@@ -151,9 +153,19 @@ like the following::
 Which converts any 4xx HTTP status code from the origin server to a 404. A
 response from the origin with a status of 200 would be unaffected by this rule.
 
+Advanced Conditionals
+---------------------
+
+The header_rewrite plugin supports advanced conditional logic that allows
+for more sophisticated rule construction, including branching logic, nested
+conditionals, and complex boolean expressions.
+
+else and elif Clauses
+~~~~~~~~~~~~~~~~~~~~~
+
 An optional ``else`` clause may be specified, which will be executed if the
-conditions are not met. The ``else`` clause is specified by starting a new line
-with the word ``else``. The following example illustrates this::
+conditions are not met. The ``else`` clause is specified by starting a new
+line with the word ``else``. The following example illustrates this::
 
     cond %{STATUS} >399 [AND]
     cond %{STATUS} <500
@@ -162,7 +174,120 @@ with the word ``else``. The following example illustrates this::
       set-status 503
 
 The ``else`` clause is not a condition, and does not take any flags, it is
-of course optional, but when specified must be followed by at least one operator.
+of course optional, but when specified must be followed by at least one
+operator.
+
+You can also do an ``elif`` (else if) clause, which is specified by
+starting a new line with the word ``elif``. The following example
+illustrates this::
+
+    cond %{STATUS} >399 [AND]
+    cond %{STATUS} <500
+      set-status 404
+    elif
+      cond %{STATUS} =503
+        set-status 502
+    else
+      set-status 503
+
+Any number of ``elif`` clauses can be specified. We can consider these
+clauses are more powerful and flexible ``switch`` statement. In an
+``if-elif-else`` rule, only one will evaluate its operators.
+
+Note that while ``else`` and ``elif`` themselves cannot be directly nested,
+you can use ``if``/``endif`` blocks within ``else`` or ``elif`` operator
+sections to achieve nested conditional logic (see `Nested Conditionals with
+if/endif`_).
+
+Similarly, each ``else`` and ``elif`` have the same implied
+:ref:`Hook Condition <hook_conditions>` as the initial condition.
+
+Nested Conditionals with if/endif
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For more complex logic requiring nested conditionals, the ``if`` and
+``endif`` pseudo-operators can be used. While ``else`` and ``elif``
+themselves cannot be directly nested, you can use ``if``/``endif`` blocks
+within any operator section (including inside ``else`` or ``elif`` blocks)
+to achieve arbitrary nesting depth.
+
+The ``if`` operator starts a new conditional block, and ``endif`` closes
+it. Each ``if`` must have a matching ``endif``. Here's an example::
+
+    cond %{READ_RESPONSE_HDR_HOOK} [AND]
+    cond %{STATUS} >399
+      if
+        cond %{HEADER:X-Custom-Error} ="true"
+          set-header X-Error-Handled "yes"
+        else
+          set-header X-Error-Handled "no"
+      endif
+      set-status 500
+
+In this example, the nested ``if``/``endif`` block is only evaluated when
+the status is greater than 399. The nested block itself can contain
+``else`` or ``elif`` clauses, and you can nest multiple levels deep::
+
+    cond %{READ_RESPONSE_HDR_HOOK}
+      if
+        cond %{STATUS} =404
+          if
+            cond %{CLIENT-HEADER:User-Agent} /mobile/
+              set-header X-Error-Type "mobile-404"
+            else
+              set-header X-Error-Type "desktop-404"
+          endif
+      elif
+        cond %{STATUS} =500
+          set-header X-Error-Type "server-error"
+      endif
+
+GROUP Conditions in Advanced Conditionals
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The `GROUP`_ condition can be combined with advanced conditionals to
+create very sophisticated boolean expressions. ``GROUP`` conditions act as
+parentheses in your conditional logic, allowing you to mix AND, OR, and NOT
+operators in complex ways.
+
+Here's an example combining ``GROUP`` with ``if``/``endif``::
+
+    cond %{READ_RESPONSE_HDR_HOOK} [AND]
+    cond %{STATUS} >399
+      if
+        cond %{GROUP} [OR]
+          cond %{CLIENT-HEADER:X-Retry} ="true" [AND]
+          cond %{METHOD} =GET
+        cond %{GROUP:END}
+        cond %{CLIENT-HEADER:X-Force-Cache} ="" [NOT]
+          set-header X-Can-Retry "yes"
+      else
+        set-header X-Can-Retry "no"
+      endif
+      set-status 500
+
+This creates the logic: if error status, then set retry header when
+``((X-Retry=true AND METHOD=GET) OR X-Force-Cache header exists)``.
+The GROUP is necessary here to properly combine the two conditions with OR.
+
+You can also use ``GROUP`` with ``else`` and ``elif`` inside nested conditionals::
+
+    cond %{SEND_RESPONSE_HDR_HOOK} [AND]
+    cond %{STATUS} >399
+      if
+        cond %{GROUP} [OR]
+          cond %{HEADER:X-Custom} ="retry" [AND]
+          cond %{METHOD} =POST
+        cond %{GROUP:END}
+        cond %{HEADER:Content-Type} /json/
+          set-header X-Error-Handler "json-retry"
+        elif
+          cond %{METHOD} =GET
+            set-header X-Error-Handler "get-error"
+        else
+          set-header X-Error-Handler "standard"
+      endif
+      set-status 500
 
 State variables
 ---------------
@@ -244,6 +369,25 @@ header operated on by this condition will be a comma separated string of the
 values from every occurrence of the header. More details are provided in
 `Repeated Headers`_ below.
 
+SERVER-HEADER
+~~~~~~~~~~~~~
+::
+
+    cond %{SERVER-HEADER:<name>} <operand>
+
+Value of the header ``<name>`` from the request sent to the origin server
+(regardless of the hook context in which the rule is being evaluated). This is
+useful when you need to check headers that have been modified or added during
+the request processing before being sent to the origin. Note that some headers
+may appear in an HTTP message more than once. In these cases, the value of the
+header operated on by this condition will be a comma separated string of the
+values from every occurrence of the header. More details are provided in
+`Repeated Headers`_ below.
+
+Note that the server request headers are only available after the
+``SEND_REQUEST_HDR_HOOK`` has been reached. Using this condition in earlier
+hooks will result in an empty value.
+
 CLIENT-URL
 ~~~~~~~~~~
 ::
@@ -259,6 +403,20 @@ Note that the HOST ``<part>`` of the CLIENT-URL might not be set until the remap
 phase of the transaction.  This happens when there is no host in the incoming URL
 and only set as a host header.  During the remap phase the host header is copied
 to the CLIENT-URL.  Use CLIENT-HEADER:Host if you are going to match the host.
+
+SERVER-URL
+~~~~~~~~~~
+::
+
+    cond %{SERVER-URL:<part>} <operand>
+
+The URL of the request being sent to the origin server. This is the URL after
+any remapping and modifications have been applied. The ``<part>`` may be
+specified according to the options documented in `URL Parts`_.
+
+Note that the server request URL is only available after the
+``SEND_REQUEST_HDR_HOOK`` has been reached. Using this condition in earlier
+hooks will result in an empty value.
 
 CIDR
 ~~~~
@@ -320,6 +478,8 @@ Per-Mapping`_ above.
 The ``<part>`` allows the operand to match against just a component of the URL,
 as documented in `URL Parts`_ below.
 
+.. _admin-plugins-header-rewrite-geo:
+
 GEO
 ~~~
 ::
@@ -347,14 +507,15 @@ setting headers. For example::
 
 GROUP
 ~~~~~
-;;
+::
+
     cond %{GROUP}
     cond %{GROUP:END}
 
 This condition is a pseudo condition that is used to group conditions together.
 Using these groups, you can construct more complex expressions, that can mix and
 match AND, OR and NOT operators. These groups are the equivalent of parenthesis
-in expressions.The following pseudo example illustrates this. Lets say you want
+in expressions. The following pseudo example illustrates this. Lets say you want
 to express::
 
       (A and B) or (C and (D or E))
@@ -423,12 +584,14 @@ HTTP-CNTL
     cond %{HTTP-CNTL:<controller>}
 
 This condition allows you to check the state of various HTTP controls. The controls
-are of the same name as for `set-http-cntl`. This condition returns a ``true`` or
+are of the same name as for `set-http-cntl`_. This condition returns a ``true`` or
 ``false`` value, depending on the state of the control. For example::
 
     cond %{HTTP-CNTL:LOGGING} [NOT]
 
 would only continue evaluation if logging is turned off.
+
+.. _admin-plugins-header-rewrite-id:
 
 ID
 ~~
@@ -449,6 +612,8 @@ Now, even though these are conditionals, their primary use are as value
 arguments to another operator. For example::
 
     set-header ATS-Req-UUID %{ID:UNIQUE}
+
+.. _admin-plugins-header-rewrite-inbound:
 
 INBOUND
 ~~~~~~~
@@ -548,7 +713,7 @@ possible parts being
     %{IP:SERVER}     Upstream (next-hop) server IP address (typically origin, or parent)
     %{IP:OUTBOUND}   ATS's outbound IP address, that was used to connect upstream (next-hop)
 
-Note that both `%{IP:SERVER}` and `%{IP:OUTBOUND}` can be unset, in which case the
+Note that both ``%{IP:SERVER}`` and ``%{IP:OUTBOUND}`` can be unset, in which case the
 empty string is returned. The common use for this condition is
 actually as a value to an operator, e.g. ::
 
@@ -596,7 +761,7 @@ within a rule, and not across rules.
 This condition may be most useful as a value to an operand, such as::
 
     cond %{HEADER:X-Foo} /foo-(.*)/
-      set-header X-Foo %{LAST-CAPTURE:1}"
+      set-header X-Foo %{LAST-CAPTURE:1}
 
 METHOD
 ~~~~~~~
@@ -618,6 +783,7 @@ are supported::
 
     %{NEXT-HOP:HOST} Name of the current selected parent.
     %{NEXT-HOP:PORT} Port of the current selected parent.
+    %{NEXT-HOP:STRATEGY} Name of the current strategy (can be "" if not using a strategy)
 
 Note that the ``<part>`` of NEXT-HOP will likely not be available unless
 an origin server connection is attempted at which point it will available
@@ -632,6 +798,8 @@ For example::
     cond %{SEND_REQUEST_HDR_HOOK} [AND]
     cond %{NEXT-HOP:HOST} =www.secondparent.com
         set-header Host vhost.secondparent.com
+
+.. _admin-plugins-header-rewrite-now:
 
 NOW
 ~~~
@@ -670,7 +838,8 @@ STATE-FLAG
 
 This condition allows you to check the state of a flag. The ``<n>`` is the
 number of the flag, from 0 to 15. This condition returns a ``true`` or
-``false`` value, depending on the state of the flag.
+``false`` value, depending on the state of the flag. The default value of
+all flags are ``false``.
 
 STATE-INT8
 ~~~~~~~~~~
@@ -680,17 +849,53 @@ STATE-INT8
 
 This condition allows you to check the state of an 8-bit unsigned integer.
 The ``<n>`` is the number of the integer, from 0 to 3. The current value of
-the state integer is returned, and all 4 integers are initialized to 0.
+the state integer is returned, while all 4 integers are initialized to 0.
 
 STATE-INT16
 ~~~~~~~~~~~
 ::
 
-      cond %{STATE-INT16<:0>}
+      cond %{STATE-INT16:<0>}
 
 This condition allows you to check the state of an 16-bit unsigned integer.
 There's only one such integer, and its value is returned from this condition.
-As such, the index, ``0``, is optional here.
+As such, the index, ``0``, is optional here. The initialized value of this
+state variable is ``0``.
+
+SESSION-FLAG
+~~~~~~~~~~~~
+::
+
+      cond %{SESSION-FLAG:<n>}
+
+This condition allows you to check the state of a session-scoped flag. The
+``<n>`` is the number of the flag, from 0 to 15. Unlike ``STATE-FLAG`` which
+is scoped to the current transaction, session flags persist across all
+transactions on the same client connection (session). The default value of all
+flags are ``false``.
+
+SESSION-INT8
+~~~~~~~~~~~~
+::
+
+      cond %{SESSION-INT8:<n>}
+
+This condition allows you to check the state of a session-scoped 8-bit unsigned
+integer. The ``<n>`` is the number of the integer, from 0 to 3. The current
+value is returned, and all 4 integers are initialized to 0. Session integers
+persist across all transactions on the same client connection.
+
+SESSION-INT16
+~~~~~~~~~~~~~
+::
+
+      cond %{SESSION-INT16:<0>}
+
+This condition allows you to check the state of a session-scoped 16-bit unsigned
+integer. There's only one such integer, and its value is returned from this
+condition. As such, the index, ``0``, is optional here. The initialized value
+is ``0``. Session integers persist across all transactions on the same client
+connection.
 
 STATUS
 ~~~~~~
@@ -779,6 +984,9 @@ Operand     Description
 /regex/     Matches the condition's provided value against the regular
             expression. Start the regex with (?i) to flag it for a case
             insensitive match, e.g. /(?i)regex/ will match ReGeX.
+(x,y,z)     Matches the condition's provided value against the list of
+            comma-separated values. The list may be a list of strings, like
+            ``(mp3,m3u,m3u8)``, or a list of integers, like ``(301,302,307,308)``.
 <string     Matches if the value from the condition is lexically less than
             *string*.
 >string     Matches if the value from the condition is lexically greater than
@@ -791,6 +999,11 @@ The absence of an operand for conditions which accept them simply requires that
 a value exists (e.g. the content of the header is not an empty string) for the
 condition to be considered true.
 
+.. note::
+    Strings within a set can be quoted, but the quotes are not necessary. This
+    can be important if a matching string can include spaces or commas,
+    e.g. ``(foo,"bar,fie",baz)``.
+
 Condition Flags
 ---------------
 
@@ -798,18 +1011,31 @@ The condition flags are optional, and you can combine more than one into
 a comma-separated list of flags. Note that whitespaces are not allowed inside
 the brackets:
 
-====== ========================================================================
-Flag   Description
-====== ========================================================================
-AND    Indicates that both the current condition and the next must be true.
-       This is the default behavior for all conditions when no flags are
-       provided.
-NOT    Inverts the condition.
-OR     Indicates that either the current condition or the next one must be
-       true, as contrasted with the default behavior from ``[AND]``.
-NOCASE Indicates that the string comparison, or regular expression, should be
-       case-insensitive. The default is to be case-sensitive.
-====== ========================================================================
+.. table:: Condition Flags
+   :widths: 15 85
+
+   ====== ========================================================================
+   Flag   Description
+   ====== ========================================================================
+   AND    Indicates that both the current condition and the next must be true.
+          This is the default behavior for all conditions when no flags are
+          provided.
+   NOT    Inverts the condition.
+   OR     Indicates that either the current condition or the next one must be
+          true, as contrasted with the default behavior from ``[AND]``.
+   NOCASE Indicates that the string comparison, or regular expression, should be
+          case-insensitive. The default is to be case-sensitive.
+   PRE    Make a prefix match on a string comparison.
+   SUF    Make a suffix match on a string comparison.
+   MID    Make a substring match on a string comparison.
+   EXT    The substring match only applies to the file extension following a dot.
+          This is generally mostly useful for the ``URL:PATH`` part.
+   ====== ========================================================================
+
+.. note::
+    At most, one of ``[PRE]``, ``[SUF]``, ``[MID]``, or ``[EXT]`` may be
+    used at any time. They can however be used together with ``[NOCASE]`` and the
+    other flags.
 
 Operators
 ---------
@@ -871,6 +1097,29 @@ no facility to increment by other amounts, nor is it possible to initialize the
 counter with any value other than ``0``. Additionally, the counter will reset
 whenever |TS| is restarted.
 
+if
+~~
+::
+
+  if
+    <conditions>
+    <operators>
+  endif
+
+This is a pseudo-operator that enables nested conditional blocks within
+the operator section of a rule. While ``else`` and ``elif`` themselves
+cannot be directly nested, you can use ``if``/``endif`` blocks within any
+operator section (including inside ``else`` or ``elif`` blocks) to create
+arbitrary nesting depth for complex conditional logic.
+
+The ``if`` operator must be preceded by conditions and followed by at
+least one condition or operator. Each ``if`` must have a matching
+``endif`` to close the block. Within an ``if``/``endif`` block, you can
+use regular conditions, operators, and even ``else`` and ``elif`` clauses.
+
+For detailed usage and examples, see `Nested Conditionals with if/endif`_
+in the `Advanced Conditionals`_ section.
+
 no-op
 ~~~~~
 ::
@@ -922,6 +1171,12 @@ run-plugin
 This allows to run an existing remap plugin, conditionally, from within a
 header rewrite rule.
 
+.. note::
+    ``<plugin-argument>`` is fixed when the rule is loaded (or reloaded);
+    it behaves the same as a plugin argument in ``remap.config``. It is
+    not re-evaluated per request, so variable interpolation (e.g.
+    ``%{HEADER:bar}``) does not work here.
+
 set-body
 ~~~~~~~~
 ::
@@ -957,17 +1212,19 @@ Will call ``<URL>`` (see URL in `URL Parts`_) to retrieve a custom error respons
 and set the body with the result. Triggering this rule on an OK transaction will
 send a 500 status code to the client with the desired response. If this is triggered
 on any error status code, that original status code will be sent to the client.
-**Note**: This config should only be set using READ_RESPONSE_HDR_HOOK
 
-An example config would look like
+.. note::
+    This config should only be set using READ_RESPONSE_HDR_HOOK
+
+An example config would look like::
 
    cond %{READ_RESPONSE_HDR_HOOK}
-   set-body-from http://www.example.com/second
+      set-body-from http://www.example.com/second
 
 Where ``http://www.example.com/second`` is the destination to retrieve the custom response from.
 This can be enabled per-mapping or globally.
 Ensure there is a remap rule for the second endpoint as well!
-An example remap config would look like
+An example remap config would look like::
 
    map /first http://www.example.com/first @plugin=header_rewrite.so @pparam=cond1.conf
    map /second http://www.example.com/second
@@ -1017,8 +1274,9 @@ the appropriate logs even when the debug tag has not been enabled. For
 additional information on |TS| debugging statements, refer to
 :ref:`developer-debug-tags` in the developer's documentation.
 
-**Note**: This operator is deprecated, use the `set-http-cntl` operator instead,
-with the ``TXN_DEBUG`` control.
+.. note::
+    This operator is deprecated, use the `set-http-cntl`_ operator instead,
+    with the ``TXN_DEBUG`` control.
 
 set-destination
 ~~~~~~~~~~~~~~~
@@ -1044,6 +1302,18 @@ if necessary.
 
 The header's ``<value>`` may be a literal string, or take advantage of
 `String concatenations`_ to calculate a dynamic value for the header.
+
+set-next-hop-strategy
+~~~~~~~~~~~~~~~~~~~~~
+::
+
+  set-next-hop-strategy <name>
+
+Replaces/Sets the current next hop parent selection strategy with
+the matching strategy specified in `strategies.yaml`
+
+Setting to "null" removes the current strategy which will fall back
+to other methods (ie: parent.config or remap to url).
 
 set-redirect
 ~~~~~~~~~~~~
@@ -1091,6 +1361,42 @@ The ``<value>`` is an unsigned 16-bit integer as well, 0-65535. It can also
 be a condition, in which case thevalue of the condition is used. The index,
 0, is always required eventhough there is only one 16-bit integer state variable.
 
+set-session-flag
+~~~~~~~~~~~~~~~~
+::
+
+  set-session-flag <n> <value>
+
+This operator allows you to set the state of a session-scoped flag. The ``<n>``
+is the number of the flag, from 0 to 15. The ``<value>`` is either ``true`` or
+``false``, turning the flag on or off. Unlike ``set-state-flag``, session flags
+persist across all transactions on the same client connection.
+
+set-session-int8
+~~~~~~~~~~~~~~~~
+::
+
+   set-session-int8 <n> <value>
+
+This operator allows you to set the state of a session-scoped 8-bit unsigned
+integer. The ``<n>`` is the number of the integer, from 0 to 3. The ``<value>``
+is an unsigned 8-bit integer, 0-255. It can also be a condition, in which case
+the value of the condition is used. Session integers persist across all
+transactions on the same client connection.
+
+set-session-int16
+~~~~~~~~~~~~~~~~~
+::
+
+   set-session-int16 0 <value>
+
+This operator allows you to set the state of a session-scoped 16-bit unsigned
+integer. The ``<value>`` is an unsigned 16-bit integer, 0-65535. It can also
+be a condition, in which case the value of the condition is used. The index,
+0, is always required even though there is only one 16-bit session integer
+state variable. Session integers persist across all transactions on the same
+client connection.
+
 set-status
 ~~~~~~~~~~
 ::
@@ -1133,8 +1439,9 @@ When invoked, and when ``<value>`` is any of ``1``, ``true``, or ``TRUE``, this
 operator causes |TS| to abort further request remapping. Any other value and
 the operator will effectively be a no-op.
 
-**Note**: This operator is deprecated, use the `set-http-cntl` operator instead,
-with the ``SKIP_REMAP`` control.
+.. note::
+    This operator is deprecated, use the `set-http-cntl`_ operator instead,
+    with the ``SKIP_REMAP`` control.
 
 set-cookie
 ~~~~~~~~~~
@@ -1144,6 +1451,8 @@ set-cookie
 
 Replaces the value of cookie ``<name>`` with ``<value>``, creating the cookie
 if necessary.
+
+.. _admin-plugins-header-rewrite-set-http-cntl:
 
 set-http-cntl
 ~~~~~~~~~~~~~
@@ -1166,6 +1475,8 @@ SERVER_NO_STORE  Don't allow the response to be written to cache (default: ``off
 TXN_DEBUG        Enable transaction debugging (default: ``off``)
 SKIP_REMAP       Don't require a remap match for the transaction (default: ``off``)
 ================ ====================================================================
+
+.. _admin-plugins-header-rewrite-plugin-cntl:
 
 set-plugin-cntl
 ~~~~~~~~~~~~~~~
@@ -1197,6 +1508,32 @@ If ``PROXY`` is set, and PROXY protocol is used, the source IP address provided 
 
 .. note::
     The conditions return an empty string if the source is set to ``PROXY`` but PROXY protocol header does not present.
+
+set-effective-address
+~~~~~~~~~~~~~~~~~~~~~
+::
+
+  set-effective-address <address>
+
+This operator allows you to set client's effective address for a transaction. The address will be used on other conditions and
+operators that use client's IP address.
+
+.. note::
+    This operator also changes `INBOUND_IP_SOURCE` to `PLUGIN` to make the address available for other conditions and operators.
+    See `set-plugin-cntl`_ for the detail.
+
+set-cc-alg
+~~~~~~~~~~
+::
+
+  set-cc-alg <value>
+
+This operator lets you set the congestion control algorithm for a particular transaction.
+This will only work if your os supports TCP_CONGESTION at the protocol level IPPROTO_TCP.
+Supported algorithms are operating system dependent. Common algorithms include reno and cubic.
+
+
+.......
 
 Operator Flags
 --------------
@@ -1242,6 +1579,8 @@ Old expansion variable   Condition variable to use with concatenations
 %<cquup>                 %{CLIENT-URL:PATH}
 ======================== ==========================================================================
 
+.. _admin-plugins-header-rewrite-url-parts:
+
 URL Parts
 ---------
 
@@ -1254,43 +1593,86 @@ parameters by writing it as::
 
 The URL part names which may be used for these conditions and actions are:
 
-.. code-block::
+.. graphviz::
+   :alt: URL Parts Diagram
+   :align: center
 
-  ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-  │                                          URL                                            │
-  ├─────────────────────────────────────────────────────────────────────────────────────────┤
-  │  https://docs.trafficserver.apache.org:443/en/latest/search.html?q=header_rewrite&...   │
-  │  ┬────   ┬──────────────────────────── ┬── ─┬─────────────────── ┬───────────────────   │
-  │  │       │                             │    │                    │                      │
-  │  SCHEME  HOST                          PORT PATH                 QUERY                  │
-  └─────────────────────────────────────────────────────────────────────────────────────────┘
+   digraph url_parts {
+     node [shape=none, fontname="Courier"];
 
-======== ======================================================================
-Part     Description and value for ``https://docs.trafficserver.apache.org/en/latest/search.html?q=header_rewrite``
-======== ======================================================================
-SCHEME   URL scheme in use (e.g. ``http`` and ``https``). ``Value`` = `https`
+     url_diagram [label=<
+       <TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0">
+         <TR><TD COLSPAN="9" ALIGN="CENTER" BGCOLOR="lightgray"><B>URL</B></TD></TR>
+         <TR>
+           <TD BORDER="0" BGCOLOR="lightyellow">https</TD>
+           <TD BORDER="0" BGCOLOR="lightyellow">://</TD>
+           <TD BORDER="0" BGCOLOR="lightyellow">docs.trafficserver.apache.org</TD>
+           <TD BORDER="0" BGCOLOR="lightyellow">:</TD>
+           <TD BORDER="0" BGCOLOR="lightyellow">443</TD>
+           <TD BORDER="0" BGCOLOR="lightyellow">/en/latest/search.html</TD>
+           <TD BORDER="0" BGCOLOR="lightyellow">?p=hrw&amp;v=1</TD>
+         </TR>
+         <TR>
+           <TD ALIGN="CENTER"><FONT POINT-SIZE="8">│</FONT></TD>
+           <TD BORDER="0"></TD>
+           <TD ALIGN="CENTER"><FONT POINT-SIZE="8">│</FONT></TD>
+           <TD BORDER="0"></TD>
+           <TD ALIGN="CENTER"><FONT POINT-SIZE="8">│</FONT></TD>
+           <TD ALIGN="CENTER"><FONT POINT-SIZE="8">│</FONT></TD>
+           <TD ALIGN="CENTER"><FONT POINT-SIZE="8">│</FONT></TD>
+         </TR>
+         <TR>
+           <TD ALIGN="CENTER" BGCOLOR="lightblue">SCHEME</TD>
+           <TD BORDER="0"></TD>
+           <TD ALIGN="CENTER" BGCOLOR="palegreen">HOST</TD>
+           <TD BORDER="0"></TD>
+           <TD ALIGN="CENTER" BGCOLOR="lightcyan">PORT</TD>
+           <TD ALIGN="CENTER" BGCOLOR="wheat">PATH</TD>
+           <TD ALIGN="CENTER" BGCOLOR="lavender">QUERY</TD>
+         </TR>
+       </TABLE>
+     >];
+   }
 
-HOST     Full hostname. ``Value`` = `docs.trafficserver.apache.org`
+.. table:: URL Part Descriptions
+   :widths: 10 90
 
-PORT     Port number. (Regardless if directly specified in the URL). ``Value`` = `443`
+   ========== ======================================================================
+   Part       Description and value for the URL above
+   ========== ======================================================================
+   SCHEME     URL scheme in use (e.g. ``http`` and ``https``). ``Value`` = `https`
 
-PATH     URL substring beginning with (but not including) the first ``/`` after
-         the hostname up to, but not including, the query string. **Note**: previous
-         versions of ATS had a `%{PATH}` directive, this will no longer work. Instead,
-         you want to use `%{CLIENT-URL:PATH}`. ``Value`` = `en/latest/search.html`
+   HOST       Full hostname. ``Value`` = `docs.trafficserver.apache.org`
 
-QUERY    URL substring from the ``?``, signifying the beginning of the query
-         parameters, until the end of the URL. Empty string if there were no
-         query parameters. ``Value`` = `  `
+   PORT       Port number. (Regardless if directly specified in the URL). ``Value`` = `443`
 
-URL      The complete URL.  ``Value`` = `https://docs.trafficserver.apache.org/en/latest/search.html?q=header_rewrite`
-======== ======================================================================
+   PATH       URL substring beginning with (but not including) the first ``/`` after
+              the hostname up to, but not including, the query string. **Note**: previous
+              versions of ATS had a `%{PATH}` directive, this will no longer work. Instead,
+              you want to use `%{CLIENT-URL:PATH}`. ``Value`` = `en/latest/search.html`
+
+   QUERY      URL substring from the ``?``, signifying the beginning of the query
+              parameters, until the end of the URL. Empty string if there were no
+              query parameters. ``Value`` = `p=hrw&v=1`
+
+              A specific query parameter value can be extracted using the sub-key
+              syntax ``QUERY:<param_name>``. For example, ``%{CLIENT-URL:QUERY:p}``
+              would return ``hrw`` for the URL above. If there are duplicate query
+              parameter names, the first value listed wins.
+
+              .. note::
+                 Query parameter names and values are matched as-is without URL
+                 decoding. For example, ``%{CLIENT-URL:QUERY:my%20param}`` matches
+                 the literal parameter name ``my%20param``, not ``my param``.
+
+   URL        The complete URL.  ``Value`` = `https://docs.trafficserver.apache.org/...`
+   ========== ======================================================================
 
 As another example, a remap rule might use the `set-destination`_ operator to
 change just the hostname via::
 
   cond %{HEADER:X-Mobile} = "foo"
-  set-destination HOST foo.mobile.bar.com [L]
+     set-destination HOST foo.mobile.bar.com
 
 Requests vs. Responses
 ======================
@@ -1302,6 +1684,8 @@ tell which is which, and how do you indicate to |TS| that the condition is
 specifically and exclusively for a request header or just for a response
 header? And how do you ensure that a header rewrite occurs against a request
 before it is proxied?
+
+.. _hook_conditions:
 
 Hook Conditions
 ---------------
@@ -1496,8 +1880,8 @@ by setting the hook context and then removing the cookie and basic
 authentication headers. ::
 
    cond %{READ_RESPONSE_HDR_HOOK}
-   rm-header Set-Cookie
-   rm-header WWW-Authenticate
+     rm-header Set-Cookie
+     rm-header WWW-Authenticate
 
 Count Teapots
 -------------
@@ -1505,8 +1889,9 @@ Count Teapots
 Maintains a counter statistic, which is incremented every time an origin server
 has decided to be funny by returning HTTP 418::
 
+   cond %{READ_RESPONSE_HDR_HOOK}
    cond %{STATUS} =418
-   counter plugin.header_rewrite.teapots
+     counter plugin.header_rewrite.teapots
 
 Normalize Statuses
 ------------------
@@ -1519,7 +1904,7 @@ the origin server with ``404``::
    cond %{SEND_RESPONSE_HDR_HOOK}
    cond %{STATUS} >399
    cond %{STATUS} <500
-   set-status 404
+     set-status 404
 
 Remove Cache Control to Origins
 -------------------------------
@@ -1528,8 +1913,8 @@ Removes cache control related headers from requests before sending them to an
 origin server::
 
    cond %{SEND_REQUEST_HDR_HOOK}
-   rm-header Cache-Control
-   rm-header Pragma
+     rm-header Cache-Control
+     rm-header Pragma
 
 Enable Debugging Per-Request
 ----------------------------
@@ -1539,7 +1924,7 @@ header is present in the client request::
 
    cond %{READ_REQUEST_HDR_HOOK}
    cond %{CLIENT-HEADER:X-Debug} =supersekret
-   set-debug
+      set-http-cntl TXN_DEBUG on
 
 Remove Internal Headers
 -----------------------
@@ -1548,8 +1933,8 @@ Removes special internal/development headers from origin responses, unless the
 client request included a special debug header::
 
    cond %{CLIENT-HEADER:X-Debug} =keep [NOT]
-   rm-header X-Debug-Foo
-   rm-header X-Debug-Bar
+      rm-header X-Debug-Foo
+      rm-header X-Debug-Bar
 
 Return Original Method in Response Header
 -----------------------------------------
@@ -1558,7 +1943,7 @@ This rule copies the original HTTP method that was used by the client into a
 custom response header::
 
    cond %{SEND_RESPONSE_HDR_HOOK}
-   set-header X-Original-Method %{METHOD}
+      set-header X-Original-Method %{METHOD}
 
 Useless Example From Purpose
 ----------------------------
@@ -1566,26 +1951,27 @@ Useless Example From Purpose
 Even that useless example from `Purpose`_ in the beginning of this document is
 possible to accomplish::
 
+   cond %{READ_RESPONSE_HDR_HOOK}
    cond %{INBOUND:LOCAL-PORT} =8090
    cond %{METHOD} =HEAD
    cond %{CLIENT-HEADER:Accept-Language} /es-py/ [NOT]
    cond %{STATUS} =304 [OR]
    cond %{RANDOM:500} >290
-   set-status 403
+      set-status 403
 
-Add Cache Control Headers Based on Origin Path
-----------------------------------------------
+Add Cache Control Headers Based on URL Path
+-------------------------------------------
 
-This rule adds cache control headers to CDN responses based matching the origin
+This rule adds cache control headers to CDN responses based matching the
 path.  One provides a max age and the other provides a "no-cache" statement to
 two different file paths. ::
 
    cond %{SEND_RESPONSE_HDR_HOOK}
    cond %{CLIENT-URL:PATH} /examplepath1/
-   add-header Cache-Control "max-age=3600" [L]
+      add-header Cache-Control "max-age=3600"
    cond %{SEND_RESPONSE_HDR_HOOK}
    cond %{CLIENT-URL:PATH} /examplepath2\/examplepath3\/.*/
-   add-header Cache-Control "no-cache" [L]
+      add-header Cache-Control "no-cache"
 
 Redirect when the Origin Server Times Out
 -----------------------------------------
@@ -1596,7 +1982,7 @@ Query string when the Origin server times out or the connection is refused::
    cond %{SEND_RESPONSE_HDR_HOOK}
    cond %{STATUS} =502 [OR]
    cond %{STATUS} =504
-   set-redirect 302 http://different_origin.example.com/%{CLIENT-URL:PATH} [QSA]
+      set-redirect 302 http://different_origin.example.com/%{CLIENT-URL:PATH} [QSA]
 
 Check for existence of a header
 -------------------------------
@@ -1608,7 +1994,16 @@ already set to some value, and the status code is a 2xx::
    cond %{HEADER:Cache-Control} ="" [AND]
    cond %{STATUS} >199 [AND]
    cond %{STATUS} <300
-   set-header Cache-Control "max-age=600, public"
+      set-header Cache-Control "max-age=600, public"
+
+Add a response header for certain status codes
+----------------------------------------------
+
+This rule will set a header ``X-Redirect-Status`` but only for a set of status codes::
+
+   cond %{SEND_RESPONSE_HDR_HOOK} [AND]
+   cond %{STATUS} (301,302,307,308)
+      set-header X-Redirect-Status %{STATUS}
 
 Add HSTS
 --------
@@ -1617,8 +2012,8 @@ Add the HTTP Strict Transport Security (HSTS) header if it does not exist and th
 
    cond %{READ_RESPONSE_HDR_HOOK} [AND]
    cond %{HEADER:Strict-Transport-Security} ="" [AND]
-   cond %{INBOUND:TLS} /./
-   set-header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+   cond %{INBOUND:TLS} ="" [NOT]
+      set-header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 
 This is mostly used by being attached to a remap rule that maps to a host known to support TLS. If
 the parallel `OUTBOUND` supported is added then this could be done by checking for inbound TLS both
@@ -1637,7 +2032,7 @@ configuration. ::
 
    cond %{SEND_RESPONSE_HDR_HOOK}
    cond %{ACCESS:/path/to/the/healthcheck/file.txt}    [NOT,OR]
-   set-header Connection "close"
+      set-header Connection "close"
 
 Use Internal header to pass data
 --------------------------------
@@ -1647,7 +2042,7 @@ this to pass data to different |TS| systems. For instance, a series of remap rul
 could each be tagged with a consistent name to make finding logs easier. ::
 
    cond %{REMAP_PSEUDO_HOOK}
-   set-header @PropertyName "someproperty"
+      set-header @PropertyName "someproperty"
 
 (Then in :file:`logging.yaml`, log ``%<{@PropertyName}cqh>``)
 
@@ -1662,17 +2057,17 @@ Remove Client Query Parameters
 The following ruleset removes any query parameters set by the client. ::
 
    cond %{REMAP_PSEUDO_HOOK}
-   rm-destination QUERY
+      rm-destination QUERY
 
 Remove only a few select query parameters::
 
    cond %{REMAP_PSEUDO_HOOK}
-   rm-destination QUERY foo,bar
+      rm-destination QUERY foo,bar
 
 Keep only a few select query parameters -- removing the rest::
 
    cond %{REMAP_PSEUDO_HOOK}
-   rm-destination QUERY foo,bar [I]
+      rm-destination QUERY foo,bar [I]
 
 Mimic X-Debug Plugin's X-Cache Header
 -------------------------------------
@@ -1682,11 +2077,11 @@ the ``CACHE`` condition results to a header. ::
 
    cond %{SEND_RESPONSE_HDR_HOOK} [AND]
    cond %{HEADER:All-Cache} ="" [NOT]
-   set-header All-Cache "%{HEADER:All-Cache}, %{CACHE}"
+      set-header All-Cache "%{HEADER:All-Cache}, %{CACHE}"
 
    cond %{SEND_RESPONSE_HDR_HOOK} [AND]
    cond %{HEADER:All-Cache} =""
-   set-header All-Cache %{CACHE}
+      set-header All-Cache %{CACHE}
 
 Add Identifier from Server with Data
 ------------------------------------
@@ -1698,7 +2093,7 @@ the client where the requested data was served from. ::
    cond %{SEND_RESPONSE_HDR_HOOK} [AND]
    cond %{HEADER:ATS-SRVR-UUID} ="" [OR]
    cond %{CACHE} ="hit-fresh"
-   set-header ATS-SRVR-UUID %{ID:UNIQUE}
+      set-header ATS-SRVR-UUID %{ID:UNIQUE}
 
 Apply rate limiting for some select requests
 --------------------------------------------
@@ -1708,7 +2103,7 @@ limiting to the request. ::
 
    cond %{REMAP_PSEUDO_HOOK} [AND]
    cond %{CLIENT-HEADER:Some-Special-Header} ="yes"
-   run-plugin rate_limit.so "--limit=300 --error=429"
+      run-plugin rate_limit.so "--limit=300 --error=429"
 
 Check the ``PATH`` file extension
 ---------------------------------
@@ -1741,3 +2136,17 @@ Those will pick the address provided by PROXY protocol, instead of the peer's ad
 
    cond %{SEND_RESPONSE_HDR_HOOK}
       set-header real-ip %{INBOUND:REMOTE-ADDR}
+
+Route Based on Query Parameter Value
+------------------------------------
+
+This rule extracts a specific query parameter value and uses it to set a custom
+header or make routing decisions. The ``QUERY:<param_name>`` sub-key syntax
+allows extracting individual query parameter values::
+
+   cond %{REMAP_PSEUDO_HOOK} [AND]
+   cond %{CLIENT-URL:QUERY:version} ="v2"
+      set-destination HOST api-v2.example.com
+
+   cond %{SEND_RESPONSE_HDR_HOOK}
+      set-header X-API-Version %{CLIENT-URL:QUERY:version}

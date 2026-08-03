@@ -23,9 +23,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "proxy/PreTransactionLogData.h"
+#include "proxy/NonHttpSmLogData.h"
 #include "proxy/logging/LogAccess.h"
 #include "proxy/logging/TransactionLogData.h"
+#include "tscore/ink_align.h"
 #include "tscore/ink_inet.h"
 
 #include <string_view>
@@ -54,9 +55,9 @@ initialize_headers_once()
 void
 add_header_field(HTTPHdr &hdr, std::string_view name, std::string_view value)
 {
-  MIMEField *field = hdr.field_create(name.data(), static_cast<int>(name.size()));
+  MIMEField *field = hdr.field_create(name);
   REQUIRE(field != nullptr);
-  field->value_set(hdr.m_heap, hdr.m_mime, value.data(), static_cast<int>(value.size()));
+  field->value_set(hdr.m_heap, hdr.m_mime, value);
   hdr.field_attach(field);
 }
 
@@ -101,18 +102,18 @@ set_socket_address(IpEndpoint &ep, std::string_view text)
 }
 
 void
-populate_pre_transaction_data(PreTransactionLogData &data, std::string_view method, std::string_view scheme,
-                              std::string_view authority, std::string_view path)
+populate_non_http_sm_data(NonHttpSmLogData &data, std::string_view method, std::string_view scheme, std::string_view authority,
+                          std::string_view path)
 {
   initialize_headers_once();
 
   auto *heap = new_HdrHeap(HdrHeap::DEFAULT_SIZE + 64);
-  data.owned_client_request.create(HTTP_TYPE_REQUEST, HTTP_2_0, heap);
-  data.owned_client_request.method_set(method.data(), static_cast<int>(method.size()));
+  data.owned_client_request.create(HTTPType::REQUEST, HTTP_2_0, heap);
+  data.owned_client_request.method_set(method);
   data.m_client_connection_is_ssl = true;
-  data.m_log_code                 = SQUID_LOG_ERR_INVALID_REQ;
+  data.m_log_code                 = SquidLogCode::ERR_INVALID_REQ;
   data.m_hit_miss_code            = SQUID_MISS_NONE;
-  data.m_hier_code                = SQUID_HIER_NONE;
+  data.m_hier_code                = SquidHierarchyCode::NONE;
   data.m_server_transact_count    = 0;
   data.owned_client_protocol_str  = "http/2";
   data.owned_method.assign(method.data(), method.size());
@@ -164,10 +165,10 @@ marshal_int_value(Marshal marshal)
 }
 } // namespace
 
-TEST_CASE("LogAccess pre-transaction CONNECT fields", "[LogAccess]")
+TEST_CASE("LogAccess non-HttpSM CONNECT fields", "[LogAccess]")
 {
-  PreTransactionLogData data;
-  populate_pre_transaction_data(data, "CONNECT", ""sv, "example.com:443", ""sv);
+  NonHttpSmLogData data;
+  populate_non_http_sm_data(data, "CONNECT", ""sv, "example.com:443", ""sv);
   TransactionLogData log_data(data);
   LogAccess          access(log_data);
 
@@ -177,7 +178,7 @@ TEST_CASE("LogAccess pre-transaction CONNECT fields", "[LogAccess]")
   CHECK(marshal_string([&](char *buf) { return access.marshal_client_req_protocol_version(buf); }) == "http/2");
   CHECK(marshal_string([&](char *buf) { return access.marshal_client_req_url(buf); }) == "example.com:443");
   CHECK(marshal_int_value([&](char *buf) { return access.marshal_cache_result_code(buf); }) ==
-        static_cast<int64_t>(SQUID_LOG_ERR_INVALID_REQ));
+        static_cast<int64_t>(SquidLogCode::ERR_INVALID_REQ));
   CHECK(marshal_int_value([&](char *buf) { return access.marshal_server_transact_count(buf); }) == 0);
 
   char user_agent[] = "User-Agent";
@@ -187,8 +188,8 @@ TEST_CASE("LogAccess pre-transaction CONNECT fields", "[LogAccess]")
 
 TEST_CASE("LogAccess malformed CONNECT without authority falls back to path", "[LogAccess]")
 {
-  PreTransactionLogData data;
-  populate_pre_transaction_data(data, "CONNECT", "https"sv, ""sv, "/"sv);
+  NonHttpSmLogData data;
+  populate_non_http_sm_data(data, "CONNECT", "https"sv, ""sv, "/"sv);
   TransactionLogData log_data(data);
   LogAccess          access(log_data);
 
@@ -201,10 +202,10 @@ TEST_CASE("LogAccess malformed CONNECT without authority falls back to path", "[
   CHECK(marshal_int_value([&](char *buf) { return access.marshal_transfer_time_ms(buf); }) == 5);
 }
 
-TEST_CASE("LogAccess pre-transaction client host port is null-safe", "[LogAccess]")
+TEST_CASE("LogAccess non-HttpSM client host port is null-safe", "[LogAccess]")
 {
-  PreTransactionLogData data;
-  populate_pre_transaction_data(data, "GET", "https"sv, "example.com", "/client-port"sv);
+  NonHttpSmLogData data;
+  populate_non_http_sm_data(data, "GET", "https"sv, "example.com", "/client-port"sv);
   TransactionLogData log_data(data);
   LogAccess          access(log_data);
 
@@ -212,4 +213,25 @@ TEST_CASE("LogAccess pre-transaction client host port is null-safe", "[LogAccess
 
   CHECK(access.marshal_client_host_port(nullptr) == INK_MIN_ALIGN);
   CHECK(marshal_int_value([&](char *buf) { return access.marshal_client_host_port(buf); }) == 4321);
+}
+
+TEST_CASE("LogAccess unmarshal_http_version keeps the minor version", "[LogAccess]")
+{
+  auto render = [](int64_t major, int64_t minor) -> std::string {
+    char marshalled[2 * INK_MIN_ALIGN];
+    LogAccess::marshal_int(marshalled, major);
+    LogAccess::marshal_int(marshalled + INK_MIN_ALIGN, minor);
+
+    char  dest[64] = {};
+    char *src      = marshalled;
+    int   len      = LogAccess::unmarshal_http_version(&src, dest, sizeof(dest));
+    REQUIRE(len > 0);
+    return std::string(dest, len);
+  };
+
+  CHECK(render(1, 1) == "HTTP/1.1");
+  CHECK(render(1, 0) == "HTTP/1.0");
+  // known bug of `.0` suffix for HTTP/2 and HTTP/3
+  CHECK(render(2, 0) == "HTTP/2.0");
+  CHECK(render(3, 0) == "HTTP/3.0");
 }

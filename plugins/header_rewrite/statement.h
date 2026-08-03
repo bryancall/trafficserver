@@ -27,10 +27,18 @@
 #include <vector>
 
 #include "ts/ts.h"
+#include "tsutil/Metrics.h"
 
 #include "resources.h"
 #include "parser.h"
 #include "lulu.h"
+
+// Counters for the number of header_rewrite operators executed and conditions evaluated; the
+// bare hook invocation count cannot tell a small ruleset from a large one. Created once via
+// init_hrw_work_stats(); both are null until then, so increments are guarded.
+extern ts::Metrics::Counter::AtomicType *hrw_stat_operators;
+extern ts::Metrics::Counter::AtomicType *hrw_stat_conditions;
+void                                     init_hrw_work_stats();
 
 namespace header_rewrite_ns
 {
@@ -63,6 +71,7 @@ enum NextHopQualifiers {
   NEXT_HOP_NONE,
   NEXT_HOP_HOST,
   NEXT_HOP_PORT,
+  NEXT_HOP_STRATEGY,
 };
 
 // NOW data
@@ -192,6 +201,9 @@ public:
     if (need_txn_slot()) {
       _txn_slot = acquire_txn_slot();
     }
+    if (need_ssn_slot()) {
+      _ssn_slot = acquire_ssn_slot();
+    }
     if (need_txn_private_slot()) {
       _txn_private_slot = acquire_txn_private_slot();
     }
@@ -205,14 +217,16 @@ public:
     return _initialized;
   }
 
-  static int acquire_txn_slot();
-  static int acquire_txn_private_slot();
-
   void
   require_resources(const ResourceIDs ids)
   {
     _rsrc = static_cast<ResourceIDs>(_rsrc | ids);
   }
+
+  static int acquire_txn_slot();
+  static int acquire_txn_private_slot();
+  static int acquire_ssn_slot();
+  static int acquire_state_slot(TSUserArgType type);
 
 protected:
   virtual void initialize_hooks();
@@ -233,9 +247,58 @@ protected:
     return false;
   }
 
+  virtual bool
+  need_ssn_slot() const
+  {
+    return false;
+  }
+
+  // Scope-aware state accessors. A null handle (internal txns have no session)
+  // would trip a release assert in TSUserArg*, so treat it as unset.
+  uint64_t
+  _get_state_data(TSUserArgType scope, const Resources &res) const
+  {
+    if (!_check_state_handle(scope, res)) {
+      return 0;
+    }
+    if (scope == TS_USER_ARGS_SSN) {
+      return reinterpret_cast<uint64_t>(TSUserArgGet(res.state.ssnp, _ssn_slot));
+    }
+    return reinterpret_cast<uint64_t>(TSUserArgGet(res.state.txnp, _txn_slot));
+  }
+
+  void
+  _set_state_data(TSUserArgType scope, const Resources &res, uint64_t data) const
+  {
+    if (!_check_state_handle(scope, res)) {
+      return;
+    }
+    if (scope == TS_USER_ARGS_SSN) {
+      TSUserArgSet(res.state.ssnp, _ssn_slot, reinterpret_cast<void *>(data));
+    } else {
+      TSUserArgSet(res.state.txnp, _txn_slot, reinterpret_cast<void *>(data));
+    }
+  }
+
+  bool
+  _check_state_handle(TSUserArgType scope, const Resources &res) const
+  {
+    if (scope == TS_USER_ARGS_SSN) {
+      return res.state.ssnp != nullptr;
+    }
+    return res.state.txnp != nullptr;
+  }
+
+  static const char *
+  _scope_label(TSUserArgType scope)
+  {
+    return (scope == TS_USER_ARGS_SSN) ? "SESSION" : "STATE";
+  }
+
   Statement *_next             = nullptr; // Linked list
   int        _txn_slot         = -1;
   int        _txn_private_slot = -1;
+  int        _ssn_slot         = -1;
 
 private:
   ResourceIDs               _rsrc = RSRC_NONE;
@@ -257,8 +320,8 @@ union PrivateSlotData {
 enum { TIMEZONE_LOCAL, TIMEZONE_GMT };
 
 enum {
-  IP_SRC_PEER,  // Immediate connection
-  IP_SRC_PROXY, // PROXY protocl
+  IP_SRC_PEER,   // Immediate connection
+  IP_SRC_PROXY,  // PROXY protocl
+  IP_SRC_PLUGIN, // Plugin
   // IP_SRC_FORWARDED,  // Forwarded header field (TS core needs to support the header first. It can be done by a plugin as well.)
-  // IP_SRC_PLUGIN  // Plugin (Needs TS API to set and get a verified client IP address)
 };

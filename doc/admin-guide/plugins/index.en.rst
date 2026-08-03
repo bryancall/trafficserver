@@ -43,7 +43,7 @@ Stable plugins
 Plugins that are considered stable are installed by default in |TS| releases.
 
 .. toctree::
-   :hidden:
+   :maxdepth: 1
 
    AuthProxy <authproxy.en>
    Background Fetch <background_fetch.en>
@@ -162,9 +162,8 @@ Plugins that are considered experimental are located in the
 directory of the |TS| source tree. Experimental plugins can be compiled by passing the
 ``-DBUILD_EXPERIMENTAL_PLUGINS=ON``` variable to ``cmake`` command when building.
 
-
 .. toctree::
-   :hidden:
+   :maxdepth: 1
 
    Abuse Shield <abuse_shield.en>
    Access Control <access_control.en>
@@ -172,6 +171,7 @@ directory of the |TS| source tree. Experimental plugins can be compiled by passi
    Cache Fill <cache_fill.en>
    Certifier <certifier.en>
    Cert Reporting Tool <cert_reporting_tool.en>
+   Connection Exempt List <connection_exempt_list.en>
    Cookie Remap <cookie_remap.en>
    Filter Body <filter_body.en>
    GeoIP ACL <geoip_acl.en>
@@ -189,6 +189,7 @@ directory of the |TS| source tree. Experimental plugins can be compiled by passi
    Multiplexer <multiplexer.en>
    OpenTelemetry Tracer <otel_tracer.en>
    Rate Limit <rate_limit.en>
+   Real IP <realip.en>
    URI Signing <uri_signing.en>
    Legacy Signed URLs <url_sig.en>
    Slice <slice.en>
@@ -215,6 +216,10 @@ directory of the |TS| source tree. Experimental plugins can be compiled by passi
 :doc:`Cert Reporting Tool <cert_reporting_tool.en>`
    Examines and logs information on loaded certificates.
 
+:doc:`Connection Exempt List <connection_exempt_list.en>`
+   Provides a way for administrators to set
+   :ts:cv:`proxy.config.http.per_client.connection.exempt_list` via a YAML file.
+
 :doc:`Cookie Remap <cookie_remap.en>`
    Makes decisions on destinations based on cookies.
 
@@ -237,7 +242,7 @@ directory of the |TS| source tree. Experimental plugins can be compiled by passi
    Calculates JA4 Fingerprints for incoming TLS traffic.
 
 :doc:`JAx Fingerprint <jax_fingerprint.en>`
-   Calculates JA4+, JA3, and JAWS fingerprints for client identification.
+   Calculates JAx Fingerprints.
 
 :doc:`MaxMind ACL <maxmind_acl.en>`
    ACL based on the maxmind geo databases (GeoIP2 mmdb and libmaxminddb)
@@ -265,6 +270,9 @@ directory of the |TS| source tree. Experimental plugins can be compiled by passi
 
 :doc:`Rate Limit <rate_limit.en>`
    Simple transaction rate limiting.
+
+:doc:`Real IP <realip.en>`
+   Provides real client's IP address.
 
 :doc:`Remap Purge <remap_purge.en>`
    This remap plugin allows the administrator to easily setup remotely

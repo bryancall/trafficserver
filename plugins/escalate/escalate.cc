@@ -72,8 +72,8 @@ struct EscalationState {
   TSCont        cont;
   StatusMapType status_map;
   bool          use_pristine             = false;
-  bool          add_redirect_header      = true;
   bool          escalate_non_get_methods = false;
+  bool          add_redirect_header      = true;
 };
 
 // Little helper function, to update the Host portion of a URL, and stringify the result.

@@ -24,7 +24,8 @@
 #include "proxy/ParentConsistentHash.h"
 #include "proxy/ParentRoundRobin.h"
 #include "proxy/ControlMatcher.h"
-#include "iocore/eventsystem/ConfigProcessor.h"
+#include "mgmt/config/ConfigContextDiags.h"
+#include "mgmt/config/ConfigRegistry.h"
 #include "proxy/HostStatus.h"
 #include "proxy/hdrs/HTTP.h"
 #include "proxy/http/HttpTransact.h"
@@ -32,15 +33,19 @@
 #include "tscore/Regression.h"
 #include "tscore/Tokenizer.h"
 
+#include <string>
+#include <string_view>
+
+using namespace std::literals;
+
 #define MAX_SIMPLE_RETRIES             5
 #define MAX_UNAVAILABLE_SERVER_RETRIES 5
 
 using P_table = ControlMatcher<ParentRecord, ParentResult>;
 
 // Global Vars for Parent Selection
-static const char                         modulePrefix[]     = "[ParentSelection]";
-static ConfigUpdateHandler<ParentConfig> *parentConfigUpdate = nullptr;
-static int                                self_detect        = 2;
+static const char modulePrefix[] = "[ParentSelection]";
+static int        self_detect    = 2;
 
 // Config var names
 static const char *file_var      = "proxy.config.http.parent_proxy.file";
@@ -52,17 +57,32 @@ DbgCtl         ParentResult::dbg_ctl_parent_select{"parent_select"};
 static DbgCtl &dbg_ctl_parent_select{ParentResult::dbg_ctl_parent_select};
 static DbgCtl  dbg_ctl_parent_config{"parent_config"};
 
-//
-//  Config Callback Prototypes
-//
-enum ParentCB_t {
-  PARENT_FILE_CB,
-  PARENT_DEFAULT_CB,
-  PARENT_RETRY_CB,
-  PARENT_ENABLE_CB,
-  PARENT_THRESHOLD_CB,
-  PARENT_DNS_ONLY_CB,
-};
+ParentHashAlgorithm
+parseHashAlgorithm(std::string_view name)
+{
+  if (name == "siphash24") {
+    return ParentHashAlgorithm::SIPHASH24;
+  } else if (name == "siphash13") {
+    return ParentHashAlgorithm::SIPHASH13;
+  } else {
+    Warning("Unknown hash algorithm '%.*s', defaulting to siphash24", static_cast<int>(name.size()), name.data());
+    return ParentHashAlgorithm::SIPHASH24;
+  }
+}
+
+std::unique_ptr<ATSHash64>
+createHashInstance(ParentHashAlgorithm algo, uint64_t seed0, uint64_t seed1)
+{
+  switch (algo) {
+  case ParentHashAlgorithm::SIPHASH24:
+    return std::make_unique<ATSHash64Sip24>(seed0, seed1);
+  case ParentHashAlgorithm::SIPHASH13:
+    return std::make_unique<ATSHash64Sip13>(seed0, seed1);
+  default:
+    Warning("Unknown hash algorithm %d, using SipHash-2-4", static_cast<int>(algo));
+    return std::make_unique<ATSHash64Sip24>(seed0, seed1);
+  }
+}
 
 ParentSelectionPolicy::ParentSelectionPolicy()
 {
@@ -70,22 +90,20 @@ ParentSelectionPolicy::ParentSelectionPolicy()
   int32_t fail_threshold = 0;
 
   // Handle parent timeout
-  REC_ReadConfigInteger(retry_time, retry_var);
+  retry_time      = RecGetRecordInt(retry_var).value_or(0);
   ParentRetryTime = retry_time;
 
   // Handle the fail threshold
-  REC_ReadConfigInteger(fail_threshold, threshold_var);
-  FailThreshold = fail_threshold;
+  fail_threshold = RecGetRecordInt(threshold_var).value_or(0);
+  FailThreshold  = fail_threshold;
 }
 
 ParentConfigParams::ParentConfigParams(P_table *_parent_table) : parent_table(_parent_table), DefaultParent(nullptr), policy()
 {
-  char *default_val = nullptr;
-
   // Handle default parent
-  REC_ReadConfigStringAlloc(default_val, default_var);
+  auto           rec_str{RecGetRecordStringAlloc(default_var)};
+  ats_scoped_str default_val{ats_stringdup(rec_str)};
   DefaultParent = createDefaultParent(default_val);
-  ats_free(default_val);
 }
 
 ParentConfigParams::~ParentConfigParams()
@@ -113,7 +131,7 @@ ParentConfigParams::findParent(HttpRequestData *rdata, ParentResult *result, uns
   // Check to see if the parent was set through the
   //   api
   if (apiParentExists(rdata)) {
-    result->result       = PARENT_SPECIFIED;
+    result->result       = ParentResultType::SPECIFIED;
     result->hostname     = rdata->api_info->parent_proxy_name;
     result->port         = rdata->api_info->parent_proxy_port;
     result->rec          = extApiRecord;
@@ -139,8 +157,8 @@ ParentConfigParams::findParent(HttpRequestData *rdata, ParentResult *result, uns
     if (defaultPtr != nullptr) {
       rec = result->rec = defaultPtr;
     } else {
-      result->result = PARENT_DIRECT;
-      Dbg(dbg_ctl_parent_select, "Returning PARENT_DIRECT (no parents were found)");
+      result->result = ParentResultType::DIRECT;
+      Dbg(dbg_ctl_parent_select, "Returning ParentResultType::DIRECT (no parents were found)");
       return;
     }
   }
@@ -151,24 +169,24 @@ ParentConfigParams::findParent(HttpRequestData *rdata, ParentResult *result, uns
 
   if (dbg_ctl_parent_select.on()) {
     switch (result->result) {
-    case PARENT_UNDEFINED:
-      DbgPrint(dbg_ctl_parent_select, "PARENT_UNDEFINED");
-      DbgPrint(dbg_ctl_parent_select, "Result for %s was %s", result->url, ParentResultStr[result->result]);
+    case ParentResultType::UNDEFINED:
+      DbgPrint(dbg_ctl_parent_select, "ParentResultType::UNDEFINED");
+      DbgPrint(dbg_ctl_parent_select, "Result for %s was %s", result->url, ParentResultStr[static_cast<int>(result->result)]);
       break;
-    case PARENT_FAIL:
-      DbgPrint(dbg_ctl_parent_select, "PARENT_FAIL");
+    case ParentResultType::FAIL:
+      DbgPrint(dbg_ctl_parent_select, "ParentResultType::FAIL");
       break;
-    case PARENT_DIRECT:
-      DbgPrint(dbg_ctl_parent_select, "PARENT_DIRECT");
-      DbgPrint(dbg_ctl_parent_select, "Result for %s was %s", result->url, ParentResultStr[result->result]);
+    case ParentResultType::DIRECT:
+      DbgPrint(dbg_ctl_parent_select, "ParentResultType::DIRECT");
+      DbgPrint(dbg_ctl_parent_select, "Result for %s was %s", result->url, ParentResultStr[static_cast<int>(result->result)]);
       break;
-    case PARENT_SPECIFIED:
-      DbgPrint(dbg_ctl_parent_select, "PARENT_SPECIFIED");
+    case ParentResultType::SPECIFIED:
+      DbgPrint(dbg_ctl_parent_select, "ParentResultType::SPECIFIED");
       DbgPrint(dbg_ctl_parent_select, "Result for %s was parent %s:%d", result->url, result->hostname, result->port);
       break;
     default:
       // Handled here:
-      // PARENT_AGENT
+      // ParentResultType::AGENT
       break;
     }
   }
@@ -183,19 +201,20 @@ ParentConfigParams::nextParent(HttpRequestData *rdata, ParentResult *result, uns
 
   //  Make sure that we are being called back with a
   //   result structure with a parent
-  ink_assert(result->result == PARENT_SPECIFIED);
-  if (result->result != PARENT_SPECIFIED) {
-    result->result = PARENT_FAIL;
+  ink_assert(result->result == ParentResultType::SPECIFIED);
+  if (result->result != ParentResultType::SPECIFIED) {
+    result->result = ParentResultType::FAIL;
     return;
   }
   // If we were set through the API we currently have not failover
   //   so just return fail
   if (result->is_api_result()) {
-    Dbg(dbg_ctl_parent_select, "Retry result for %s was %s", rdata->get_host(), ParentResultStr[result->result]);
-    result->result = PARENT_FAIL;
+    Dbg(dbg_ctl_parent_select, "Retry result for %s was %s", rdata->get_host(), ParentResultStr[static_cast<int>(result->result)]);
+    result->result = ParentResultType::FAIL;
     return;
   }
-  Dbg(dbg_ctl_parent_select, "ParentConfigParams::nextParent(): result->r: %d, tablePtr: %p", result->result, tablePtr);
+  Dbg(dbg_ctl_parent_select, "ParentConfigParams::nextParent(): result->r: %d, tablePtr: %p", static_cast<int>(result->result),
+      tablePtr);
 
   // Find the next parent in the array
   Dbg(dbg_ctl_parent_select, "Calling selectParent() from nextParent");
@@ -205,24 +224,24 @@ ParentConfigParams::nextParent(HttpRequestData *rdata, ParentResult *result, uns
 
   if (dbg_ctl_parent_select.on()) {
     switch (result->result) {
-    case PARENT_UNDEFINED:
-      Dbg(dbg_ctl_parent_select, "PARENT_UNDEFINED");
-      Dbg(dbg_ctl_parent_select, "Retry result for %s was %s", host, ParentResultStr[result->result]);
+    case ParentResultType::UNDEFINED:
+      Dbg(dbg_ctl_parent_select, "ParentResultType::UNDEFINED");
+      Dbg(dbg_ctl_parent_select, "Retry result for %s was %s", host, ParentResultStr[static_cast<int>(result->result)]);
       break;
-    case PARENT_FAIL:
-      Dbg(dbg_ctl_parent_select, "PARENT_FAIL");
-      Dbg(dbg_ctl_parent_select, "Retry result for %s was %s", host, ParentResultStr[result->result]);
+    case ParentResultType::FAIL:
+      Dbg(dbg_ctl_parent_select, "ParentResultType::FAIL");
+      Dbg(dbg_ctl_parent_select, "Retry result for %s was %s", host, ParentResultStr[static_cast<int>(result->result)]);
       break;
-    case PARENT_DIRECT:
-      Dbg(dbg_ctl_parent_select, "PARENT_DIRECT");
-      Dbg(dbg_ctl_parent_select, "Retry result for %s was %s", host, ParentResultStr[result->result]);
+    case ParentResultType::DIRECT:
+      Dbg(dbg_ctl_parent_select, "ParentResultType::DIRECT");
+      Dbg(dbg_ctl_parent_select, "Retry result for %s was %s", host, ParentResultStr[static_cast<int>(result->result)]);
       break;
-    case PARENT_SPECIFIED:
+    case ParentResultType::SPECIFIED:
       Dbg(dbg_ctl_parent_select, "Retry result for %s was parent %s:%d", host, result->hostname, result->port);
       break;
     default:
       // Handled here:
-      // PARENT_AGENT
+      // ParentResultType::AGENT
       break;
     }
   }
@@ -270,33 +289,28 @@ int ParentConfig::m_id = 0;
 void
 ParentConfig::startup()
 {
-  parentConfigUpdate = new ConfigUpdateHandler<ParentConfig>();
+  config::ConfigRegistry::Get_Instance().register_config(
+    "parent_proxy",                                            // registry key
+    ts::filename::PARENT,                                      // default filename
+    file_var,                                                  // record holding the filename
+    [](ConfigContext ctx) { ParentConfig::reconfigure(ctx); }, // reload handler
+    config::ConfigSource::FileOnly,                            // file-based only
+    {file_var, default_var, retry_var, threshold_var});        // trigger records
 
   // Load the initial configuration
   reconfigure();
-
-  // Setup the callbacks for reconfiuration
-  //   parent table
-  parentConfigUpdate->attach(file_var);
-  //   default parent
-  parentConfigUpdate->attach(default_var);
-  //   Retry time
-  parentConfigUpdate->attach(retry_var);
-  //   Fail Threshold
-  parentConfigUpdate->attach(threshold_var);
 }
 
 void
-ParentConfig::reconfigure()
+ParentConfig::reconfigure(ConfigContext ctx)
 {
-  Note("%s loading ...", ts::filename::PARENT);
-
-  ParentConfigParams *params = nullptr;
+  CfgLoadLog(ctx, DL_Note, "%s loading ...", ts::filename::PARENT);
 
   // Allocate parent table
-  P_table *pTable = new P_table(file_var, modulePrefix, &http_dest_tags);
-
-  params = new ParentConfigParams(pTable);
+  P_table *pTable =
+    new P_table(file_var, modulePrefix, &http_dest_tags,
+                ALLOW_HOST_TABLE | ALLOW_IP_TABLE | ALLOW_REGEX_TABLE | ALLOW_HOST_REGEX_TABLE | ALLOW_URL_TABLE, ctx);
+  ParentConfigParams *params = new ParentConfigParams(pTable);
   ink_assert(params != nullptr);
 
   m_id = configProcessor.set(m_id, params);
@@ -305,7 +319,7 @@ ParentConfig::reconfigure()
     ParentConfig::print();
   }
 
-  Note("%s finished loading", ts::filename::PARENT);
+  CfgLoadComplete(ctx, "%s finished loading", ts::filename::PARENT);
 }
 
 void
@@ -334,14 +348,14 @@ UnavailableServerResponseCodes::UnavailableServerResponseCodes(char *val)
 
   if (val == nullptr) {
     Warning("UnavailableServerResponseCodes - unavailable_server_retry_responses is null loading default 503 code.");
-    codes.push_back(HTTP_STATUS_SERVICE_UNAVAILABLE);
+    codes.push_back(static_cast<int>(HTTPStatus::SERVICE_UNAVAILABLE));
     return;
   }
   numTok = pTok.Initialize(val, SHARE_TOKS);
   if (numTok == 0) {
     c = atoi(val);
     if (c > 499 && c < 600) {
-      codes.push_back(HTTP_STATUS_SERVICE_UNAVAILABLE);
+      codes.push_back(static_cast<int>(HTTPStatus::SERVICE_UNAVAILABLE));
     }
   }
   for (int i = 0; i < numTok; i++) {
@@ -363,14 +377,14 @@ SimpleRetryResponseCodes::SimpleRetryResponseCodes(char *val)
 
   if (val == nullptr) {
     Warning("SimpleRetryResponseCodes - simple_server_retry_responses is null loading default 404 code.");
-    codes.push_back(HTTP_STATUS_NOT_FOUND);
+    codes.push_back(static_cast<int>(HTTPStatus::NOT_FOUND));
     return;
   }
   numTok = pTok.Initialize(val, SHARE_TOKS);
   if (numTok == 0) {
     c = atoi(val);
     if (c > 399 && c < 600) {
-      codes.push_back(HTTP_STATUS_NOT_FOUND);
+      codes.push_back(static_cast<int>(HTTPStatus::NOT_FOUND));
     }
   }
   for (int i = 0; i < numTok; i++) {
@@ -538,6 +552,11 @@ ParentRecord::ProcessParents(char *val, bool isPrimary)
       errPtr = "Parent string is empty";
       goto MERROR;
     }
+    if (tmp3 && strlen(tmp3 + 1) > MAXDNAME) {
+      errPtr = "Parent hash string is too long";
+      goto MERROR;
+    }
+
     // Update the pRecords
     if (isPrimary) {
       memcpy(this->parents[i].hostname, current, tmp - current);
@@ -621,7 +640,7 @@ ParentRecord::DefaultInit(char *val)
     ats_free(errBuf);
     return false;
   } else {
-    ParentRR_t round_robin = P_NO_ROUND_ROBIN;
+    ParentRR_t round_robin = ParentRR_t::NO_ROUND_ROBIN;
     Dbg(dbg_ctl_parent_select, "allocating ParentRoundRobin() lookup strategy.");
     selection_strategy = new ParentRoundRobin(this, round_robin);
     return true;
@@ -646,15 +665,30 @@ ParentRecord::Init(matcher_line *line_info)
   char       *val;
   char        parent_buf[16384] = {0};
   bool        used              = false;
-  ParentRR_t  round_robin       = P_NO_ROUND_ROBIN;
+  ParentRR_t  round_robin       = ParentRR_t::NO_ROUND_ROBIN;
   char        buf[128];
-  RecInt      rec_self_detect = 2;
 
   this->line_num = line_info->line_num;
   this->scheme   = nullptr;
 
-  if (RecGetRecordInt("proxy.config.http.parent_proxy.self_detect", &rec_self_detect) == REC_ERR_OKAY) {
-    self_detect = static_cast<int>(rec_self_detect);
+  if (auto rec_self_detect{RecGetRecordInt("proxy.config.http.parent_proxy.self_detect")}; rec_self_detect) {
+    self_detect = static_cast<int>(rec_self_detect.value());
+  }
+
+  if (auto rec_hash_algo{RecGetRecordStringAlloc("proxy.config.http.parent_proxy.consistent_hash_algorithm")}; rec_hash_algo) {
+    consistent_hash_algorithm = parseHashAlgorithm(rec_hash_algo.value());
+  }
+
+  if (auto rec_hash_seed0{RecGetRecordInt("proxy.config.http.parent_proxy.consistent_hash_seed0")}; rec_hash_seed0) {
+    consistent_hash_seed0 = static_cast<uint64_t>(rec_hash_seed0.value());
+  }
+
+  if (auto rec_hash_seed1{RecGetRecordInt("proxy.config.http.parent_proxy.consistent_hash_seed1")}; rec_hash_seed1) {
+    consistent_hash_seed1 = static_cast<uint64_t>(rec_hash_seed1.value());
+  }
+
+  if (auto rec_hash_replicas{RecGetRecordInt("proxy.config.http.parent_proxy.consistent_hash_replicas")}; rec_hash_replicas) {
+    consistent_hash_replicas = static_cast<int>(rec_hash_replicas.value());
   }
 
   for (int i = 0; i < MATCHER_MAX_TOKENS; i++) {
@@ -668,17 +702,17 @@ ParentRecord::Init(matcher_line *line_info)
 
     if (strcasecmp(label, "round_robin") == 0) {
       if (strcasecmp(val, "true") == 0) {
-        round_robin = P_HASH_ROUND_ROBIN;
+        round_robin = ParentRR_t::HASH_ROUND_ROBIN;
       } else if (strcasecmp(val, "strict") == 0) {
-        round_robin = P_STRICT_ROUND_ROBIN;
+        round_robin = ParentRR_t::STRICT_ROUND_ROBIN;
       } else if (strcasecmp(val, "false") == 0) {
-        round_robin = P_NO_ROUND_ROBIN;
+        round_robin = ParentRR_t::NO_ROUND_ROBIN;
       } else if (strcasecmp(val, "consistent_hash") == 0) {
-        round_robin = P_CONSISTENT_HASH;
+        round_robin = ParentRR_t::CONSISTENT_HASH;
       } else if (strcasecmp(val, "latched") == 0) {
-        round_robin = P_LATCHED_ROUND_ROBIN;
+        round_robin = ParentRR_t::LATCHED_ROUND_ROBIN;
       } else {
-        round_robin = P_NO_ROUND_ROBIN;
+        round_robin = ParentRR_t::NO_ROUND_ROBIN;
         errPtr      = "invalid argument to round_robin directive";
       }
       used = true;
@@ -718,11 +752,11 @@ ParentRecord::Init(matcher_line *line_info)
       used = true;
     } else if (strcasecmp(label, "parent_retry") == 0) {
       if (strcasecmp(val, "simple_retry") == 0) {
-        parent_retry = PARENT_RETRY_SIMPLE;
+        parent_retry = ParentRetry_t::SIMPLE;
       } else if (strcasecmp(val, "unavailable_server_retry") == 0) {
-        parent_retry = PARENT_RETRY_UNAVAILABLE_SERVER;
+        parent_retry = ParentRetry_t::UNAVAILABLE_SERVER;
       } else if (strcasecmp(val, "both") == 0) {
-        parent_retry = PARENT_RETRY_BOTH;
+        parent_retry = ParentRetry_t::BOTH;
       } else {
         errPtr = "invalid argument to parent_retry directive.";
       }
@@ -764,6 +798,30 @@ ParentRecord::Init(matcher_line *line_info)
         ignore_self_detect = false;
       }
       used = true;
+    } else if (strcasecmp(label, "host_override") == 0) {
+      if (strcasecmp(val, "true") == 0) {
+        host_override = true;
+      } else {
+        host_override = false;
+      }
+      used = true;
+    } else if (strcasecmp(label, "hash_algorithm") == 0) {
+      consistent_hash_algorithm = parseHashAlgorithm(val);
+      used                      = true;
+    } else if (strcasecmp(label, "hash_seed0") == 0) {
+      consistent_hash_seed0 = static_cast<uint64_t>(strtoull(val, nullptr, 10));
+      used                  = true;
+    } else if (strcasecmp(label, "hash_seed1") == 0) {
+      consistent_hash_seed1 = static_cast<uint64_t>(strtoull(val, nullptr, 10));
+      used                  = true;
+    } else if (strcasecmp(label, "hash_replicas") == 0) {
+      int v = atoi(val);
+      if (v > 0) {
+        consistent_hash_replicas = v;
+        used                     = true;
+      } else {
+        errPtr = "invalid argument to hash_replicas directive. Argument must be greater than 0.";
+      }
     }
     // Report errors generated by ProcessParents();
     if (errPtr != nullptr) {
@@ -778,24 +836,25 @@ ParentRecord::Init(matcher_line *line_info)
   }
 
   // delete unavailable_server_retry_responses if unavailable_server_retry is not enabled.
-  if (unavailable_server_retry_responses != nullptr && !(parent_retry & PARENT_RETRY_UNAVAILABLE_SERVER)) {
+  if (unavailable_server_retry_responses != nullptr &&
+      (parent_retry != ParentRetry_t::UNAVAILABLE_SERVER && parent_retry != ParentRetry_t::BOTH)) {
     Warning("%s ignoring unavailable_server_retry_responses directive on line %d, as unavailable_server_retry is not enabled.",
             modulePrefix, line_num);
     delete unavailable_server_retry_responses;
     unavailable_server_retry_responses = nullptr;
-  } else if (unavailable_server_retry_responses == nullptr && parent_retry) {
+  } else if (unavailable_server_retry_responses == nullptr && parent_retry != ParentRetry_t::NONE) {
     // initialize UnavailableServerResponseCodes to the default value if unavailable_server_retry is enabled.
     Warning("%s initializing UnavailableServerResponseCodes on line %d to 503 default.", modulePrefix, line_num);
     unavailable_server_retry_responses = new UnavailableServerResponseCodes(nullptr);
   }
 
   // delete simple_server_retry_responses if simple_retry is not enabled.
-  if (simple_server_retry_responses != nullptr && !(parent_retry & PARENT_RETRY_SIMPLE)) {
+  if (simple_server_retry_responses != nullptr && (parent_retry != ParentRetry_t::SIMPLE && parent_retry != ParentRetry_t::BOTH)) {
     Warning("%s ignore simple_server_Retry_responses directive on line %d, as simple_server_retry is not enabled.", modulePrefix,
             line_num);
     delete simple_server_retry_responses;
     simple_server_retry_responses = nullptr;
-  } else if (simple_server_retry_responses == nullptr && parent_retry) {
+  } else if (simple_server_retry_responses == nullptr && parent_retry != ParentRetry_t::NONE) {
     // initialize simple server respones codes to the default value if simple_retry is enabled.
     Warning("%s initializing SimpleRetryResponseCodes on line %d to 404 default.", modulePrefix, line_num);
     simple_server_retry_responses = new SimpleRetryResponseCodes(nullptr);
@@ -823,19 +882,19 @@ ParentRecord::Init(matcher_line *line_info)
   }
 
   switch (round_robin) {
-  // ParentRecord.round_robin defaults to P_NO_ROUND_ROBIN when round_robin
+  // ParentRecord.round_robin defaults to ParentRR_t::NO_ROUND_ROBIN when round_robin
   // is not set in parent.config.  Therefore ParentRoundRobin is the default
   // strategy.  If setting go_direct to true, there should be no parent list
   // in parent.config and ParentRoundRobin::lookup will set parent_result->r
-  // to PARENT_DIRECT.
-  case P_NO_ROUND_ROBIN:
-  case P_STRICT_ROUND_ROBIN:
-  case P_HASH_ROUND_ROBIN:
-  case P_LATCHED_ROUND_ROBIN:
+  // to ParentResultType::DIRECT.
+  case ParentRR_t::NO_ROUND_ROBIN:
+  case ParentRR_t::STRICT_ROUND_ROBIN:
+  case ParentRR_t::HASH_ROUND_ROBIN:
+  case ParentRR_t::LATCHED_ROUND_ROBIN:
     Dbg(dbg_ctl_parent_select, "allocating ParentRoundRobin() lookup strategy.");
     selection_strategy = new ParentRoundRobin(this, round_robin);
     break;
-  case P_CONSISTENT_HASH:
+  case ParentRR_t::CONSISTENT_HASH:
     Dbg(dbg_ctl_parent_select, "allocating ParentConsistentHash() lookup strategy.");
     selection_strategy = new ParentConsistentHash(this);
     break;
@@ -957,9 +1016,8 @@ SocksServerConfig::reconfigure()
 {
   Note("%s loading ...", ts::filename::SOCKS);
 
-  char *default_val = nullptr;
-  int   retry_time  = 30;
-  int   fail_threshold;
+  int retry_time = 30;
+  int fail_threshold;
 
   ParentConfigParams *params = nullptr;
 
@@ -970,9 +1028,11 @@ SocksServerConfig::reconfigure()
   ink_assert(params != nullptr);
 
   // Handle default parent
-  REC_ReadConfigStringAlloc(default_val, "proxy.config.socks.default_servers");
-  params->DefaultParent = createDefaultParent(default_val);
-  ats_free(default_val);
+  {
+    auto           rec_str{RecGetRecordStringAlloc("proxy.config.socks.default_servers")};
+    ats_scoped_str default_val{ats_stringdup(rec_str)};
+    params->DefaultParent = createDefaultParent(default_val);
+  }
 
   if (params->DefaultParent) {
     setup_socks_servers(params->DefaultParent, 1);
@@ -982,11 +1042,11 @@ SocksServerConfig::reconfigure()
   }
 
   // Handle parent timeout
-  REC_ReadConfigInteger(retry_time, "proxy.config.socks.server_retry_time");
+  retry_time                     = RecGetRecordInt("proxy.config.socks.server_retry_time").value_or(0);
   params->policy.ParentRetryTime = retry_time;
 
   // Handle the fail threshold
-  REC_ReadConfigInteger(fail_threshold, "proxy.config.socks.server_fail_threshold");
+  fail_threshold               = RecGetRecordInt("proxy.config.socks.server_fail_threshold").value_or(0);
   params->policy.FailThreshold = fail_threshold;
 
   m_id = configProcessor.set(m_id, params);
@@ -1142,11 +1202,12 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
     REINIT;
     br(request, "fruit_basket.net");
     FP;
-    red    += verify(result, PARENT_SPECIFIED, "red", 37412);
-    orange += verify(result, PARENT_SPECIFIED, "orange", 37412);
-    yellow += verify(result, PARENT_SPECIFIED, "yellow", 37412);
+    red    += verify(result, ParentResultType::SPECIFIED, "red", 37412);
+    orange += verify(result, ParentResultType::SPECIFIED, "orange", 37412);
+    yellow += verify(result, ParentResultType::SPECIFIED, "yellow", 37412);
   }
   RE(((red == 7) && (orange == 7) && (yellow == 7)), 1);
+
   // Test 2
   ST(2);
   tbl[0] = '\0';
@@ -1157,15 +1218,16 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
     REINIT;
     br(request, "fruit_basket.net");
     FP;
-    g += verify(result, PARENT_SPECIFIED, "green", 4325);
-    b += verify(result, PARENT_SPECIFIED, "blue", 4325);
-    i += verify(result, PARENT_SPECIFIED, "indigo", 4325);
-    v += verify(result, PARENT_SPECIFIED, "violet", 4325);
+    g += verify(result, ParentResultType::SPECIFIED, "green", 4325);
+    b += verify(result, ParentResultType::SPECIFIED, "blue", 4325);
+    i += verify(result, ParentResultType::SPECIFIED, "indigo", 4325);
+    v += verify(result, ParentResultType::SPECIFIED, "violet", 4325);
   }
   RE((((g == 17) && !b && !i && !v) || (!g && (b == 17) && !i && !v) || (!g && !b && (i == 17) && !v) ||
       (!g && !b && !i && (v == 17))),
      2);
-  // Test 3 - 6 Parenting Table
+
+  // Test 3 - 7 Parenting Table
   tbl[0] = '\0';
 #define TEST_IP4_ADDR "209.131.62.14"
 #define TEST_IP6_ADDR "BEEF:DEAD:ABBA:CAFE:1337:1E1F:5EED:C0FF"
@@ -1187,6 +1249,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   T("url_regex=cyclops method=trace parent=mayo:80\n");                                 /* L15 */
   T("dest_host=pluto scheme=HTTP parent=strategy:80\n");                                /* L16 */
   REBUILD;
+
   // Test 3
   IpEndpoint ip;
   ats_ip_pton(TEST_IP4_ADDR, &ip.sa);
@@ -1194,45 +1257,48 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   REINIT;
   br(request, "numeric_host", &ip.sa);
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "cat", 37) + verify(result, PARENT_SPECIFIED, "dog", 24), 3);
+  RE(verify(result, ParentResultType::SPECIFIED, "cat", 37) + verify(result, ParentResultType::SPECIFIED, "dog", 24), 3);
   ats_ip_pton(TEST_IP6_ADDR, &ip.sa);
   ST(4);
   REINIT;
   br(request, "numeric_host", &ip.sa);
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "zwoop", 37) + verify(result, PARENT_SPECIFIED, "jMCg", 24), 4);
+  RE(verify(result, ParentResultType::SPECIFIED, "zwoop", 37) + verify(result, ParentResultType::SPECIFIED, "jMCg", 24), 4);
+
   // Test 5
   ST(5);
   REINIT;
   br(request, "www.pilot.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "pilot_net", 80), 5);
+  RE(verify(result, ParentResultType::SPECIFIED, "pilot_net", 80), 5);
+
   // Test 6
   ST(6);
   REINIT;
   br(request, "www.snoopy.net");
-  const char *snoopy_dog = "http://www.snoopy.com/";
-  request->hdr->url_set(snoopy_dog, strlen(snoopy_dog));
+  auto snoopy_dog = "http://www.snoopy.com/"sv;
+  request->hdr->url_set(snoopy_dog);
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "odie", 80) + verify(result, PARENT_SPECIFIED, "garfield", 80), 5);
+  RE(verify(result, ParentResultType::SPECIFIED, "odie", 80) + verify(result, ParentResultType::SPECIFIED, "garfield", 80), 6);
+
   // Test 7
   ST(7);
   REINIT;
   br(request, "a.rabbit.i.am");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "amy", 80) + verify(result, PARENT_SPECIFIED, "katie", 80) +
-       verify(result, PARENT_SPECIFIED, "carissa", 771),
-     6);
+  RE(verify(result, ParentResultType::SPECIFIED, "amy", 80) + verify(result, ParentResultType::SPECIFIED, "katie", 80) +
+       verify(result, ParentResultType::SPECIFIED, "carissa", 771),
+     7);
   // Test 6+ BUGBUG needs to be fixed
   //   ST(7); REINIT;
   //   br(request, "www.microsoft.net");
-  //   FP; RE( verify(result,PARENT_SPECIFIED,"zoo.net",341) +
-  //       verify(result,PARENT_SPECIFIED,"zoo.net",347) +
-  //       verify(result,PARENT_SPECIFIED,"zoo.edu",111) ,7);
+  //   FP; RE( verify(result,ParentResultType::SPECIFIED,"zoo.net",341) +
+  //       verify(result,ParentResultType::SPECIFIED,"zoo.net",347) +
+  //       verify(result,ParentResultType::SPECIFIED,"zoo.edu",111) ,7);
   // Test 6++ BUGBUG needs to be fixed
   //   ST(7); REINIT;
   //   br(request, "snow.imac.net:2020");
-  //   FP; RE(verify(result,PARENT_DIRECT,0,0),7);
+  //   FP; RE(verify(result,ParentResultType::DIRECT,0,0),7);
   // Test 6+++ BUGBUG needs to be fixed
   //   ST(8); REINIT;
   //   br(request, "snow.imac.net:819");
@@ -1244,17 +1310,19 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   //   request->hdr->url_set(u);
   //   ink_assert(request->hdr->url_get()->port_get() == 819);
   //   printf("url: %s\n",request->hdr->url_get()->string_get(0));
-  //   FP; RE(verify(result,PARENT_SPECIFIED,"genie",80),8);
-  // Test 7 - N Parent Table
+  //   FP; RE(verify(result,ParentResultType::SPECIFIED,"genie",80),8);
+
+  // Test 8 - N Parent Table
   tbl[0] = '\0';
   T("dest_domain=rabbit.net parent=fuzzy:80,fluffy:80,furry:80,frisky:80 round_robin=strict go_direct=true\n");
   REBUILD;
+
   // Test 8
   ST(8);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), 7);
+  RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 8);
   params->markParentDown(result, fail_threshold, retry_time);
 
   // Test 9
@@ -1262,44 +1330,51 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 8);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 9);
+
   // Test 10
   ST(10);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "furry", 80), 9);
+  RE(verify(result, ParentResultType::SPECIFIED, "furry", 80), 10);
+
   // Test 11
   ST(11);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "frisky", 80), 10);
+  RE(verify(result, ParentResultType::SPECIFIED, "frisky", 80), 11);
+
   // restart the loop
+
   // Test 12
   ST(12);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 11);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 12);
+
   // Test 13
   ST(13);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 12);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 13);
+
   // Test 14
   ST(14);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "furry", 80), 13);
+  RE(verify(result, ParentResultType::SPECIFIED, "furry", 80), 14);
+
   // Test 15
   ST(15);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "frisky", 80), 14);
+  RE(verify(result, ParentResultType::SPECIFIED, "frisky", 80), 15);
   params->markParentDown(result, fail_threshold, retry_time);
 
   // restart the loop
@@ -1309,44 +1384,51 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 15);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 16);
+
   // Test 17
   ST(17);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 16);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 17);
+
   // Test 18
   ST(18);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "furry", 80), 17);
+  RE(verify(result, ParentResultType::SPECIFIED, "furry", 80), 18);
+
   // Test 19
   ST(19);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 18);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 19);
+
   // restart the loop
+
   // Test 20
   ST(20);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 19);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 20);
+
   // Test 21
   ST(21);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 20);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 21);
+
   // Test 22
   ST(22);
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "furry", 80), 21);
+  RE(verify(result, ParentResultType::SPECIFIED, "furry", 80), 22);
   params->markParentDown(result, fail_threshold, retry_time);
 
   // Test 23 - 32
@@ -1355,7 +1437,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
     REINIT;
     br(request, "i.am.rabbit.net");
     FP;
-    RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), i);
+    RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), i);
   }
 
   params->markParentDown(result, 1, 5); // now they're all down
@@ -1366,10 +1448,10 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
     REINIT;
     br(request, "i.am.rabbit.net");
     FP;
-    RE(verify(result, PARENT_DIRECT, nullptr, 0), i);
+    RE(verify(result, ParentResultType::DIRECT, nullptr, 0), i);
   }
 
-  // sleep(5); // parents should come back up; they don't
+  // parents should come back up; they don't
   sleep(params->policy.ParentRetryTime + 1);
 
   // Fix: The following tests failed because
@@ -1384,16 +1466,16 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
     sleep(1);
     switch (i % 4) {
     case 0:
-      RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), i);
+      RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), i);
       break;
     case 1:
-      RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), i);
+      RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), i);
       break;
     case 2:
-      RE(verify(result, PARENT_SPECIFIED, "furry", 80), i);
+      RE(verify(result, ParentResultType::SPECIFIED, "furry", 80), i);
       break;
     case 3:
-      RE(verify(result, PARENT_SPECIFIED, "frisky", 80), i);
+      RE(verify(result, ParentResultType::SPECIFIED, "frisky", 80), i);
       break;
     default:
       ink_assert(0);
@@ -1410,7 +1492,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), 173);
+  RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 173);
   params->markParentDown(result, fail_threshold, retry_time); // fuzzy is down.
 
   // Test 174
@@ -1419,7 +1501,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "frisky", 80), 174);
+  RE(verify(result, ParentResultType::SPECIFIED, "frisky", 80), 174);
 
   params->markParentDown(result, fail_threshold, retry_time); // frisky is down.
 
@@ -1429,7 +1511,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "furry", 80), 175);
+  RE(verify(result, ParentResultType::SPECIFIED, "furry", 80), 175);
 
   params->markParentDown(result, fail_threshold, retry_time); // frisky is down.
 
@@ -1439,7 +1521,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 176);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 176);
 
   params->markParentDown(result, fail_threshold, retry_time); // all are down now.
 
@@ -1449,7 +1531,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_FAIL, nullptr, 80), 177);
+  RE(verify(result, ParentResultType::FAIL, nullptr, 80), 177);
 
   // Test 178
   tbl[0] = '\0';
@@ -1461,7 +1543,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), 178);
+  RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 178);
 
   params->markParentDown(result, fail_threshold, retry_time); // fuzzy is down
 
@@ -1471,7 +1553,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 179);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 179);
 
   params->markParentDown(result, fail_threshold, retry_time); // fluffy is down
 
@@ -1481,7 +1563,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "furry", 80), 180);
+  RE(verify(result, ParentResultType::SPECIFIED, "furry", 80), 180);
 
   params->markParentDown(result, fail_threshold, retry_time); // furry is down
 
@@ -1491,7 +1573,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "frisky", 80), 181);
+  RE(verify(result, ParentResultType::SPECIFIED, "frisky", 80), 181);
 
   params->markParentDown(result, fail_threshold, retry_time); // frisky is down and we should be back on fuzzy.
 
@@ -1501,7 +1583,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_FAIL, nullptr, 80), 182);
+  RE(verify(result, ParentResultType::FAIL, nullptr, 80), 182);
 
   // wait long enough so that fuzzy is retryable.
   sleep(params->policy.ParentRetryTime - 2);
@@ -1512,7 +1594,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), 183);
+  RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 183);
 
   // Test 184
   // mark fuzzy down with HostStatus API.
@@ -1523,7 +1605,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 184);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 184);
 
   // Test 185
   // mark fluffy down and expect furry to be chosen
@@ -1534,7 +1616,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "furry", 80), 185);
+  RE(verify(result, ParentResultType::SPECIFIED, "furry", 80), 185);
 
   // Test 186
   // mark furry and frisky down, fuzzy up and expect fuzzy to be chosen
@@ -1547,7 +1629,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), 186);
+  RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 186);
 
   // Test 187
   // test the HostStatus API with ParentConsistent Hash.
@@ -1567,7 +1649,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), 187);
+  RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 187);
 
   // Test 188
   // mark fuzzy down and expect fluffy.
@@ -1578,7 +1660,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "frisky", 80), 188);
+  RE(verify(result, ParentResultType::SPECIFIED, "frisky", 80), 188);
 
   // Test 189
   // mark fuzzy back up and expect fuzzy.
@@ -1589,7 +1671,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), 189);
+  RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 189);
 
   // Test 190
   // mark fuzzy back down and set the host status down
@@ -1605,7 +1687,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "frisky", 80), 190);
+  RE(verify(result, ParentResultType::SPECIFIED, "frisky", 80), 190);
 
   // now set the host status on fuzzy to up and it should now
   // be retried.
@@ -1614,7 +1696,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), 191);
+  RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 191);
 
   // Test 192
   tbl[0] = '\0';
@@ -1631,7 +1713,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), 192);
+  RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 192);
 
   // Test 193
   // mark fuzzy down and wait for it to become retryable
@@ -1644,7 +1726,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 193);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 193);
 
   // Test 194
   // set the host status for fuzzy  back up and since its
@@ -1654,7 +1736,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   REINIT;
   br(request, "i.am.rabbit.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), 194);
+  RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 194);
 
   // Test 195
   // secondary_mode=1 (default) is covered by tests cases 173-177 above
@@ -1669,7 +1751,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), 195);
+  RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 195);
   params->markParentDown(result, fail_threshold, retry_time); // fuzzy is down.
 
   // Test 196
@@ -1678,7 +1760,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 196);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 196);
 
   params->markParentDown(result, fail_threshold, retry_time); // fluffy is down.
 
@@ -1688,7 +1770,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "frisky", 80), 197);
+  RE(verify(result, ParentResultType::SPECIFIED, "frisky", 80), 197);
 
   params->markParentDown(result, fail_threshold, retry_time); // frisky is down.
 
@@ -1698,7 +1780,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "furry", 80), 198);
+  RE(verify(result, ParentResultType::SPECIFIED, "furry", 80), 198);
 
   params->markParentDown(result, fail_threshold, retry_time); // all are down now.
 
@@ -1708,7 +1790,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_FAIL, nullptr, 80), 199);
+  RE(verify(result, ParentResultType::FAIL, nullptr, 80), 199);
 
   // Test 200
   // secondary_mode=3 is tested here first-choice NOT marked down
@@ -1722,7 +1804,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fuzzy", 80), 200);
+  RE(verify(result, ParentResultType::SPECIFIED, "fuzzy", 80), 200);
   params->markParentDown(result, fail_threshold, retry_time); // fuzzy is down.
 
   // Test 201
@@ -1731,7 +1813,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 201);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 201);
 
   params->markParentDown(result, fail_threshold, retry_time); // fluffy is down.
 
@@ -1741,7 +1823,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "frisky", 80), 202);
+  RE(verify(result, ParentResultType::SPECIFIED, "frisky", 80), 202);
 
   params->markParentDown(result, fail_threshold, retry_time); // frisky is down.
 
@@ -1751,7 +1833,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "furry", 80), 203);
+  RE(verify(result, ParentResultType::SPECIFIED, "furry", 80), 203);
 
   params->markParentDown(result, fail_threshold, retry_time); // all are down now.
 
@@ -1761,7 +1843,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_FAIL, nullptr, 80), 204);
+  RE(verify(result, ParentResultType::FAIL, nullptr, 80), 204);
 
   // Test 205
   // secondary_mode=3 is tested here first-choice marked down
@@ -1776,7 +1858,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "frisky", 80), 205);
+  RE(verify(result, ParentResultType::SPECIFIED, "frisky", 80), 205);
   params->markParentDown(result, fail_threshold, retry_time); // frisky is down.
 
   // Test 206
@@ -1785,7 +1867,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "furry", 80), 206);
+  RE(verify(result, ParentResultType::SPECIFIED, "furry", 80), 206);
 
   params->markParentDown(result, fail_threshold, retry_time); // furry is down.
 
@@ -1795,7 +1877,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_SPECIFIED, "fluffy", 80), 207);
+  RE(verify(result, ParentResultType::SPECIFIED, "fluffy", 80), 207);
 
   params->markParentDown(result, fail_threshold, retry_time); // all are down now.
 
@@ -1805,7 +1887,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   br(request, "i.am.rabbit.net");
   FP;
   sleep(1);
-  RE(verify(result, PARENT_FAIL, nullptr, 80), 208);
+  RE(verify(result, ParentResultType::FAIL, nullptr, 80), 208);
 
   // Tests 209 through 211 test that host selection is based upon the hash_string
 
@@ -1819,7 +1901,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   REINIT;
   br(request, "i.am.stooges.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "larry", 80), 209);
+  RE(verify(result, ParentResultType::SPECIFIED, "larry", 80), 209);
 
   // Test 210
   // fuzzy { curly larry, moe } fluffy
@@ -1831,7 +1913,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   REINIT;
   br(request, "i.am.stooges.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "curly", 80), 210);
+  RE(verify(result, ParentResultType::SPECIFIED, "curly", 80), 210);
 
   // Test 211
   // fuzzy { curly larry, moe } fluffy
@@ -1845,7 +1927,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   _st.setHostStatus("curly", TS_HOST_STATUS_DOWN, 0, Reason::MANUAL);
   br(request, "i.am.stooges.net");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "carol", 80), 211);
+  RE(verify(result, ParentResultType::SPECIFIED, "carol", 80), 211);
 
   // Test 212
   tbl[0] = '\0';
@@ -1856,7 +1938,7 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   REINIT;
   br(request, "i.am.mouse.com");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "goofy", 80), 212);
+  RE(verify(result, ParentResultType::SPECIFIED, "goofy", 80), 212);
 
   // Test 213
   // markdown goofy and minnie gets chosen.
@@ -1865,7 +1947,38 @@ EXCLUSIVE_REGRESSION_TEST(PARENTSELECTION)(RegressionTest * /* t ATS_UNUSED */, 
   REINIT;
   br(request, "i.am.mouse.com");
   FP;
-  RE(verify(result, PARENT_SPECIFIED, "minnie", 80), 213);
+  RE(verify(result, ParentResultType::SPECIFIED, "minnie", 80), 213);
+
+  // Test 214
+  // Overlong hash_string (exceeding MAXDNAME chars) should be rejected by ProcessParents.
+  // The entry is discarded so findParent returns DIRECT.
+  {
+    tbl[0] = '\0';
+    ST(214);
+    std::string long_hash(MAXDNAME + 1, 'a');
+    std::string cfg = "dest_domain=. parent=host:80&" + long_hash + " round_robin=consistent_hash go_direct=true\n";
+    ink_strlcpy(tbl, cfg.c_str(), sizeof(tbl));
+    REBUILD;
+    REINIT;
+    br(request, "overlong.hash.net");
+    FP;
+    RE(verify(result, ParentResultType::DIRECT, nullptr, 0), 214);
+  }
+
+  // Test 215
+  // Max-length hash_string that fits (MAXDNAME chars) should be accepted.
+  {
+    tbl[0] = '\0';
+    ST(215);
+    std::string max_hash(MAXDNAME, 'b');
+    std::string cfg = "dest_domain=. parent=host:80&" + max_hash + " round_robin=consistent_hash go_direct=false\n";
+    ink_strlcpy(tbl, cfg.c_str(), sizeof(tbl));
+    REBUILD;
+    REINIT;
+    br(request, "maxlen.hash.net");
+    FP;
+    RE(verify(result, ParentResultType::SPECIFIED, "host", 80), 215);
+  }
 
   delete request;
   delete result;
@@ -1882,7 +1995,7 @@ verify(ParentResult *r, ParentResultType e, const char *h, int p)
   if (dbg_ctl_parent_select.on()) {
     show_result(r);
   }
-  return (r->result != e) ? 0 : ((e != PARENT_SPECIFIED) ? 1 : (strcmp(r->hostname, h) ? 0 : ((r->port == p) ? 1 : 0)));
+  return (r->result != e) ? 0 : ((e != ParentResultType::SPECIFIED) ? 1 : (strcmp(r->hostname, h) ? 0 : ((r->port == p) ? 1 : 0)));
 }
 
 // br creates an HttpRequestData object
@@ -1890,7 +2003,7 @@ void
 br(HttpRequestData *h, const char *os_hostname, sockaddr const *dest_ip)
 {
   h->hdr = new HTTPHdr();
-  h->hdr->create(HTTP_TYPE_REQUEST);
+  h->hdr->create(HTTPType::REQUEST);
   h->hostname_str = ats_strdup(os_hostname);
   h->xact_start   = time(nullptr);
   ink_zero(h->src_ip);
@@ -1905,23 +2018,23 @@ void
 show_result(ParentResult *p)
 {
   switch (p->result) {
-  case PARENT_UNDEFINED:
-    printf("result is PARENT_UNDEFINED\n");
+  case ParentResultType::UNDEFINED:
+    printf("result is ParentResultType::UNDEFINED\n");
     break;
-  case PARENT_DIRECT:
-    printf("result is PARENT_DIRECT\n");
+  case ParentResultType::DIRECT:
+    printf("result is ParentResultType::DIRECT\n");
     break;
-  case PARENT_SPECIFIED:
-    printf("result is PARENT_SPECIFIED\n");
+  case ParentResultType::SPECIFIED:
+    printf("result is ParentResultType::SPECIFIED\n");
     printf("hostname is %s\n", p->hostname);
     printf("port is %d\n", p->port);
     break;
-  case PARENT_FAIL:
-    printf("result is PARENT_FAIL\n");
+  case ParentResultType::FAIL:
+    printf("result is ParentResultType::FAIL\n");
     break;
   default:
     // Handled here:
-    // PARENT_AGENT
+    // ParentResultType::AGENT
     break;
   }
 }

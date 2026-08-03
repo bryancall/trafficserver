@@ -459,7 +459,7 @@ http_txn_cont(TSCont contp, TSEvent event, void *edata)
           }
         }
       }
-      if (context->state.enabled_hooks & cripts::Callbacks::DO_TXN_CLOSE) {
+      if (context->state.enabled_hooks & cripts::Callbacks::DO_SEND_REQUEST) {
         CDebug("Entering do_send_request()");
         wrap_send_request(context, true, CaseArg);
       } else if (context->state.enabled_hooks & cripts::Callbacks::GLB_SEND_REQUEST) {
@@ -581,8 +581,8 @@ http_txn_cont(TSCont contp, TSEvent event, void *edata)
     }
 
     if (!context->state.error.Failed()) {
-      if (context->_urls.cache.Modified()) {
-        context->_urls.cache._update(); // Make sure the cache-key gets updated, if modified
+      if (context->_cache.url.Modified()) {
+        context->_cache.url._update(); // Make sure the cache-key gets updated, if modified
       }
       if (context->_urls.request.Modified()) {
         context->_urls.request._update(); // Make sure any changes to the request URL is updated
@@ -612,8 +612,8 @@ http_txn_cont(TSCont contp, TSEvent event, void *edata)
     }
 
     if (!context->state.error.Failed()) {
-      if (context->_urls.cache.Modified()) {
-        context->_urls.cache._update(); // Make sure the cache-key gets updated, if modified
+      if (context->_cache.url.Modified()) {
+        context->_cache.url._update(); // Make sure the cache-key gets updated, if modified
       }
       if (context->_urls.request.Modified()) {
         context->_urls.request._update(); // Make sure any changes to the request URL is updated
@@ -753,9 +753,13 @@ TSPluginInit(int argc, const char *argv[])
     TSContDataSet(contp, context);
     TSHttpHookAdd(TS_HTTP_TXN_START_HOOK, contp); // This acts similarly to the DoRemap callback
   } else {
+    if (needs_glb_init) {
+      CDebug("[%s] - No global hooks, but there is a global init callback", info.plugin_name);
+    } else {
+      TSError("[%s] - No global hooks, no global init callback", info.plugin_name);
+    }
     delete context;
     delete inst;
-    TSError("[%s] - No global hooks enabled", info.plugin_name);
   }
 }
 
@@ -899,8 +903,8 @@ TSRemapDoRemap(void *ih, TSHttpTxn txnp, TSRemapRequestInfo *rri)
 
   // Don't do the callbacks when we are in a failure state.
   if (!context->state.error.Failed()) {
-    if (context->_urls.cache.Modified()) {
-      context->_urls.cache._update(); // Make sure the cache-key gets updated, if modified
+    if (context->_cache.url.Modified()) {
+      context->_cache.url._update(); // Make sure the cache-key gets updated, if modified
     }
     if (context->_urls.request.Modified()) {
       context->_urls.request._update(); // Make sure any changes to the request URL is updated

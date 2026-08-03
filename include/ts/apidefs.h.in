@@ -43,11 +43,13 @@
  */
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 #include <netinet/in.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <tuple>
 #include <type_traits>
 
 /** Apply printf format string compile-time argument checking to a function.
@@ -364,6 +366,7 @@ enum TSEvent {
   TS_EVENT_LIFECYCLE_MSG                        = 60105,
   TS_EVENT_LIFECYCLE_TASK_THREADS_READY         = 60106,
   TS_EVENT_LIFECYCLE_SHUTDOWN                   = 60107,
+  TS_EVENT_LIFECYCLE_LOG_INITIALIZED            = 60108,
 
   TS_EVENT_INTERNAL_60200    = 60200,
   TS_EVENT_INTERNAL_60201    = 60201,
@@ -581,6 +584,7 @@ enum TSLifecycleHookID {
   TS_LIFECYCLE_TASK_THREADS_READY_HOOK,
   TS_LIFECYCLE_SHUTDOWN_HOOK,
   TS_LIFECYCLE_SSL_SECRET_HOOK,
+  TS_LIFECYCLE_LOG_INITIALIZED_HOOK,
   TS_LIFECYCLE_LAST_HOOK,
 };
 
@@ -821,6 +825,7 @@ enum TSOverridableConfigKey {
   TS_CONFIG_HTTP_TRANSACTION_ACTIVE_TIMEOUT_OUT,
   TS_CONFIG_HTTP_CONNECT_ATTEMPTS_MAX_RETRIES,
   TS_CONFIG_HTTP_CONNECT_ATTEMPTS_MAX_RETRIES_DOWN_SERVER,
+  TS_CONFIG_HTTP_CONNECT_ATTEMPTS_MAX_RETRIES_SUSPECT_SERVER,
   TS_CONFIG_HTTP_CONNECT_ATTEMPTS_RR_RETRIES,
   TS_CONFIG_HTTP_CONNECT_ATTEMPTS_TIMEOUT,
   TS_CONFIG_HTTP_DOWN_SERVER_CACHE_TIME,
@@ -906,9 +911,12 @@ enum TSOverridableConfigKey {
   TS_CONFIG_HTTP_NO_DNS_JUST_FORWARD_TO_PARENT,
   TS_CONFIG_HTTP_CACHE_IGNORE_QUERY,
   TS_CONFIG_HTTP_DROP_CHUNKED_TRAILERS,
-  TS_CONFIG_HTTP_CACHE_POST_METHOD,
   TS_CONFIG_HTTP_STRICT_CHUNK_PARSING,
-  TS_CONFIG_HTTP_CACHE_DEFER_WRITE_ON_MISS,
+  TS_CONFIG_HTTP_NEGATIVE_CACHING_LIST,
+  TS_CONFIG_HTTP_CONNECT_ATTEMPTS_RETRY_BACKOFF_BASE,
+  TS_CONFIG_HTTP_NEGATIVE_REVALIDATING_LIST,
+  TS_CONFIG_HTTP_CACHE_POST_METHOD,
+  TS_CONFIG_HTTP_CACHE_TARGETED_CACHE_CONTROL_HEADERS,
   TS_CONFIG_SSL_CLIENT_CA_CERT_PATH,
   TS_CONFIG_LAST_ENTRY,
 };
@@ -980,6 +988,8 @@ enum TSMilestonesType {
   TS_MILESTONE_PLUGIN_TOTAL,
   TS_MILESTONE_TLS_HANDSHAKE_START,
   TS_MILESTONE_TLS_HANDSHAKE_END,
+  TS_MILESTONE_SERVER_TLS_HANDSHAKE_START,
+  TS_MILESTONE_SERVER_TLS_HANDSHAKE_END,
   TS_MILESTONE_LAST_ENTRY,
 };
 
@@ -1151,9 +1161,11 @@ using TSRemapPluginInfo  = struct tsapi_remap_plugin_info *;
 
 using TSFetchSM = struct tsapi_fetchsm *;
 
-using TSThreadFunc        = void *(*)(void *data);
-using TSEventFunc         = int (*)(TSCont contp, TSEvent event, void *edata);
-using TSConfigDestroyFunc = void (*)(void *data);
+using TSThreadFunc           = void *(*)(void *data);
+using TSEventFunc            = int (*)(TSCont contp, TSEvent event, void *edata);
+using TSConfigDestroyFunc    = void (*)(void *data);
+using TSLogMarshalCallback   = std::function<int(TSHttpTxn, char *)>;
+using TSLogUnmarshalCallback = std::tuple<int, int> (*)(char **, char *, int);
 
 struct TSFetchEvent {
   int success_event_id;
@@ -1422,6 +1434,7 @@ extern const char *TS_HTTP_VALUE_COMPRESS;
 extern const char *TS_HTTP_VALUE_DEFLATE;
 extern const char *TS_HTTP_VALUE_GZIP;
 extern const char *TS_HTTP_VALUE_BROTLI;
+extern const char *TS_HTTP_VALUE_ZSTD;
 extern const char *TS_HTTP_VALUE_IDENTITY;
 extern const char *TS_HTTP_VALUE_KEEP_ALIVE;
 extern const char *TS_HTTP_VALUE_MAX_AGE;
@@ -1446,6 +1459,7 @@ extern int TS_HTTP_LEN_COMPRESS;
 extern int TS_HTTP_LEN_DEFLATE;
 extern int TS_HTTP_LEN_GZIP;
 extern int TS_HTTP_LEN_BROTLI;
+extern int TS_HTTP_LEN_ZSTD;
 extern int TS_HTTP_LEN_IDENTITY;
 extern int TS_HTTP_LEN_KEEP_ALIVE;
 extern int TS_HTTP_LEN_MAX_AGE;
@@ -1634,6 +1648,13 @@ struct TSResponseAction {
   bool        goDirect;
   bool        parentIsProxy;
   bool        no_cache;
+};
+
+enum TSLogType {
+  TS_LOG_TYPE_INT = 1, ///< LogField::Type::sINT
+  // DINT is omitted from the public API for now, until we decide whether we keep the type
+  TS_LOG_TYPE_STRING = 3, ///< LogField::Type::STRING
+  TS_LOG_TYPE_ADDR   = 4, ///< LogField::Type::IP
 };
 
 /* --------------------------------------------------------------------------

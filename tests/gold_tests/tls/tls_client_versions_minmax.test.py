@@ -16,8 +16,6 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-import os
-
 Test.Summary = '''
 Test TLS protocol offering  based on SNI
 '''
@@ -29,26 +27,6 @@ Test.SkipUnless(Condition.HasOpenSSLVersion("1.1.1"))
 Test.SkipUnless(Condition.HasLegacyTLSSupport())
 has_curl_tlsv1 = Condition.HasCurlTLSVersionSupport("1.0")
 has_curl_tlsv1_1 = Condition.HasCurlTLSVersionSupport("1.1")
-
-
-def allow_legacy_sha1_signatures(tr):
-    """Allow Red Hat OpenSSL 3.5 clients to complete TLSv1 handshakes."""
-    policy_file = "/etc/crypto-policies/back-ends/opensslcnf.config"
-    if os.path.exists(policy_file):
-        openssl_conf = os.path.join(Test.RunDirectory, "openssl_allow_sha1.cnf")
-        if not os.path.exists(openssl_conf):
-            with open(openssl_conf, "w") as f:
-                f.write(
-                    """openssl_conf = openssl_init
-
-[openssl_init]
-alg_section = evp_properties
-
-[evp_properties]
-rh-allow-sha1-signatures = yes
-""")
-        tr.Processes.Default.Env["OPENSSL_CONF"] = openssl_conf
-
 
 # Define default ATS
 ts = Test.MakeATSProcess("ts", enable_tls=True)
@@ -110,7 +88,6 @@ tr.MakeCurlCommand(
     "-v --ciphers DEFAULT@SECLEVEL=0 --tls-max 1.2 --tlsv1.2 --resolve 'foo.com:{0}:127.0.0.1' -k  https://foo.com:{0}".format(
         ts.Variables.ssl_port),
     ts=ts)
-allow_legacy_sha1_signatures(tr)
 tr.ReturnCode = 35
 tr.StillRunningAfter = ts
 
@@ -121,7 +98,6 @@ if has_curl_tlsv1:
         "-v --ciphers DEFAULT@SECLEVEL=0 --tls-max 1.0 --tlsv1 --resolve 'foo.com:{0}:127.0.0.1' -k  https://foo.com:{0}".format(
             ts.Variables.ssl_port),
         ts=ts)
-    allow_legacy_sha1_signatures(tr)
     tr.ReturnCode = 0
     tr.StillRunningAfter = ts
 
@@ -132,7 +108,6 @@ if has_curl_tlsv1_1:
         "-v --ciphers DEFAULT@SECLEVEL=0 --tls-max 1.1 --tlsv1.1 --resolve 'foo.com:{0}:127.0.0.1' -k  https://foo.com:{0}".format(
             ts.Variables.ssl_port),
         ts=ts)
-    allow_legacy_sha1_signatures(tr)
     tr.ReturnCode = 0
     tr.StillRunningAfter = ts
 
@@ -143,7 +118,6 @@ if has_curl_tlsv1:
         "-v --ciphers DEFAULT@SECLEVEL=0 --tls-max 1.0 --tlsv1 --resolve 'bar.com:{0}:127.0.0.1' -k  https://bar.com:{0}".format(
             ts.Variables.ssl_port),
         ts=ts)
-    allow_legacy_sha1_signatures(tr)
     tr.ReturnCode = 35
     tr.StillRunningAfter = ts
 
@@ -153,6 +127,5 @@ tr.MakeCurlCommand(
     "-v --ciphers DEFAULT@SECLEVEL=0 --tls-max 1.2 --tlsv1.2 --resolve 'bar.com:{0}:127.0.0.1' -k  https://bar.com:{0}".format(
         ts.Variables.ssl_port),
     ts=ts)
-allow_legacy_sha1_signatures(tr)
 tr.ReturnCode = 0
 tr.StillRunningAfter = ts

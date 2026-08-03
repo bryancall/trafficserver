@@ -101,11 +101,11 @@ tr = Test.AddTestRun("Queue expiry: ATS survives without active counter underflo
 tr.Processes.Default.StartBefore(server)
 tr.Processes.Default.StartBefore(ts)
 tr.Processes.Default.Command = (
-    f"curl -sk --max-time 10 -o /dev/null '{BASE_URL}/slow' {RESOLVE} & "
+    f"curl -sk -o /dev/null '{BASE_URL}/slow' {RESOLVE} & "
     f"sleep 0.5; "
-    f"curl -sk --max-time 3 -o /dev/null '{BASE_URL}/queued' {RESOLVE} 2>/dev/null; "
+    f"curl -sk -o /dev/null '{BASE_URL}/queued' {RESOLVE} 2>/dev/null; "
     f"wait; sleep 0.5; "
-    f"curl -sk --max-time 10 -o /dev/null -w '%{{http_code}}' '{BASE_URL}/test' {RESOLVE}")
+    f"curl -sk -o /dev/null -w '%{{http_code}}' '{BASE_URL}/test' {RESOLVE}")
 tr.Processes.Default.ReturnCode = 0
 tr.Processes.Default.Streams.stdout.Content = Testers.ContainsExpression(
     "200", "Health check after queue expiry should succeed (ATS still alive)")

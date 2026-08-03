@@ -85,7 +85,7 @@ public:
     ClientHelloContainer _chc;
 #if HAVE_SSL_CTX_SET_CLIENT_HELLO_CB
     int   *_ext_ids = nullptr;
-    size_t _ext_len;
+    size_t _ext_len{0};
 #endif
   };
 
@@ -123,6 +123,7 @@ public:
    * @return True if the servername was set successfully, false otherwise.
    */
   bool set_sni_server_name(SSL *ssl, char const *name);
+  void set_sni_server_name(std::string_view name);
 
   /**
    * Get the server name in SNI

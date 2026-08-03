@@ -19,30 +19,22 @@ meta:
 
 sessions:
   - protocol:
-      - name: http
-        version: 2
-      - name: tls
+      stack: http2
+      tls:
         version: TLSv1.3
         sni: foo.com
         proxy-verify-mode: 1
         proxy-provided-cert: false
-      - name: tcp
-      - name: ip
-        version: 4
     transactions:
       - all: { headers: { fields: [[ uuid, foo ]]}}
 
         proxy-request:
           protocol:
-            - name: http
-              version: 2
-            - name: tls
+            stack: http2
+            tls:
               sni: foo.com
               proxy-verify-mode: 1
               proxy-provided-cert: false
-            - name: tcp
-            - name: ip
-              version: 4
           version: '2'
           scheme: https
           method: GET

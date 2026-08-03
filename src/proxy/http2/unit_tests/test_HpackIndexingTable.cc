@@ -31,7 +31,6 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "proxy/hdrs/HTTP.h"
 #include "proxy/http2/HPACK.h"
 #include "proxy/hdrs/XPACK.h"
 
@@ -105,22 +104,20 @@ TEST_CASE("HPACK low level APIs", "[hpack]")
 
       for (const auto &i : indexed_test_case) {
         std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-        headers->create(HTTP_TYPE_REQUEST);
+        headers->create(HTTPType::REQUEST);
         MIMEField       *field = mime_field_create(headers->m_heap, headers->m_http->m_fields_impl);
         MIMEFieldWrapper header(field, headers->m_heap, headers->m_http->m_fields_impl);
 
         int len = decode_indexed_header_field(header, i.encoded_field, i.encoded_field + i.encoded_field_len, indexing_table);
         REQUIRE(len == i.encoded_field_len);
 
-        int         name_len;
-        const char *name = header.name_get(&name_len);
-        REQUIRE(name_len > 0);
-        REQUIRE(memcmp(name, i.raw_name, name_len) == 0);
+        auto name{header.name_get()};
+        REQUIRE(name.length() > 0);
+        REQUIRE(name == std::string_view{i.raw_name});
 
-        int         actual_value_len;
-        const char *actual_value = header.value_get(&actual_value_len);
-        REQUIRE(actual_value_len > 0);
-        REQUIRE(memcmp(actual_value, i.raw_value, actual_value_len) == 0);
+        auto actual_value{header.value_get()};
+        REQUIRE(actual_value.length() > 0);
+        REQUIRE(actual_value == std::string_view{i.raw_value});
       }
     }
 
@@ -131,7 +128,7 @@ TEST_CASE("HPACK low level APIs", "[hpack]")
 
       HpackIndexingTable                            indexing_table(4096);
       std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-      headers->create(HTTP_TYPE_REQUEST);
+      headers->create(HTTPType::REQUEST);
       MIMEField       *field = mime_field_create(headers->m_heap, headers->m_http->m_fields_impl);
       MIMEFieldWrapper header(field, headers->m_heap, headers->m_http->m_fields_impl);
 
@@ -244,6 +241,7 @@ TEST_CASE("HPACK low level APIs", "[hpack]")
 
           REQUIRE(len > 0);
           REQUIRE(len == literal_test_case[i].encoded_field_len);
+          // coverity[overrun-buffer-arg] - len is validated positive above
           REQUIRE(memcmp(buf, literal_test_case[i].encoded_field, len) == 0);
         }
       }
@@ -256,7 +254,7 @@ TEST_CASE("HPACK low level APIs", "[hpack]")
 
         for (const auto &i : literal_test_case) {
           std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-          headers->create(HTTP_TYPE_REQUEST);
+          headers->create(HTTPType::REQUEST);
           MIMEField       *field = mime_field_create(headers->m_heap, headers->m_http->m_fields_impl);
           MIMEFieldWrapper header(field, headers->m_heap, headers->m_http->m_fields_impl);
 
@@ -264,15 +262,13 @@ TEST_CASE("HPACK low level APIs", "[hpack]")
                                                 MAX_FIELD_SIZE);
           REQUIRE(len == i.encoded_field_len);
 
-          int         name_len;
-          const char *name = header.name_get(&name_len);
-          REQUIRE(name_len > 0);
-          REQUIRE(memcmp(name, i.raw_name, name_len) == 0);
+          auto name{header.name_get()};
+          REQUIRE(name.length() > 0);
+          REQUIRE(name == std::string_view{i.raw_name});
 
-          int         actual_value_len;
-          const char *actual_value = header.value_get(&actual_value_len);
-          REQUIRE(actual_value_len > 0);
-          REQUIRE(memcmp(actual_value, i.raw_value, actual_value_len) == 0);
+          auto actual_value{header.value_get()};
+          REQUIRE(actual_value.length() > 0);
+          REQUIRE(actual_value == std::string_view{i.raw_value});
         }
       }
     }
@@ -297,7 +293,7 @@ TEST_CASE("HPACK low level APIs", "[hpack]")
 
         HpackIndexingTable                            indexing_table(4096);
         std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-        headers->create(HTTP_TYPE_REQUEST);
+        headers->create(HTTPType::REQUEST);
         MIMEField       *field = mime_field_create(headers->m_heap, headers->m_http->m_fields_impl);
         MIMEFieldWrapper header(field, headers->m_heap, headers->m_http->m_fields_impl);
 
@@ -336,7 +332,7 @@ TEST_CASE("HPACK low level APIs", "[hpack]")
       // leave maximum_size untouched on encode failure.
       {
         std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-        headers->create(HTTP_TYPE_REQUEST);
+        headers->create(HTTPType::REQUEST);
 
         HpackIndexingTable indexing_table(4096);
         uint32_t const     baseline_max = indexing_table.maximum_size();
@@ -449,7 +445,7 @@ TEST_CASE("HPACK high level APIs", "[hpack]")
 
     for (unsigned int i = 0; i < sizeof(encoded_field_response_test_case) / sizeof(encoded_field_response_test_case[0]); i++) {
       std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-      headers->create(HTTP_TYPE_RESPONSE);
+      headers->create(HTTPType::RESPONSE);
 
       for (unsigned int j = 0; j < sizeof(raw_field_response_test_case[i]) / sizeof(raw_field_response_test_case[i][0]); j++) {
         const char *expected_name  = raw_field_response_test_case[i][j].raw_name;
@@ -459,8 +455,8 @@ TEST_CASE("HPACK high level APIs", "[hpack]")
         }
 
         MIMEField *field = mime_field_create(headers->m_heap, headers->m_http->m_fields_impl);
-        field->name_set(headers->m_heap, headers->m_http->m_fields_impl, expected_name, strlen(expected_name));
-        field->value_set(headers->m_heap, headers->m_http->m_fields_impl, expected_value, strlen(expected_value));
+        field->name_set(headers->m_heap, headers->m_http->m_fields_impl, std::string_view{expected_name});
+        field->value_set(headers->m_heap, headers->m_http->m_fields_impl, std::string_view{expected_value});
         mime_hdr_field_attach(headers->m_http->m_fields_impl, field, 1, nullptr);
       }
 
@@ -553,7 +549,7 @@ TEST_CASE("HPACK high level APIs", "[hpack]")
 
     for (unsigned int i = 0; i < sizeof(encoded_field_request_test_case) / sizeof(encoded_field_request_test_case[0]); i++) {
       std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-      headers->create(HTTP_TYPE_REQUEST);
+      headers->create(HTTPType::REQUEST);
 
       hpack_decode_header_block(indexing_table, headers.get(), encoded_field_request_test_case[i].encoded_field,
                                 encoded_field_request_test_case[i].encoded_field_len, MAX_REQUEST_HEADER_SIZE, MAX_TABLE_SIZE,
@@ -566,7 +562,7 @@ TEST_CASE("HPACK high level APIs", "[hpack]")
           break;
         }
 
-        MIMEField *field = headers->field_find(expected_name, strlen(expected_name));
+        MIMEField *field = headers->field_find(std::string_view{expected_name});
         CHECK(field != nullptr);
 
         if (field) {
@@ -586,7 +582,7 @@ TEST_CASE("HPACK high level APIs", "[hpack]")
     // add entries in dynamic table
     {
       std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-      headers->create(HTTP_TYPE_REQUEST);
+      headers->create(HTTPType::REQUEST);
 
       // C.3.1.  First Request
       uint8_t data[] = {0x82, 0x86, 0x84, 0x41, 0x0f, 0x77, 0x77, 0x77, 0x2e, 0x65,
@@ -602,7 +598,7 @@ TEST_CASE("HPACK high level APIs", "[hpack]")
     // clear all entries by setting a maximum size of 0
     {
       std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-      headers->create(HTTP_TYPE_REQUEST);
+      headers->create(HTTPType::REQUEST);
 
       uint8_t data[] = {0x20};
 
@@ -616,7 +612,7 @@ TEST_CASE("HPACK high level APIs", "[hpack]")
     // make the maximum size back to 4096
     {
       std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-      headers->create(HTTP_TYPE_REQUEST);
+      headers->create(HTTPType::REQUEST);
 
       uint8_t data[] = {0x3f, 0xe1, 0x1f};
 
@@ -630,7 +626,7 @@ TEST_CASE("HPACK high level APIs", "[hpack]")
     // error with exceeding the limit (MAX_TABLE_SIZE)
     {
       std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-      headers->create(HTTP_TYPE_REQUEST);
+      headers->create(HTTPType::REQUEST);
 
       uint8_t data[] = {0x3f, 0xe2, 0x1f};
 
@@ -639,37 +635,6 @@ TEST_CASE("HPACK high level APIs", "[hpack]")
       CHECK(len == HPACK_ERROR_COMPRESSION_ERROR);
     }
   }
-}
-
-// Validates that hpack_encode_header_block() lower-cases mixed-case field
-// names per RFC 7540 § 8.1.2 before emitting them. The lower-case step is the
-// path that goes through ts::ascii::tolower_copy; if a regression broke the
-// lowercasing, the byte-for-byte comparison below would fail.
-TEST_CASE("HPACK encode lower-cases mixed-case field names", "[hpack]")
-{
-  uint8_t            buf_mixed[BUFSIZE_FOR_REGRESSION_TEST];
-  uint8_t            buf_lower[BUFSIZE_FOR_REGRESSION_TEST];
-  HpackIndexingTable table_mixed(MAX_TABLE_SIZE);
-  HpackIndexingTable table_lower(MAX_TABLE_SIZE);
-
-  // Use a name long enough to exercise the 16-byte SSE2 body when present.
-  auto encode_one = [](HpackIndexingTable &table, uint8_t *buf, const char *name, const char *value) -> int64_t {
-    std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-    headers->create(HTTP_TYPE_REQUEST);
-    MIMEField *field = mime_field_create(headers->m_heap, headers->m_http->m_fields_impl);
-    field->name_set(headers->m_heap, headers->m_http->m_fields_impl, name, strlen(name));
-    field->value_set(headers->m_heap, headers->m_http->m_fields_impl, value, strlen(value));
-    mime_hdr_field_attach(headers->m_http->m_fields_impl, field, 1, nullptr);
-    std::memset(buf, 0, BUFSIZE_FOR_REGRESSION_TEST);
-    return hpack_encode_header_block(table, buf, BUFSIZE_FOR_REGRESSION_TEST, headers.get());
-  };
-
-  int64_t mixed_len = encode_one(table_mixed, buf_mixed, "Long-Custom-Header-Name", "abc");
-  int64_t lower_len = encode_one(table_lower, buf_lower, "long-custom-header-name", "abc");
-
-  REQUIRE(mixed_len > 0);
-  REQUIRE(mixed_len == lower_len);
-  REQUIRE(std::memcmp(buf_mixed, buf_lower, lower_len) == 0);
 }
 
 namespace
@@ -754,7 +719,7 @@ TEST_CASE("HPACK oversized literal field is rejected", "[hpack]")
     std::vector<uint8_t> block = build_literal_incremental_field("x-big-value", value);
 
     std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-    headers->create(HTTP_TYPE_REQUEST);
+    headers->create(HTTPType::REQUEST);
 
     int64_t len = hpack_decode_header_block(indexing_table, headers.get(), block.data(), block.size(), LARGE_MAX_HEADER_SIZE,
                                             MAX_TABLE_SIZE, LARGE_MAX_HEADER_SIZE);
@@ -774,7 +739,7 @@ TEST_CASE("HPACK oversized literal field is rejected", "[hpack]")
     std::vector<uint8_t> block = build_literal_incremental_field(name, "small-value");
 
     std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-    headers->create(HTTP_TYPE_REQUEST);
+    headers->create(HTTPType::REQUEST);
 
     int64_t len = hpack_decode_header_block(indexing_table, headers.get(), block.data(), block.size(), LARGE_MAX_HEADER_SIZE,
                                             MAX_TABLE_SIZE, LARGE_MAX_HEADER_SIZE);
@@ -797,7 +762,7 @@ TEST_CASE("HPACK oversized literal field is rejected", "[hpack]")
     std::vector<uint8_t> block = build_literal_incremental_field_indexed_name(STATIC_INDEX_PATH, value);
 
     std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
-    headers->create(HTTP_TYPE_REQUEST);
+    headers->create(HTTPType::REQUEST);
 
     int64_t len = hpack_decode_header_block(indexing_table, headers.get(), block.data(), block.size(), LARGE_MAX_HEADER_SIZE,
                                             MAX_TABLE_SIZE, LARGE_MAX_HEADER_SIZE);
@@ -807,4 +772,34 @@ TEST_CASE("HPACK oversized literal field is rejected", "[hpack]")
     // The unstorable field must not have been inserted into the dynamic table.
     CHECK(indexing_table.size() == 0);
   }
+}
+// Validates that hpack_encode_header_block() lower-cases mixed-case field
+// names per RFC 7540 § 8.1.2 before emitting them. The lower-case step is the
+// path that goes through ts::ascii::tolower_copy; if a regression broke the
+// lowercasing, the byte-for-byte comparison below would fail.
+TEST_CASE("HPACK encode lower-cases mixed-case field names", "[hpack]")
+{
+  uint8_t            buf_mixed[BUFSIZE_FOR_REGRESSION_TEST];
+  uint8_t            buf_lower[BUFSIZE_FOR_REGRESSION_TEST];
+  HpackIndexingTable table_mixed(MAX_TABLE_SIZE);
+  HpackIndexingTable table_lower(MAX_TABLE_SIZE);
+
+  // Use a name long enough to exercise the 16-byte SSE2 body when present.
+  auto encode_one = [](HpackIndexingTable &table, uint8_t *buf, const char *name, const char *value) -> int64_t {
+    std::unique_ptr<HTTPHdr, void (*)(HTTPHdr *)> headers(new HTTPHdr, destroy_http_hdr);
+    headers->create(HTTPType::REQUEST);
+    MIMEField *field = mime_field_create(headers->m_heap, headers->m_http->m_fields_impl);
+    field->name_set(headers->m_heap, headers->m_http->m_fields_impl, std::string_view{name});
+    field->value_set(headers->m_heap, headers->m_http->m_fields_impl, std::string_view{value});
+    mime_hdr_field_attach(headers->m_http->m_fields_impl, field, 1, nullptr);
+    std::memset(buf, 0, BUFSIZE_FOR_REGRESSION_TEST);
+    return hpack_encode_header_block(table, buf, BUFSIZE_FOR_REGRESSION_TEST, headers.get());
+  };
+
+  int64_t mixed_len = encode_one(table_mixed, buf_mixed, "Long-Custom-Header-Name", "abc");
+  int64_t lower_len = encode_one(table_lower, buf_lower, "long-custom-header-name", "abc");
+
+  REQUIRE(mixed_len > 0);
+  REQUIRE(mixed_len == lower_len);
+  REQUIRE(std::memcmp(buf_mixed, buf_lower, lower_len) == 0);
 }

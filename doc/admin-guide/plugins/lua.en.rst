@@ -463,6 +463,73 @@ Here is an example:
 
 :ref:`TOP <admin-plugins-ts-lua>`
 
+ts.connection_limit_exempt_list_add
+------------------------------------
+**syntax:** *success = ts.connection_limit_exempt_list_add(IP_RANGES)*
+
+**context:** global
+
+**description**: Add IP ranges to the per-client connection limit exempt list. This function wraps the TSConnectionLimitExemptListAdd API.
+
+The IP_RANGES parameter should be a string containing one or more IP address ranges in CIDR notation, separated by commas. Client connections from these IP ranges will be exempt from per-client connection limits.
+
+Returns true on success, false on failure.
+
+Here is an example:
+
+::
+
+       if ts.connection_limit_exempt_list_add('10.0.0.0/8,192.168.1.0/24') then
+           ts.debug('Successfully added IP ranges to exempt list')
+       else
+           ts.error('Failed to add IP ranges to exempt list')
+       end
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.connection_limit_exempt_list_remove
+---------------------------------------
+**syntax:** *success = ts.connection_limit_exempt_list_remove(IP_RANGES)*
+
+**context:** global
+
+**description**: Remove IP ranges from the per-client connection limit exempt list. This function wraps the TSConnectionLimitExemptListRemove API.
+
+The IP_RANGES parameter should be a string containing one or more IP address ranges in CIDR notation, separated by commas.
+
+Returns true on success, false on failure.
+
+Here is an example:
+
+::
+
+       if ts.connection_limit_exempt_list_remove('192.168.1.0/24') then
+           ts.debug('Successfully removed IP range from exempt list')
+       else
+           ts.error('Failed to remove IP range from exempt list')
+       end
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.connection_limit_exempt_list_clear
+--------------------------------------
+**syntax:** *ts.connection_limit_exempt_list_clear()*
+
+**context:** global
+
+**description**: Clear all IP ranges from the per-client connection limit exempt list. This function wraps the TSConnectionLimitExemptListClear API.
+
+This function removes all entries from the exempt list.
+
+Here is an example:
+
+::
+
+       ts.connection_limit_exempt_list_clear()
+       ts.debug('Cleared connection limit exempt list')
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
 Remap status constants
 ----------------------
 **context:** do_remap
@@ -1064,6 +1131,90 @@ Here is an example:
 
 :ref:`TOP <admin-plugins-ts-lua>`
 
+ts.client_request.client_addr.get_verified_addr
+-----------------------------------------------
+**syntax:** *ip, family = ts.client_request.client_addr.get_verified_addr()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: This function can be used to get the verified client IP address for the current transaction.
+
+The verified address is set by plugins (typically earlier in the transaction) to provide a reliable client IP address.
+This is useful when Traffic Server is behind a proxy or load balancer that provides the real client IP through
+mechanisms like PROXY protocol, X-Forwarded-For headers, or X-Real-IP headers.
+
+The ts.client_request.client_addr.get_verified_addr function returns two values: ip is a string and family is a number.
+If no verified address has been set, both return values will be nil.
+
+Here is an example:
+
+::
+
+    function do_remap()
+        ip, family = ts.client_request.client_addr.get_verified_addr()
+        if ip then
+            ts.debug(ip)               -- 192.168.1.100
+            ts.debug(family)           -- 2(AF_INET)
+        else
+            ts.debug("No verified address set")
+        end
+        return 0
+    end
+
+When ``proxy.config.acl.subjects`` is set to ``PLUGIN``, Traffic Server will use the verified address (if set)
+for ACL evaluation instead of the actual client connection address.
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_addr.set_verified_addr
+-----------------------------------------------
+**syntax:** *ts.client_request.client_addr.set_verified_addr(ip, family)*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: This function can be used to set a verified client IP address for the current transaction.
+
+This function enables plugins to provide a reliable client IP address for Traffic Server and other plugins.
+Plugins that call this function are expected to validate the IP address before setting it.
+
+**Parameters:**
+
+* ``ip`` - string: The IP address to set (e.g., "192.168.1.100" or "2001:db8::1")
+* ``family`` - number: The address family (`TS_LUA_AF_INET` for IPv4, `TS_LUA_AF_INET6` for IPv6)
+
+Here is an example:
+
+::
+
+    function do_remap()
+        -- Get real client IP from X-Forwarded-For header
+        local xff = ts.client_request.header["X-Forwarded-For"]
+
+        if xff then
+            -- Parse the first IP from X-Forwarded-For
+            local real_ip = string.match(xff, "([^,]+)")
+
+            if real_ip then
+                -- Trim whitespace
+                real_ip = real_ip:match("^%s*(.-)%s*$")
+
+                -- Set as verified address (IPv4 example, family=TS_LUA_AF_INET)
+                ts.client_request.client_addr.set_verified_addr(real_ip, TS_LUA_AF_INET)
+                ts.debug("Set verified address to: " .. real_ip)
+            end
+        end
+
+        return 0
+    end
+
+**Important Notes:**
+
+* For IPv6 addresses, use TS_LUA_AF_INET6.
+* Set the verified address as early as possible in the transaction lifecycle to ensure it's available
+  for all subsequent processing.
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
 ts.client_request.get_url_host
 ------------------------------
 **syntax:** *host = ts.client_request.get_url_host()*
@@ -1264,6 +1415,422 @@ Here is an example:
     function do_global_read_request()
         ssl_curve = ts.client_request.get_ssl_curve()
         ts.debug(ssl_curve)             -- X25519
+    end
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_cert_get_pem
+-----------------------------------------------
+**syntax:** *ts.client_request.client_cert_get_pem()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the PEM-encoded client certificate (for mTLS connections).
+
+Returns the client certificate in PEM format, or nil if no client certificate is present.
+
+Here is an example:
+
+::
+
+    function do_global_read_request()
+        pem = ts.client_request.client_cert_get_pem()
+        if pem then
+            ts.debug('Client cert PEM: ' .. pem)
+        end
+    end
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_cert_get_subject
+-----------------------------------------------
+**syntax:** *ts.client_request.client_cert_get_subject()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the subject DN from the client certificate.
+
+Returns the subject distinguished name in RFC2253 format, or nil if not available.
+
+Here is an example:
+
+::
+
+    function do_global_read_request()
+        subject = ts.client_request.client_cert_get_subject()
+        if subject then
+            ts.debug('Client cert subject: ' .. subject)
+        end
+    end
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_cert_get_issuer
+-----------------------------------------------
+**syntax:** *ts.client_request.client_cert_get_issuer()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the issuer DN from the client certificate.
+
+Returns the issuer distinguished name in RFC2253 format, or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_cert_get_serial
+-----------------------------------------------
+**syntax:** *ts.client_request.client_cert_get_serial()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the serial number from the client certificate.
+
+Returns the certificate serial number as a string, or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_cert_get_signature
+-----------------------------------------------
+**syntax:** *ts.client_request.client_cert_get_signature()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the signature from the client certificate.
+
+Returns the certificate signature as a colon-separated hex string, or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_cert_get_not_before
+-----------------------------------------------
+**syntax:** *ts.client_request.client_cert_get_not_before()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the "not before" timestamp from the client certificate.
+
+Returns the certificate validity start date/time as a string, or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_cert_get_not_after
+-----------------------------------------------
+**syntax:** *ts.client_request.client_cert_get_not_after()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the "not after" timestamp from the client certificate.
+
+Returns the certificate validity end date/time as a string, or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_cert_get_version
+-----------------------------------------------
+**syntax:** *ts.client_request.client_cert_get_version()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the X.509 version from the client certificate.
+
+Returns the certificate version as an integer (typically 2 for v3 certificates), or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_cert_get_san_dns
+-----------------------------------------------
+**syntax:** *ts.client_request.client_cert_get_san_dns()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get DNS Subject Alternative Names from the client certificate.
+
+Returns a Lua table (array) of DNS names, or nil if none are present.
+
+Here is an example:
+
+::
+
+    function do_global_read_request()
+        dns_names = ts.client_request.client_cert_get_san_dns()
+        if dns_names then
+            for i, name in ipairs(dns_names) do
+                ts.debug('DNS SAN: ' .. name)
+            end
+        end
+    end
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_cert_get_san_ip
+-----------------------------------------------
+**syntax:** *ts.client_request.client_cert_get_san_ip()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get IP address Subject Alternative Names from the client certificate.
+
+Returns a Lua table (array) of IP addresses, or nil if none are present.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_cert_get_san_email
+-----------------------------------------------
+**syntax:** *ts.client_request.client_cert_get_san_email()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get email Subject Alternative Names from the client certificate.
+
+Returns a Lua table (array) of email addresses, or nil if none are present.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.client_cert_get_san_uri
+-----------------------------------------------
+**syntax:** *ts.client_request.client_cert_get_san_uri()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get URI Subject Alternative Names from the client certificate.
+
+Returns a Lua table (array) of URIs, or nil if none are present.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.server_cert_get_pem
+-----------------------------------------------
+**syntax:** *ts.client_request.server_cert_get_pem()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the PEM-encoded server certificate (the certificate ATS presented to the client).
+
+Returns the server certificate in PEM format, or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.server_cert_get_subject
+-----------------------------------------------
+**syntax:** *ts.client_request.server_cert_get_subject()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the subject DN from the server certificate.
+
+Returns the subject distinguished name in RFC2253 format, or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.server_cert_get_issuer
+-----------------------------------------------
+**syntax:** *ts.client_request.server_cert_get_issuer()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the issuer DN from the server certificate.
+
+Returns the issuer distinguished name in RFC2253 format, or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.server_cert_get_serial
+-----------------------------------------------
+**syntax:** *ts.client_request.server_cert_get_serial()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the serial number from the server certificate.
+
+Returns the certificate serial number as a string, or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.server_cert_get_signature
+-----------------------------------------------
+**syntax:** *ts.client_request.server_cert_get_signature()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the signature from the server certificate.
+
+Returns the certificate signature as a colon-separated hex string, or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.server_cert_get_not_before
+-----------------------------------------------
+**syntax:** *ts.client_request.server_cert_get_not_before()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the "not before" timestamp from the server certificate.
+
+Returns the certificate validity start date/time as a string, or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.server_cert_get_not_after
+-----------------------------------------------
+**syntax:** *ts.client_request.server_cert_get_not_after()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the "not after" timestamp from the server certificate.
+
+Returns the certificate validity end date/time as a string, or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.server_cert_get_version
+-----------------------------------------------
+**syntax:** *ts.client_request.server_cert_get_version()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get the X.509 version from the server certificate.
+
+Returns the certificate version as an integer (typically 2 for v3 certificates), or nil if not available.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.server_cert_get_san_dns
+-----------------------------------------------
+**syntax:** *ts.client_request.server_cert_get_san_dns()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get DNS Subject Alternative Names from the server certificate.
+
+Returns a Lua table (array) of DNS names, or nil if none are present.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.server_cert_get_san_ip
+-----------------------------------------------
+**syntax:** *ts.client_request.server_cert_get_san_ip()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get IP address Subject Alternative Names from the server certificate.
+
+Returns a Lua table (array) of IP addresses, or nil if none are present.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.server_cert_get_san_email
+-----------------------------------------------
+**syntax:** *ts.client_request.server_cert_get_san_email()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get email Subject Alternative Names from the server certificate.
+
+Returns a Lua table (array) of email addresses, or nil if none are present.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.server_cert_get_san_uri
+-----------------------------------------------
+**syntax:** *ts.client_request.server_cert_get_san_uri()*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: Get URI Subject Alternative Names from the server certificate.
+
+Returns a Lua table (array) of URIs, or nil if none are present.
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.get_pp_info
+-----------------------------------------------
+**syntax:** *value = ts.client_request.get_pp_info(key)*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: This function can be used to get PROXY protocol information as a string value.
+
+The *key* parameter should be one of the following constants:
+
+* **TS_LUA_PP_INFO_SRC_ADDR** - Source IP address
+* **TS_LUA_PP_INFO_DST_ADDR** - Destination IP address
+
+You can also pass a TLV type ID (0x00-0xFF) to retrieve custom TLV values from PROXY protocol v2.
+
+Returns the string value if available, or **nil** if the information is not available or PROXY protocol is not in use.
+
+Here is an example:
+
+::
+
+    function do_remap()
+        local pp_version = ts.client_request.get_pp_info_int(TS_LUA_PP_INFO_VERSION)
+        if pp_version then
+            local src_addr = ts.client_request.get_pp_info(TS_LUA_PP_INFO_SRC_ADDR)
+            local dst_addr = ts.client_request.get_pp_info(TS_LUA_PP_INFO_DST_ADDR)
+            ts.debug(string.format('PROXY v%d: %s -> %s', pp_version, src_addr, dst_addr))
+        end
+        return 0
+    end
+
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.client_request.get_pp_info_int
+-----------------------------------------------
+**syntax:** *value = ts.client_request.get_pp_info_int(key)*
+
+**context:** do_remap/do_os_response or do_global_* or later
+
+**description**: This function can be used to get PROXY protocol information as an integer value.
+
+The *key* parameter should be one of the following constants:
+
+* **TS_LUA_PP_INFO_VERSION** - PROXY protocol version (1 or 2)
+* **TS_LUA_PP_INFO_SRC_PORT** - Source port number
+* **TS_LUA_PP_INFO_DST_PORT** - Destination port number
+* **TS_LUA_PP_INFO_PROTOCOL** - IP protocol family (AF_INET or AF_INET6)
+* **TS_LUA_PP_INFO_SOCK_TYPE** - Socket type (SOCK_STREAM, SOCK_DGRAM, etc.)
+
+Returns the integer value if available, or **nil** if the information is not available or PROXY protocol is not in use.
+
+Here is an example:
+
+::
+
+    function do_remap()
+        local pp_version = ts.client_request.get_pp_info_int(TS_LUA_PP_INFO_VERSION)
+        if pp_version then
+            local src_port = ts.client_request.get_pp_info_int(TS_LUA_PP_INFO_SRC_PORT)
+            local dst_port = ts.client_request.get_pp_info_int(TS_LUA_PP_INFO_DST_PORT)
+            ts.debug(string.format('PROXY v%d ports: %d -> %d', pp_version, src_port, dst_port))
+        end
+        return 0
     end
 
 
@@ -1849,6 +2416,7 @@ Socket address family
 
     TS_LUA_AF_INET (2)
     TS_LUA_AF_INET6 (10)
+    TS_LUA_AF_UNIX (1)
 
 
 :ref:`TOP <admin-plugins-ts-lua>`
@@ -1918,7 +2486,7 @@ Here is an example:
         print(name)             -- test
     end
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.server_request.server_addr.get_nexthop_port
 ----------------------------------------------
@@ -1939,7 +2507,51 @@ Here is an example:
         print(name)             -- test
     end
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.http.get_next_hop_strategy
+-----------------------------
+**syntax:** *ts.http.get_next_hop_strategy()*
+
+**context:** function @ TS_LUA_HOOK_READ_REQUEST_HDR or do_remap()
+
+**description** Returns the name of the current next hop selection strategy, or nil string if no strategy is in use.
+
+Here is an example:
+
+::
+
+    function do_remap()
+		  local strategy = ts.http.get_next_hop_strategy()
+			ts.debug("Using strategy: " .. strategy)
+		end
+
+:ref:`TOP <admin-plugins-ts-lua>`
+
+ts.http.set_next_hop_strategy
+-----------------------------
+**syntax:** *ts.http.set_next_hop_strategy(str)*
+
+**context:** function @ TS_LUA_HOOK_READ_REQUEST_HDR or do_remap()
+
+**description** Looks for the named strategy and sets the current
+transaction to use that strategy.
+
+Use empty string or "null" to clear the strategy and fall back to
+parent.config or the remap to url.
+
+Here is an example:
+
+::
+
+    function do_remap()
+		  local uri = ts.client_request.get_uri()
+			if uri == "otherhost" then
+			  ts.http.set_next_hop_strategy("otherhost")
+			end
+		end
+
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.sha256
 ---------
@@ -1960,7 +2572,7 @@ Here is an example:
     end
 
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.sha256_bin
 -------------
@@ -1980,7 +2592,7 @@ Here is an example:
     end
 
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.hmac_md5
 -----------
@@ -2006,7 +2618,7 @@ Here is an example:
     end
 
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.hmac_sha1
 ------------
@@ -2032,7 +2644,7 @@ Here is an example:
     end
 
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.hmac_sha256
 --------------
@@ -2058,7 +2670,7 @@ Here is an example:
     end
 
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.server_request.server_addr.get_ip
 ------------------------------------
@@ -3367,7 +3979,7 @@ ts.http.get_ssn_remote_addr
 
 **description:** This function can be used to get the remote address (IP, port, family) of the session.
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.http.get_client_received_error
 ---------------------------------
@@ -3387,7 +3999,7 @@ Here is an example
         ts.debug('txn_close: '..code)
     end
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.http.get_client_sent_error
 -----------------------------
@@ -3397,7 +4009,7 @@ ts.http.get_client_sent_error
 
 **description:** This function can be used to get the client sent error from transaction.
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.http.get_server_received_error
 ---------------------------------
@@ -3407,7 +4019,7 @@ ts.http.get_server_received_error
 
 **description:** This function can be used to get the server received error from transaction.
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.http.get_server_sent_error
 -----------------------------
@@ -3417,7 +4029,7 @@ ts.http.get_server_sent_error
 
 **description:** This function can be used to get the server sent error from transaction.
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.add_package_path
 -------------------
@@ -4203,13 +4815,13 @@ Http config constants
     TS_LUA_CONFIG_SSL_CLIENT_SNI_POLICY
     TS_LUA_CONFIG_SSL_CLIENT_PRIVATE_KEY_FILENAME
     TS_LUA_CONFIG_SSL_CLIENT_CA_CERT_FILENAME
-    TS_LUA_CONFIG_SSL_CLIENT_CA_CERT_PATH
     TS_LUA_CONFIG_HTTP_HOST_RESOLUTION_PREFERENCE
     TS_LUA_CONFIG_PLUGIN_VC_DEFAULT_BUFFER_INDEX
     TS_LUA_CONFIG_PLUGIN_VC_DEFAULT_BUFFER_WATER_MARK
     TS_LUA_CONFIG_NET_SOCK_NOTSENT_LOWAT
     TS_LUA_CONFIG_BODY_FACTORY_RESPONSE_SUPPRESSION_MODE
     TS_LUA_CONFIG_HTTP_CACHE_POST_METHOD
+    TS_LUA_CONFIG_HTTP_CACHE_TARGETED_CACHE_CONTROL_HEADERS
     TS_LUA_CONFIG_LAST_ENTRY
 
 :ref:`TOP <admin-plugins-ts-lua>`
@@ -4438,6 +5050,8 @@ Milestone constants
     TS_LUA_MILESTONE_PLUGIN_TOTAL
     TS_LUA_MILESTONE_TLS_HANDSHAKE_START
     TS_LUA_MILESTONE_TLS_HANDSHAKE_END
+    TS_LUA_MILESTONE_SERVER_TLS_HANDSHAKE_START
+    TS_LUA_MILESTONE_SERVER_TLS_HANDSHAKE_END
 
 
 :ref:`TOP <admin-plugins-ts-lua>`
@@ -4593,7 +5207,7 @@ ts.vconn.get_fd
 
 **description:** This function can be used to get the file descriptor of the virtual connection.
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.vconn.disable_h2
 -------------------
@@ -4603,7 +5217,7 @@ ts.vconn.disable_h2
 
 **description:** This function can be used to disable http/2 for the virtual connection.
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 ts.vconn.get_remote_addr
 ------------------------
@@ -4613,7 +5227,7 @@ ts.vconn.get_remote_addr
 
 **description:** This function can be used to get the remote address (IP, port, family) of the virtual connection.
 
-`TOP <#ts-lua-plugin>`_
+:ref:`TOP <admin-plugins-ts-lua>`
 
 Todo
 ====

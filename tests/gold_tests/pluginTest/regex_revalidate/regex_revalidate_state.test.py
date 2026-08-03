@@ -35,7 +35,6 @@ server = Test.MakeOriginServer("server")
 
 # Define ATS and configure
 ts = Test.MakeATSProcess("ts")
-ts.StartupTimeout = 120
 
 # **testname is required**
 testName = "regex_revalidate_state"
@@ -123,7 +122,7 @@ ts.Disk.records_config.update(
 # This TestRun creates the state file so it exists when the ts process's Setup
 # logic is run so that it can be chowned at that point.
 tr = Test.AddTestRun("Populate the regex_revalidate state file")
-tr.Processes.Default.Command = f'mkdir -p {os.path.dirname(reval_state_path)} && touch {reval_state_path}'
+tr.Processes.Default.Command = f'touch {reval_state_path}'
 
 # Start ATS and evaluate the new state file
 tr = Test.AddTestRun("Initial load, state merged")

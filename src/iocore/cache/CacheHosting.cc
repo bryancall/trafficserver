@@ -25,6 +25,7 @@
 #include "Stripe.h"
 #include "iocore/cache/CacheDefs.h"
 #include "iocore/eventsystem/Tasks.h"
+#include "mgmt/config/ConfigContextDiags.h"
 #include "swoc/swoc_file.h"
 
 #include "tscore/HostLookup.h"
@@ -38,6 +39,7 @@ namespace
 DbgCtl dbg_ctl_cache_hosting{"cache_hosting"};
 DbgCtl dbg_ctl_matcher{"matcher"};
 
+constexpr static int MAX_VOLUME_IDX = 255;
 } // end anonymous namespace
 
 /*************************************************************
@@ -46,12 +48,11 @@ DbgCtl dbg_ctl_matcher{"matcher"};
 
 CacheHostMatcher::CacheHostMatcher(const char *name, CacheType typ) : data_array(nullptr), array_len(-1), num_el(-1), type(typ)
 {
-  host_lookup = new HostLookup(name);
+  host_lookup = std::make_unique<HostLookup>(name);
 }
 
 CacheHostMatcher::~CacheHostMatcher()
 {
-  delete host_lookup;
   delete[] data_array;
 }
 
@@ -99,13 +100,13 @@ CacheHostMatcher::AllocateSpace(int num_entries)
   num_el    = 0;
 }
 
-// void CacheHostMatcher::Match(RequestData* rdata, Result* result)
+// void CacheHostMatcher::Match(std::string_view rdata, Result* result)
 //
 //  Searches our tree and updates argresult for each element matching
 //    arg hostname
 //
 void
-CacheHostMatcher::Match(const char *rdata, int rlen, CacheHostResult *result) const
+CacheHostMatcher::Match(std::string_view rdata, CacheHostResult *result) const
 {
   void            *opaque_ptr;
   CacheHostRecord *data_ptr;
@@ -117,14 +118,13 @@ CacheHostMatcher::Match(const char *rdata, int rlen, CacheHostResult *result) co
     return;
   }
 
-  if (rlen == 0) {
+  if (rdata.empty()) {
     return;
   }
 
-  std::string_view data{rdata, static_cast<size_t>(rlen)};
-  HostLookupState  s;
+  HostLookupState s;
 
-  r = host_lookup->MatchFirst(data, &s, &opaque_ptr);
+  r = host_lookup->MatchFirst(rdata, &s, &opaque_ptr);
 
   while (r == true) {
     ink_assert(opaque_ptr != nullptr);
@@ -189,7 +189,7 @@ CacheHostMatcher::NewEntry(matcher_line *line_info)
  *   End class HostMatcher
  *************************************************************/
 
-CacheHostTable::CacheHostTable(Cache *c, CacheType typ)
+CacheHostTable::CacheHostTable(Cache *c, CacheType typ, ConfigContext ctx)
 {
   ats_scoped_str config_path;
 
@@ -200,15 +200,10 @@ CacheHostTable::CacheHostTable(Cache *c, CacheType typ)
   config_path = RecConfigReadConfigPath("proxy.config.cache.hosting_filename");
   ink_release_assert(config_path);
 
-  m_numEntries = this->BuildTable(config_path);
+  m_numEntries = this->BuildTable(config_path, ctx);
 }
 
-CacheHostTable::~CacheHostTable()
-{
-  if (hostMatch != nullptr) {
-    delete hostMatch;
-  }
-}
+CacheHostTable::~CacheHostTable() {}
 
 // void ControlMatcher<Data, Result>::Print()
 //
@@ -223,24 +218,15 @@ CacheHostTable::Print() const
   }
 }
 
-// void ControlMatcher<Data, Result>::Match(RequestData* rdata
-//                                          Result* result)
+// void ControlMatcher<Result>::Match(std::string_view rdata
+//                                    Result* result)
 //
 //   Queries each table for the Result*
 //
 void
-CacheHostTable::Match(const char *rdata, int rlen, CacheHostResult *result) const
+CacheHostTable::Match(std::string_view rdata, CacheHostResult *result) const
 {
-  hostMatch->Match(rdata, rlen, result);
-}
-
-int
-CacheHostTable::config_callback(const char * /* name ATS_UNUSED */, RecDataT /* data_type ATS_UNUSED */,
-                                RecData /* data ATS_UNUSED */, void *cookie)
-{
-  ReplaceablePtr<CacheHostTable> *ppt = static_cast<ReplaceablePtr<CacheHostTable> *>(cookie);
-  eventProcessor.schedule_imm(new CacheHostTableConfig(ppt), ET_TASK);
-  return 0;
+  hostMatch->Match(rdata, result);
 }
 
 int fstat_wrapper(int fd, struct stat *s);
@@ -251,9 +237,9 @@ int fstat_wrapper(int fd, struct stat *s);
 //      from it
 //
 int
-CacheHostTable::BuildTableFromString(const char *config_file_path, char *file_buf)
+CacheHostTable::BuildTableFromString(const char *config_file_path, char *file_buf, ConfigContext ctx)
 {
-  Note("%s loading ...", ts::filename::HOSTING);
+  CfgLoadLog(ctx, DL_Note, "%s loading ...", ts::filename::HOSTING);
 
   // Table build locals
   Tokenizer      bufTok("\n");
@@ -275,7 +261,7 @@ CacheHostTable::BuildTableFromString(const char *config_file_path, char *file_bu
     /* no hosting customers -- put all the volumes in the
        generic table */
     if (gen_host_rec.Init(type)) {
-      Warning("Problems encountered while initializing the Generic Volume");
+      CfgLoadLog(ctx, DL_Warning, "Problems encountered while initializing the Generic Volume");
     }
     return 0;
   }
@@ -295,7 +281,7 @@ CacheHostTable::BuildTableFromString(const char *config_file_path, char *file_bu
       errPtr  = parseConfigLine(const_cast<char *>(tmp), current, &config_tags);
 
       if (errPtr != nullptr) {
-        Warning("%s discarding %s entry at line %d : %s", matcher_name, config_file_path, line_num, errPtr);
+        CfgLoadLog(ctx, DL_Warning, "%s discarding %s entry at line %d : %s", matcher_name, config_file_path, line_num, errPtr);
         ats_free(current);
       } else {
         // Line parsed ok.  Figure out what the destination
@@ -332,14 +318,14 @@ CacheHostTable::BuildTableFromString(const char *config_file_path, char *file_bu
        generic table */
 
     if (gen_host_rec.Init(type)) {
-      Warning("Problems encountered while initializing the Generic Volume");
+      CfgLoadLog(ctx, DL_Warning, "Problems encountered while initializing the Generic Volume");
     }
-    Note("%s finished loading", ts::filename::HOSTING);
+    CfgLoadLog(ctx, DL_Note, "%s finished loading", ts::filename::HOSTING);
     return 0;
   }
 
   if (hostDomain > 0) {
-    hostMatch = new CacheHostMatcher(matcher_name, type);
+    hostMatch = std::make_unique<CacheHostMatcher>(matcher_name, type);
     hostMatch->AllocateSpace(hostDomain);
   }
   // Traverse the list and build the records table
@@ -360,21 +346,22 @@ CacheHostTable::BuildTableFromString(const char *config_file_path, char *file_bu
         if (current->dest_entry < MATCHER_MAX_TOKENS) {
           current->line[0][current->dest_entry] = nullptr;
         } else {
-          Warning("Problems encountered while initializing the Generic Volume");
+          CfgLoadLog(ctx, DL_Warning, "Problems encountered while initializing the Generic Volume");
         }
 
         current->num_el--;
         if (!gen_host_rec.Init(current, type)) {
           generic_rec_initd = 1;
         } else {
-          Warning("Problems encountered while initializing the Generic Volume");
+          CfgLoadLog(ctx, DL_Warning, "Problems encountered while initializing the Generic Volume");
         }
 
       } else {
         hostMatch->NewEntry(current);
       }
     } else {
-      Warning("%s discarding %s entry with unknown type at line %d", matcher_name, config_file_path, current->line_num);
+      CfgLoadLog(ctx, DL_Warning, "%s discarding %s entry with unknown type at line %d", matcher_name, config_file_path,
+                 current->line_num);
     }
 
     // Deallocate the parsing structure
@@ -383,11 +370,12 @@ CacheHostTable::BuildTableFromString(const char *config_file_path, char *file_bu
     ats_free(last);
   }
 
-  Note("%s finished loading", ts::filename::HOSTING);
+  CfgLoadLog(ctx, DL_Note, "%s finished loading", ts::filename::HOSTING);
 
   if (!generic_rec_initd) {
-    const char *cache_type = (type == CACHE_HTTP_TYPE) ? "http" : "mixt";
-    Warning("No Volumes specified for Generic Hostnames for %s documents: %s cache will be disabled", cache_type, cache_type);
+    const char *cache_type = (type == CacheType::HTTP) ? "http" : "mixt";
+    CfgLoadLog(ctx, DL_Warning, "No Volumes specified for Generic Hostnames for %s documents: %s cache will be disabled",
+               cache_type, cache_type);
   }
 
   ink_assert(second_pass == numEntries);
@@ -399,7 +387,7 @@ CacheHostTable::BuildTableFromString(const char *config_file_path, char *file_bu
 }
 
 int
-CacheHostTable::BuildTable(const char *config_file_path)
+CacheHostTable::BuildTable(const char *config_file_path, ConfigContext ctx)
 {
   std::error_code ec;
   std::string     content{swoc::file::load(swoc::file::path{config_file_path}, ec)};
@@ -407,16 +395,16 @@ CacheHostTable::BuildTable(const char *config_file_path)
   if (ec) {
     switch (ec.value()) {
     case ENOENT:
-      Warning("Cannot open the config file: %s - %s", config_file_path, strerror(ec.value()));
+      CfgLoadLog(ctx, DL_Warning, "Cannot open the config file: %s - %s", config_file_path, strerror(ec.value()));
       break;
     default:
-      Error("%s failed to load: %s", config_file_path, strerror(ec.value()));
+      CfgLoadFail(ctx, "%s failed to load: %s", config_file_path, strerror(ec.value()));
       gen_host_rec.Init(type);
       return 0;
     }
   }
 
-  return BuildTableFromString(config_file_path, content.data());
+  return BuildTableFromString(config_file_path, content.data(), ctx);
 }
 
 int
@@ -441,7 +429,7 @@ CacheHostRecord::Init(CacheType typ)
     }
   }
   if (!num_cachevols) {
-    Warning("error: No volumes found for Cache Type %d", type);
+    Warning("error: No volumes found for Cache Type %d", static_cast<int>(type));
     return -1;
   }
   stripes     = static_cast<StripeSM **>(ats_malloc(num_vols * sizeof(StripeSM *)));
@@ -466,7 +454,7 @@ CacheHostRecord::Init(matcher_line *line_info, CacheType typ)
   int                    is_vol_present = 0;
   char                   config_file[PATH_NAME_MAX];
 
-  REC_ReadConfigString(config_file, "proxy.config.cache.hosting_filename", PATH_NAME_MAX);
+  RecGetRecordString("proxy.config.cache.hosting_filename", config_file, PATH_NAME_MAX);
   type = typ;
   for (i = 0; i < MATCHER_MAX_TOKENS; i++) {
     char *label = line_info->line[0][i];
@@ -607,10 +595,10 @@ ConfigVolumes::read_config_file()
   if (ec) {
     switch (ec.value()) {
     case ENOENT:
-      Warning("Cannot open the config file: %s - %s", (const char *)config_path, strerror(ec.value()));
+      Warning("Cannot open the config file: %s - %s", config_path.get(), strerror(ec.value()));
       break;
     default:
-      Error("%s failed to load: %s", (const char *)config_path, strerror(ec.value()));
+      Error("%s failed to load: %s", config_path.get(), strerror(ec.value()));
       return;
     }
   }
@@ -653,12 +641,14 @@ ConfigVolumes::BuildListFromString(char *config_file_path, char *file_buf)
     char       *line_end         = nullptr;
     const char *err              = nullptr;
     int         volume_number    = 0;
-    CacheType   scheme           = CACHE_NONE_TYPE;
+    CacheType   scheme           = CacheType::NONE;
     int         size             = 0;
     int         in_percent       = 0;
     bool        ramcache_enabled = true;
     int         avg_obj_size     = -1; // Defaults
     int         fragment_size    = -1;
+    int64_t     ram_cache_size   = -1; // -1 means use shared allocation
+    int64_t     ram_cache_cutoff = -1; // -1 means use global cutoff
 
     while (true) {
       // skip all blank spaces at beginning of line
@@ -703,7 +693,7 @@ ConfigVolumes::BuildListFromString(char *config_file_path, char *file_buf)
           break;
         }
 
-        if (volume_number < 1 || volume_number > 255) {
+        if (volume_number < 1 || volume_number > MAX_VOLUME_IDX) {
           err = "Bad Volume Number";
           break;
         }
@@ -717,10 +707,10 @@ ConfigVolumes::BuildListFromString(char *config_file_path, char *file_buf)
 
         if (!strcasecmp(tmp, "http")) {
           tmp    += 4;
-          scheme  = CACHE_HTTP_TYPE;
+          scheme  = CacheType::HTTP;
         } else if (!strcasecmp(tmp, "mixt")) {
           tmp    += 4;
-          scheme  = CACHE_RTSP_TYPE;
+          scheme  = CacheType::RTSP;
         } else {
           err = "Unexpected end of line";
           break;
@@ -747,17 +737,33 @@ ConfigVolumes::BuildListFromString(char *config_file_path, char *file_buf)
           in_percent = 0;
         }
       } else if (strcasecmp(tmp, "avg_obj_size") == 0) { // match avg_obj_size
-        tmp          += 13;
-        avg_obj_size  = atoi(tmp);
+        tmp += 13;
+        if (!ParseRules::is_digit(*tmp)) {
+          err = "Invalid avg_obj_size value (must start with a number, e.g., 64K)";
+          break;
+        }
+        avg_obj_size = static_cast<int>(ink_atoi64(tmp));
 
-        while (ParseRules::is_digit(*tmp)) {
+        if (avg_obj_size < 0) {
+          err = "Invalid avg_obj_size value (must be >= 0)";
+          break;
+        }
+        while (*tmp && (ParseRules::is_digit(*tmp) || strchr("KMGT", *tmp))) {
           tmp++;
         }
       } else if (strcasecmp(tmp, "fragment_size") == 0) { // match fragment_size
-        tmp           += 14;
-        fragment_size  = atoi(tmp);
+        tmp += 14;
+        if (!ParseRules::is_digit(*tmp)) {
+          err = "Invalid fragment_size value (must start with a number, e.g., 1M)";
+          break;
+        }
+        fragment_size = static_cast<int>(ink_atoi64(tmp));
 
-        while (ParseRules::is_digit(*tmp)) {
+        if (fragment_size < 0) {
+          err = "Invalid fragment_size value (must be >= 0)";
+          break;
+        }
+        while (*tmp && (ParseRules::is_digit(*tmp) || strchr("KMGT", *tmp))) {
           tmp++;
         }
       } else if (strcasecmp(tmp, "ramcache") == 0) { // match ramcache
@@ -772,17 +778,48 @@ ConfigVolumes::BuildListFromString(char *config_file_path, char *file_buf)
           err = "Unexpected end of line";
           break;
         }
+      } else if (strcasecmp(tmp, "ram_cache_size") == 0) { // match ram_cache_size
+        tmp += 15;
+        if (!ParseRules::is_digit(*tmp)) {
+          err = "Invalid ram_cache_size value (must start with a number, e.g., 10G)";
+          break;
+        }
+        ram_cache_size = ink_atoi64(tmp);
+
+        if (ram_cache_size < 0) {
+          err = "Invalid ram_cache_size value (must be >= 0)";
+          break;
+        }
+        // Note: ram_cache_size=0 disables RAM cache for this volume, same as ramcache=false
+        while (*tmp && (ParseRules::is_digit(*tmp) || strchr("KMGT", *tmp))) {
+          tmp++;
+        }
+      } else if (strcasecmp(tmp, "ram_cache_cutoff") == 0) { // match ram_cache_cutoff
+        tmp += 17;
+        if (!ParseRules::is_digit(*tmp)) {
+          err = "Invalid ram_cache_cutoff value (must start with a number, e.g., 5M)";
+          break;
+        }
+        ram_cache_cutoff = ink_atoi64(tmp);
+
+        if (ram_cache_cutoff < 0) {
+          err = "Invalid ram_cache_cutoff value (must be >= 0)";
+          break;
+        }
+        while (*tmp && (ParseRules::is_digit(*tmp) || strchr("KMGT", *tmp))) {
+          tmp++;
+        }
       }
 
       // ends here
       if (end < line_end) {
-        tmp++;
+        tmp = line_end;
       }
     }
 
     if (err) {
       Warning("%s discarding %s entry at line %d : %s", matcher_name, config_file_path, line_num, err);
-    } else if (volume_number && size && scheme) {
+    } else if (volume_number && size && scheme != CacheType::NONE) {
       /* add the config */
 
       ConfigVol *configp = new ConfigVol();
@@ -798,21 +835,71 @@ ConfigVolumes::BuildListFromString(char *config_file_path, char *file_buf)
       configp->size             = size;
       configp->avg_obj_size     = avg_obj_size;
       configp->fragment_size    = fragment_size;
+      configp->ram_cache_size   = ram_cache_size;
+      configp->ram_cache_cutoff = ram_cache_cutoff;
       configp->cachep           = nullptr;
       configp->ramcache_enabled = ramcache_enabled;
       cp_queue.enqueue(configp);
       num_volumes++;
-      if (scheme == CACHE_HTTP_TYPE) {
+      if (scheme == CacheType::HTTP) {
         num_http_volumes++;
       } else {
         ink_release_assert(!"Unexpected non-HTTP cache volume");
       }
-      Dbg(dbg_ctl_cache_hosting, "added volume=%d, scheme=%d, size=%d percent=%d, ramcache enabled=%d", volume_number, scheme, size,
-          in_percent, ramcache_enabled);
+      Dbg(dbg_ctl_cache_hosting,
+          "added volume=%d, scheme=%d, size=%d percent=%d, ramcache enabled=%d, "
+          "ram_cache_size=%" PRId64 ", ram_cache_cutoff=%" PRId64,
+          volume_number, static_cast<int>(scheme), size, in_percent, ramcache_enabled, ram_cache_size, ram_cache_cutoff);
     }
 
     tmp = bufTok.iterNext(&i_state);
   }
 
   return;
+}
+
+// Wrapper function for deleting CacheHostRecord from outside the cache module.
+void
+destroyCacheHostRecord(CacheHostRecord *rec)
+{
+  delete rec;
+}
+
+// Build a CacheHostRecord for @volume= directive with comma-separated volumes
+// This reuses CacheHostRecord::Init() by constructing a minimal matcher_line
+CacheHostRecord *
+createCacheHostRecord(const char *volume_str, char *errbuf, size_t errbufsize)
+{
+  if (!volume_str || !*volume_str) {
+    snprintf(errbuf, errbufsize, "Empty volume specification");
+    return nullptr;
+  }
+
+  CacheHostRecord *host_rec = new CacheHostRecord();
+
+  // Build a minimal matcher_line structure with just the volume= directive
+  char         volume_key[] = "volume";
+  matcher_line ml;
+  memset(&ml, 0, sizeof(ml));
+
+  ml.line[0][0] = volume_key;
+  ml.line[1][0] = const_cast<char *>(volume_str);
+  ml.num_el     = 1;
+  ml.dest_entry = -1;
+  ml.line_num   = 0;
+  ml.type       = MATCH_NONE;
+  ml.next       = nullptr;
+
+  int result = host_rec->Init(&ml, CacheType::HTTP);
+
+  if (result != 0) {
+    delete host_rec;
+    snprintf(errbuf, errbufsize, "Failed to initialize volume record (check volume.config)");
+    return nullptr;
+  }
+
+  Dbg(dbg_ctl_cache_hosting, "Created remap volume record with %d volumes, %d stripes", host_rec->num_cachevols,
+      host_rec->num_vols);
+
+  return host_rec;
 }

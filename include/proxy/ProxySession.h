@@ -185,7 +185,7 @@ public:
 
   IpAllow::ACL acl; ///< IpAllow based method ACL.
 
-  HttpSessionAccept::Options const *accept_options; ///< connection info // L7R TODO: set in constructor
+  HttpSessionAccept::Options const *accept_options{nullptr}; ///< connection info
 
 protected:
   // Hook dispatching state

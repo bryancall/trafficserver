@@ -23,7 +23,7 @@
 
 #include "proxy/http/HttpSM.h"
 #include "proxy/Plugin.h"
-#include "proxy/PreTransactionLogData.h"
+#include "proxy/NonHttpSmLogData.h"
 #include "proxy/logging/LogAccess.h"
 #include "proxy/logging/TransactionLogData.h"
 #include "proxy/logging/Log.h"
@@ -341,7 +341,7 @@ synthesize_request_target(std::string_view method, std::string_view scheme, std:
 std::string_view
 get_pseudo_header_value(HTTPHdr const &hdr, std::string_view name)
 {
-  if (auto const *field = hdr.field_find(name.data(), static_cast<int>(name.size())); field != nullptr) {
+  if (auto const *field = hdr.field_find(name); field != nullptr) {
     return field->value_get();
   }
   return {};
@@ -349,13 +349,13 @@ get_pseudo_header_value(HTTPHdr const &hdr, std::string_view name)
 } // end anonymous namespace
 
 void
-ProxyTransaction::log_pre_transaction_access(HTTPHdr const *request, const char *protocol_str)
+ProxyTransaction::log_non_http_sm_access(HTTPHdr const *request, const char *protocol_str)
 {
   if (get_sm() != nullptr) {
     return;
   }
 
-  if (request == nullptr || !request->valid() || request->type_get() != HTTP_TYPE_REQUEST) {
+  if (request == nullptr || !request->valid() || request->type_get() != HTTPType::REQUEST) {
     return;
   }
 
@@ -364,9 +364,9 @@ ProxyTransaction::log_pre_transaction_access(HTTPHdr const *request, const char 
     return;
   }
 
-  PreTransactionLogData data;
+  NonHttpSmLogData data;
 
-  data.owned_client_request.create(HTTP_TYPE_REQUEST, request->version_get());
+  data.owned_client_request.create(HTTPType::REQUEST, request->version_get());
   data.owned_client_request.copy(request);
   data.m_client_connection_is_ssl = ssn->ssl() != nullptr;
 
@@ -378,10 +378,9 @@ ProxyTransaction::log_pre_transaction_access(HTTPHdr const *request, const char 
   if (!method_sv.empty()) {
     data.owned_method.assign(method_sv.data(), method_sv.size());
   } else {
-    int         method_len = 0;
-    const char *method_str = const_cast<HTTPHdr *>(request)->method_get(&method_len);
-    if (method_str != nullptr && method_len > 0) {
-      data.owned_method.assign(method_str, method_len);
+    auto const mget = const_cast<HTTPHdr *>(request)->method_get();
+    if (!mget.empty()) {
+      data.owned_method.assign(mget.data(), mget.size());
     }
   }
 
@@ -408,9 +407,9 @@ ProxyTransaction::log_pre_transaction_access(HTTPHdr const *request, const char 
   data.m_connection_id  = ssn->connection_id();
   data.m_transaction_id = get_transaction_id();
 
-  data.m_log_code      = SQUID_LOG_ERR_INVALID_REQ;
+  data.m_log_code      = SquidLogCode::ERR_INVALID_REQ;
   data.m_hit_miss_code = SQUID_MISS_NONE;
-  data.m_hier_code     = SQUID_HIER_NONE;
+  data.m_hier_code     = SquidHierarchyCode::NONE;
 
   ink_hrtime const now                                    = ink_get_hrtime();
   data.owned_milestones[TS_MILESTONE_SM_START]            = now;

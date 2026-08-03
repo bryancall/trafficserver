@@ -38,6 +38,7 @@
 #include "proxy/Plugin.h"
 #include "iocore/net/NetVConnection.h"
 #include "tscore/ink_atomic.h"
+#include "tsutil/Metrics.h"
 
 class PluginVCCore;
 
@@ -49,10 +50,10 @@ struct PluginVCState {
 
 inline PluginVCState::PluginVCState() : vio() {}
 
-enum PluginVC_t {
-  PLUGIN_VC_UNKNOWN,
-  PLUGIN_VC_ACTIVE,
-  PLUGIN_VC_PASSIVE,
+enum class PluginVC_t {
+  UNKNOWN,
+  ACTIVE,
+  PASSIVE,
 };
 
 // For the id in set_data/get_data
@@ -61,9 +62,9 @@ enum {
   PLUGIN_VC_DATA_REMOTE,
 };
 
-enum {
-  PLUGIN_VC_MAGIC_ALIVE = 0xaabbccdd,
-  PLUGIN_VC_MAGIC_DEAD  = 0xaabbdead,
+enum class PluginVCMagic_t : uint32_t {
+  ALIVE = 0xaabbccdd,
+  DEAD  = 0xaabbdead,
 };
 
 class PluginVC : public NetVConnection, public PluginIdentity
@@ -163,9 +164,9 @@ private:
   void    update_inactive_time();
   int64_t transfer_bytes(MIOBuffer *transfer_to, IOBufferReader *transfer_from, int64_t act_on);
 
-  uint32_t      magic;
-  PluginVC_t    vc_type;
-  PluginVCCore *core_obj;
+  PluginVCMagic_t magic;
+  PluginVC_t      vc_type;
+  PluginVCCore   *core_obj;
 
   PluginVC *other_side;
 
@@ -252,6 +253,11 @@ private:
 
   Continuation *connect_to = nullptr;
   bool          connected  = false;
+
+  // Transport counters of the plugin that created this intercept, captured at alloc(). Registry-owned
+  // (process-lifetime), so safe to hold raw. Null for core-internal PluginVCs.
+  ts::Metrics::Counter::AtomicType *_bytes     = nullptr;
+  ts::Metrics::Counter::AtomicType *_transfers = nullptr;
 
   IpEndpoint passive_addr_struct;
   IpEndpoint active_addr_struct;

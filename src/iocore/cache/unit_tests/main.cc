@@ -23,10 +23,12 @@
 
 #include "../P_CacheInternal.h"
 #include "api/HttpAPIHooks.h"
+#include "iocore/net/Net.h"
 #include "iocore/net/NetProcessor.h"
 #include "records/RecordsConfig.h"
 #include "tscore/ink_config.h"
 #include "tscore/Layout.h"
+#include "tscore/TSSystemState.h"
 
 #include "main.h"
 #include "swoc/swoc_file.h"
@@ -176,7 +178,7 @@ build_hdrs(HTTPInfo &info, const char *url, const char *content_type)
   HTTPHdr     req;
   HTTPHdr     resp;
   HTTPParser  parser;
-  int         err       = -1;
+  ParseResult err       = ParseResult::ERROR;
   char        buf[1024] = {0};
   const char *start     = buf;
   char       *p         = buf;
@@ -189,17 +191,17 @@ build_hdrs(HTTPInfo &info, const char *url, const char *content_type)
   p += snprintf(p, sizeof(buf) - (p - buf), "Vary: Content-type\n");
   p += snprintf(p, sizeof(buf) - (p - buf), "Proxy-Connection: Keep-Alive\n\n");
 
-  req.create(HTTP_TYPE_REQUEST);
+  req.create(HTTPType::REQUEST);
   http_parser_init(&parser);
 
   while (true) {
     err = req.parse_req(&parser, &start, p, true);
-    if (err != PARSE_RESULT_CONT) {
+    if (err != ParseResult::CONT) {
       break;
     }
   }
 
-  ink_assert(err == PARSE_RESULT_DONE);
+  ink_assert(err == ParseResult::DONE);
 
   memset(buf, 0, sizeof(buf));
   p = buf;
@@ -214,17 +216,17 @@ build_hdrs(HTTPInfo &info, const char *url, const char *content_type)
   p += snprintf(p, sizeof(buf) - (p - buf), "Expires: Fri, 15 Mar 2219 08:55:45 GMT\n");
   p += snprintf(p, sizeof(buf) - (p - buf), "Last-Modified: Thu, 14 Mar 2019 08:47:40 GMT\n\n");
 
-  resp.create(HTTP_TYPE_RESPONSE);
+  resp.create(HTTPType::RESPONSE);
   http_parser_init(&parser);
   start = buf;
 
   while (true) {
     err = resp.parse_resp(&parser, &start, p, true);
-    if (err != PARSE_RESULT_CONT) {
+    if (err != ParseResult::CONT) {
       break;
     }
   }
-  ink_assert(err == PARSE_RESULT_DONE);
+  ink_assert(err == ParseResult::DONE);
 
   info.request_set(&req);
   info.response_set(&resp);
@@ -317,19 +319,23 @@ CacheReadTest::read_event(int event, void *e)
     this->process_event(event);
     break;
   case VC_EVENT_READ_READY: {
+    // Consume all available data blocks and validate against expected data
     while (this->_reader->block_read_avail()) {
       auto str = this->_reader->block_read_view();
       if (memcmp(str.data(), this->_cursor, str.size()) == 0) {
         this->_reader->consume(str.size());
         this->_cursor += str.size();
-        this->process_event(event);
       } else {
+        // Data corruption detected - fail the test immediately
         CHECK(false);
         this->close();
         TEST_DONE();
-        break;
+        return 0;
       }
     }
+    // After consuming all available data, reenable the VIO to signal readiness for more.
+    // This should only be called once per VC_EVENT_READ_READY event, not per-block.
+    this->process_event(event);
     break;
   }
   case VC_EVENT_ERROR:

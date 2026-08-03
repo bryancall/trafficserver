@@ -53,7 +53,7 @@ public:
     resp_buffer = new_MIOBuffer(BUFFER_SIZE_INDEX_32K);
     resp_reader = resp_buffer->alloc_reader();
     http_parser_init(&http_parser);
-    client_response_hdr.create(HTTP_TYPE_RESPONSE);
+    client_response_hdr.create(HTTPType::RESPONSE);
     SET_HANDLER(&FetchSM::fetch_handler);
   }
 
@@ -165,7 +165,7 @@ private:
   HTTPParser           http_parser;
   HTTPHdr              client_response_hdr;
   ChunkedHandler       chunked_handler;
-  TSFetchEvent         callback_events;
+  TSFetchEvent         callback_events{};
   TSFetchWakeUpOptions callback_options    = NO_CALLBACK;
   bool                 req_finished        = false;
   bool                 header_done         = false;

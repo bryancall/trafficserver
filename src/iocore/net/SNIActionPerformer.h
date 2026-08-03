@@ -30,7 +30,6 @@
 
 #include <string>
 #include "swoc/TextView.h"
-#include <string>
 #include <vector>
 
 class SSLNetVConnection;

@@ -44,6 +44,7 @@
 #include <tscore/MgmtDefs.h>
 #include "iocore/net/SessionSharingAPIEnums.h"
 #include "tsutil/Metrics.h"
+#include "tsutil/Bravo.h"
 
 /**
  * Singleton class to keep track of the number of inbound and outbound connections.
@@ -86,27 +87,25 @@ public:
     GlobalConfig(GlobalConfig const &);
     GlobalConfig &operator=(GlobalConfig const &);
 
-    std::chrono::seconds client_alert_delay{60}; ///< Alert delay in seconds.
-    std::chrono::seconds server_alert_delay{60}; ///< Alert delay in seconds.
-    swoc::IPRangeSet     client_exempt_list;     ///< The set of IP addresses to not block due client connection counting.
-    bool                 metric_enabled{false};  ///< Enabling per server metrics.
-    std::string          metric_prefix;          ///< Per server metric prefix.
+    std::chrono::seconds            client_alert_delay{60}; ///< Alert delay in seconds.
+    std::chrono::seconds            server_alert_delay{60}; ///< Alert delay in seconds.
+    bool                            metric_enabled{false};  ///< Enabling per server metrics.
+    std::string                     metric_prefix;          ///< Per server metric prefix.
+    swoc::IPRangeSet                client_exempt_list; ///< The set of IP addresses to not block due client connection counting.
+    mutable ts::bravo::shared_mutex client_exempt_list_mutex; ///< Protects client_exempt_list from concurrent access.
   };
 
   // The names of the configuration values.
   // Unfortunately these are not used in RecordsConfig.cc so that must be made consistent by hand.
   // Note: These need to be @c constexpr or there are static initialization ordering risks.
   static constexpr std::string_view CONFIG_CLIENT_VAR_ALERT_DELAY{"proxy.config.http.per_client.connection.alert_delay"};
-  static constexpr std::string_view CONFIG_CLIENT_VAR_EXEMPT_LIST_FILENAME{
-    "proxy.config.http.per_client.connection.exempt_list.filename"};
+  static constexpr std::string_view CONFIG_CLIENT_VAR_EXEMPT_LIST{"proxy.config.http.per_client.connection.exempt_list"};
   static constexpr std::string_view CONFIG_SERVER_VAR_MAX{"proxy.config.http.per_server.connection.max"};
   static constexpr std::string_view CONFIG_SERVER_VAR_MIN{"proxy.config.http.per_server.connection.min"};
   static constexpr std::string_view CONFIG_SERVER_VAR_MATCH{"proxy.config.http.per_server.connection.match"};
   static constexpr std::string_view CONFIG_SERVER_VAR_ALERT_DELAY{"proxy.config.http.per_server.connection.alert_delay"};
   static constexpr std::string_view CONFIG_SERVER_VAR_METRIC_ENABLED{"proxy.config.http.per_server.connection.metric_enabled"};
   static constexpr std::string_view CONFIG_SERVER_VAR_METRIC_PREFIX{"proxy.config.http.per_server.connection.metric_prefix"};
-
-  static constexpr std::string_view EXEMPT_LIST_ROOT_NODE{"exempt_list"};
 
   /// A record for the outbound connection count.
   /// These are stored per outbound session equivalence class, as determined by the session matching.
@@ -239,6 +238,14 @@ public:
    */
   static TxnState obtain_outbound(TxnConfig const &txn_cnf, std::string_view fqdn, IpEndpoint const &addr);
 
+  /** Get the currently existing inbound groups.
+   * @param [out] groups parameter - pointers to the groups are pushed in to this container.
+   *
+   * The groups are loaded in to @a groups, which is cleared before loading. Note the groups returned will remain valid
+   * although data inside the groups is volatile.
+   */
+  static void get_inbound_groups(std::vector<std::shared_ptr<Group const>> &groups);
+
   /** Get the currently existing outbound groups.
    * @param [out] groups parameter - pointers to the groups are pushed in to this container.
    *
@@ -246,6 +253,12 @@ public:
    * although data inside the groups is volatile.
    */
   static void get_outbound_groups(std::vector<std::shared_ptr<Group const>> &groups);
+
+  /** Write the inbound connection tracking data to JSON.
+   * @return string containing a JSON encoding of the table.
+   */
+  static std::string inbound_to_json_string();
+
   /** Write the outbound connection tracking data to JSON.
    * @return string containing a JSON encoding of the table.
    */
@@ -254,6 +267,15 @@ public:
    * @param f Output file.
    */
   static void dump(FILE *f);
+  /** Write the groups to @a f.
+   * @param f Output file.
+   */
+  static void dump_inbound(FILE *f);
+  /** Write the groups to @a f.
+   * @param f Output file.
+   */
+  static void dump_outbound(FILE *f);
+
   /** Do global initialization.
    *
    * This sets up the global configuration and any configuration update callbacks needed. It is presumed
@@ -264,6 +286,42 @@ public:
    * @param config_cb The callback to invoke when a configuration is updated.
    */
   static void config_init(GlobalConfig *global, TxnConfig *txn, RecConfigUpdateCb const &config_cb);
+
+  /** Set the client connection exempt list programmatically.
+   *
+   * This allows plugins to override the per-client connection exempt list with their own
+   * IPRangeSet. This will replace the existing exempt list entirely.
+   *
+   * @param ip_ranges The IPRangeSet containing the addresses that should be exempt from per-client connection limits.
+   * @return true if the exempt list was successfully updated, false otherwise.
+   */
+  static bool set_client_exempt_list(swoc::IPRangeSet const &ip_ranges);
+
+  /** Add an IP range to the client connection exempt list.
+   *
+   * This allows plugins to add an additional IP range to the existing per-client connection exempt list.
+   * The new range will be added to any existing ranges in the list.
+   *
+   * @param ip_range The IPRange containing the addresses to add to the exempt list.
+   * @return true if the range was successfully added, false otherwise.
+   */
+  static bool add_client_exempt_range(swoc::IPRange const &ip_range);
+
+  /** Remove an IP range from the client connection exempt list.
+   *
+   * This allows plugins to remove an IP range from the existing per-client connection exempt list.
+   * If the range is not present in the list, the operation succeeds without error.
+   *
+   * @param ip_range The IPRange containing the addresses to remove from the exempt list.
+   * @return true if the operation completed successfully, false otherwise.
+   */
+  static bool remove_client_exempt_range(swoc::IPRange const &ip_range);
+
+  /** Clear all IP ranges from the client connection exempt list.
+   *
+   * This allows plugins to remove all entries from the per-client connection exempt list.
+   */
+  static void clear_client_exempt_list();
 
   /// Debug control used for debugging output.
   static inline DbgCtl dbg_ctl{"conn_track"};

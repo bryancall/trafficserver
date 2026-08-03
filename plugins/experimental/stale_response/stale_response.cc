@@ -224,11 +224,12 @@ free_state_info(StateInfo *state)
 int64_t
 aync_memory_total_add(ConfigInfo *plugin_config, int64_t change)
 {
-  int64_t total;
-  TSMutexLock(plugin_config->body_data_mutex);
+  int64_t          total;
+  TSMutexLockGuard lock(plugin_config->body_data_mutex);
+
   plugin_config->body_data_memory_usage += change;
   total                                  = plugin_config->body_data_memory_usage;
-  TSMutexUnlock(plugin_config->body_data_mutex);
+
   return total;
 }
 /*-----------------------------------------------------------------------------------------------*/
@@ -778,7 +779,6 @@ fetch_resource(TSCont contp, TSEvent, void *)
   add_trailing_parameter(state->req_info->http_hdr_buf, state->req_info->http_hdr_loc);
   // copy all the headers into a buffer
   TSHttpHdrPrint(state->req_info->http_hdr_buf, state->req_info->http_hdr_loc, state->req_io_buf);
-  TSIOBufferWrite(state->req_io_buf, "\r\n", 2);
 
   // setup place to store body data
   if (state->sie_body) {

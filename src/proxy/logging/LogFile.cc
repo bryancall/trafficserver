@@ -41,7 +41,6 @@
 #include <fcntl.h>
 #include <libgen.h>
 
-#include "../../iocore/eventsystem/P_EventSystem.h"
 #include "iocore/utils/Machine.h"
 
 #include "tscore/BaseLogFile.h"
@@ -80,7 +79,7 @@ LogFile::LogFile(const char *name, const char *header, LogFileFormat format, uin
     m_pipe_buffer_size(pipe_buffer_size)
 {
   if (m_file_format != LOG_FILE_PIPE) {
-    m_log = new BaseLogFile(name, m_signature);
+    m_log = std::make_unique<BaseLogFile>(name, m_signature);
     // Use Log::config->hostname rather than Machine::instance()->hostname
     // because the former is reloadable.
     m_log->set_hostname(Log::config->hostname);
@@ -113,7 +112,6 @@ LogFile::~LogFile()
   // close_file() here ensures that we do not leak file descriptors.
   close_file();
 
-  delete m_log;
   ats_free(m_header);
   ats_free(m_name);
   Dbg(dbg_ctl_log_file, "exiting LogFile destructor, this=%p", this);
@@ -520,18 +518,16 @@ LogFile::write_ascii_logbuffer(LogBufferHeader *buffer_header, int fd, const cha
   char         *fieldlist_str;
   char         *printf_str;
 
-  switch (buffer_header->version) {
-  case LOG_SEGMENT_VERSION:
-    format_type = static_cast<LogFormatType>(buffer_header->format_type);
-
+  // v3 is identical to v2 for ASCII output: it still uses fmt_fieldlist and
+  // fmt_printf; the extra field-type schema is additive and ignored here.
+  if (log_segment_version_supported(buffer_header->version)) {
+    format_type   = static_cast<LogFormatType>(buffer_header->format_type);
     fieldlist_str = buffer_header->fmt_fieldlist();
     printf_str    = buffer_header->fmt_printf();
-    break;
-
-  default:
+  } else {
     Note("Invalid LogBuffer version %d in write_ascii_logbuffer; "
-         "current version is %d",
-         buffer_header->version, LOG_SEGMENT_VERSION);
+         "supported versions are %d-%d",
+         buffer_header->version, LOG_SEGMENT_VERSION_MIN_SUPPORTED, LOG_SEGMENT_VERSION);
     return 0;
   }
 
@@ -586,17 +582,16 @@ LogFile::write_ascii_logbuffer3(LogBufferHeader *buffer_header, const char *alt_
   char         *printf_str;
   char         *ascii_buffer;
 
-  switch (buffer_header->version) {
-  case LOG_SEGMENT_VERSION:
+  // Same v2/v3 handling as write_ascii_logbuffer: the v3 schema is additive
+  // and not needed for ASCII output.
+  if (log_segment_version_supported(buffer_header->version)) {
     format_type   = static_cast<LogFormatType>(buffer_header->format_type);
     fieldlist_str = buffer_header->fmt_fieldlist();
     printf_str    = buffer_header->fmt_printf();
-    break;
-
-  default:
+  } else {
     Note("Invalid LogBuffer version %d in write_ascii_logbuffer; "
-         "current version is %d",
-         buffer_header->version, LOG_SEGMENT_VERSION);
+         "supported versions are %d-%d",
+         buffer_header->version, LOG_SEGMENT_VERSION_MIN_SUPPORTED, LOG_SEGMENT_VERSION);
     return 0;
   }
 
@@ -713,8 +708,8 @@ LogFile::writeln(char *data, int len, int fd, const char *path)
   LogFile::check_fd
 
   This routine will occasionally stat the current logfile to make sure that
-  it really does exist.  The easiest way to do this is to close the file
-  and re-open it, which will create the file if it doesn't already exist.
+  it really does exist. We use fstat() on the open file descriptor to check
+  if the file has been unlinked.
 
   Failure to open the logfile will generate a manager alarm and a Warning.
   -------------------------------------------------------------------------*/
@@ -727,13 +722,34 @@ LogFile::check_fd()
 
   if ((stat_check_count % Log::config->file_stat_frequency) == 0) {
     //
-    // It's time to see if the file really exists.  If we can't see
-    // the file (via access), then we'll close our descriptor and
-    // attempt to re-open it, which will create the file if it's not
-    // there.
+    // Check if the file still exists using fstat() on the open file descriptor.
+    // For regular files that have been unlinked (e.g., by log rotation tools),
+    // st_nlink will be 0. Non-regular files like stderr/stdout will never have
+    // st_nlink == 0, so this approach works safely for all file types.
     //
-    if (m_name && !LogFile::exists(m_name)) {
-      close_file();
+    if (m_name && is_open()) {
+      int fd = get_fd();
+      if (fd >= 0) {
+        struct stat st;
+        if (fstat(fd, &st) == 0) {
+          // If the file has been unlinked, st_nlink will be 0
+          // This only happens for regular files, not special files like stderr/stdout
+          if (st.st_nlink == 0) {
+            close_file();
+          }
+        } else {
+          // fstat failed, the file descriptor may be invalid
+          // Fall back to path-based existence check
+          if (!LogFile::exists(m_name)) {
+            close_file();
+          }
+        }
+      } else {
+        // No valid fd, fall back to path-based check
+        if (!LogFile::exists(m_name)) {
+          close_file();
+        }
+      }
     }
     stat_check_count = 0;
   }

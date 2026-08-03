@@ -97,15 +97,9 @@
 #include "tsutil/Regex.h"
 #include "proxy/hdrs/URL.h"
 
-#if __has_include("pcre/pcre.h")
-#include <pcre/pcre.h>
-#elif __has_include("pcre.h")
-#include <pcre.h>
-#else
-#error "Unable to locate PCRE heeader"
-#endif
-
 #include <swoc/swoc_ip.h>
+
+#include "mgmt/config/ConfigContext.h"
 
 #ifdef HAVE_CTYPE_H
 #include <cctype>
@@ -159,7 +153,7 @@ public:
 };
 
 // Mixin class for shared info across all templates. This just wraps the
-// shared members such that we don't have to duplicate all these initialixers
+// shared members such that we don't have to duplicate all these initializers
 // etc. If someone wants to rewrite all this code to use setters and getters,
 // by all means, please do so. The plumbing is in place :).
 template <class Data> class BaseMatcher
@@ -209,7 +203,6 @@ template <class Data, class MatchResult> class RegexMatcher : protected BaseMatc
 
 public:
   RegexMatcher(const char *name, const char *filename);
-  ~RegexMatcher();
 
   void   AllocateSpace(int num_entries);
   Result NewEntry(matcher_line *line_info);
@@ -224,8 +217,8 @@ public:
   using super::num_el;
 
 protected:
-  pcre **re_array = nullptr; // array of compiled regexs
-  char **re_str   = nullptr; // array of uncompiled regex strings
+  std::vector<Regex>       regex_array;   // array of regexs
+  std::vector<std::string> regex_strings; // array of regex strings
 };
 
 template <class Data, class MatchResult> class HostRegexMatcher : public RegexMatcher<Data, MatchResult>
@@ -266,12 +259,12 @@ public:
   HostLookup *
   getHLookup()
   {
-    return host_lookup;
+    return host_lookup.get();
   }
 
 private:
-  static void PrintFunc(void *opaque_data);
-  HostLookup *host_lookup = nullptr; // Data structure to do the lookups
+  static void                 PrintFunc(void *opaque_data);
+  std::unique_ptr<HostLookup> host_lookup = nullptr; // Data structure to do the lookups
 };
 
 template <class Data, class MatchResult> class IpMatcher : protected BaseMatcher<Data>
@@ -311,11 +304,12 @@ template <class Data, class MatchResult> class ControlMatcher
 public:
   // Parameter name must not be deallocated before this object is
   ControlMatcher(const char *file_var, const char *name, const matcher_tags *tags,
-                 int flags_in = (ALLOW_HOST_TABLE | ALLOW_IP_TABLE | ALLOW_REGEX_TABLE | ALLOW_HOST_REGEX_TABLE | ALLOW_URL_TABLE));
+                 int flags_in = (ALLOW_HOST_TABLE | ALLOW_IP_TABLE | ALLOW_REGEX_TABLE | ALLOW_HOST_REGEX_TABLE | ALLOW_URL_TABLE),
+                 ConfigContext ctx = {});
   ~ControlMatcher();
 
-  int BuildTable();
-  int BuildTableFromString(char *str);
+  int BuildTable(ConfigContext ctx = {});
+  int BuildTableFromString(char *str, ConfigContext ctx = {});
 
   void Match(RequestData *rdata, MatchResult *result) const;
   void Print() const;
@@ -329,27 +323,27 @@ public:
   HostMatcher<Data, MatchResult> *
   getHostMatcher()
   {
-    return hostMatch;
+    return hostMatch.get();
   }
 
   RegexMatcher<Data, MatchResult> *
   getReMatcher()
   {
-    return reMatch;
+    return reMatch.get();
   }
 
   IpMatcher<Data, MatchResult> *
   getIPMatcher()
   {
-    return ipMatch;
+    return ipMatch.get();
   }
 
   // private
-  RegexMatcher<Data, MatchResult>     *reMatch;
-  UrlMatcher<Data, MatchResult>       *urlMatch;
-  HostMatcher<Data, MatchResult>      *hostMatch;
-  IpMatcher<Data, MatchResult>        *ipMatch;
-  HostRegexMatcher<Data, MatchResult> *hrMatch;
+  std::unique_ptr<RegexMatcher<Data, MatchResult>>     reMatch;
+  std::unique_ptr<UrlMatcher<Data, MatchResult>>       urlMatch;
+  std::unique_ptr<HostMatcher<Data, MatchResult>>      hostMatch;
+  std::unique_ptr<IpMatcher<Data, MatchResult>>        ipMatch;
+  std::unique_ptr<HostRegexMatcher<Data, MatchResult>> hrMatch;
 
   const matcher_tags *config_tags = nullptr;
   char                config_file_path[PATH_NAME_MAX];

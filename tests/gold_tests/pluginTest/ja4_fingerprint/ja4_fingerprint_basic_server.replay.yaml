@@ -19,7 +19,11 @@ meta:
 
 sessions:
 - protocol:
-    stack: http
+  - name: http
+    version: 1
+  - name: tcp
+  - name: ip
+
   transactions:
   - client-request:
       method: "GET"
@@ -35,6 +39,7 @@ sessions:
       headers:
         fields:
         - [ ja4, { as: present } ]
+        - [ x-ja4-via, { value: 'test.proxy.com', as: equal } ]
 
     server-response:
       status: 200

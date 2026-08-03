@@ -45,9 +45,8 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'rr-strict'", "[NextHopR
 
   GIVEN("Loading the round-robin-tests.yaml config for round robin 'rr-strict' tests.")
   {
-    std::shared_ptr<NextHopSelectionStrategy> strategy;
-    NextHopStrategyFactory                    nhf(TS_SRC_DIR "/round-robin-tests.yaml");
-    strategy = nhf.strategyInstance("rr-strict-exhaust-ring");
+    NextHopStrategyFactory          nhf(TS_SRC_DIR "/round-robin-tests.yaml");
+    NextHopSelectionStrategy *const strategy = nhf.strategyInstance("rr-strict-exhaust-ring");
 
     WHEN("the config is loaded.")
     {
@@ -55,7 +54,7 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'rr-strict'", "[NextHopR
       {
         REQUIRE(nhf.strategies_loaded == true);
         REQUIRE(strategy != nullptr);
-        REQUIRE(strategy->policy_type == NH_RR_STRICT);
+        REQUIRE(strategy->policy_type == NHPolicyType::RR_STRICT);
       }
     }
 
@@ -88,7 +87,7 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'rr-strict'", "[NextHopR
         CHECK(strcmp(result->hostname, "p1.foo.com") == 0);
 
         // did not reset result, kept it as last parent selected was p1.fo.com, mark it down and we should only select p2.foo.com
-        strategy->markNextHop(txnp, result->hostname, result->port, NH_MARK_DOWN);
+        strategy->markNextHop(txnp, result->hostname, result->port, NHCmd::MARK_DOWN);
 
         // fourth request, p1 is down should select p2.
         build_request(10004, &sm, nullptr, "rabbit.net", nullptr);
@@ -103,7 +102,7 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'rr-strict'", "[NextHopR
         CHECK(strcmp(result->hostname, "p2.foo.com") == 0);
 
         // mark down p2.
-        strategy->markNextHop(txnp, result->hostname, result->port, NH_MARK_DOWN);
+        strategy->markNextHop(txnp, result->hostname, result->port, NHCmd::MARK_DOWN);
 
         // fifth request, p1 and p2 are both down, should get s1.bar.com from failover ring.
         build_request(10006, &sm, nullptr, "rabbit.net", nullptr);
@@ -118,7 +117,7 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'rr-strict'", "[NextHopR
         CHECK(strcmp(result->hostname, "s1.bar.com") == 0);
 
         // mark down s1.
-        strategy->markNextHop(txnp, result->hostname, result->port, NH_MARK_DOWN);
+        strategy->markNextHop(txnp, result->hostname, result->port, NHCmd::MARK_DOWN);
 
         // seventh request, p1, p2, s1 are down, should get s2.bar.com from failover ring.
         build_request(10008, &sm, nullptr, "rabbit.net", nullptr);
@@ -127,13 +126,13 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'rr-strict'", "[NextHopR
         CHECK(strcmp(result->hostname, "s2.bar.com") == 0);
 
         // mark down s2.
-        strategy->markNextHop(txnp, result->hostname, result->port, NH_MARK_DOWN);
+        strategy->markNextHop(txnp, result->hostname, result->port, NHCmd::MARK_DOWN);
 
-        // eighth request, p1, p2, s1, s2 are down, should get PARENT_DIRECT as go_direct is true
+        // eighth request, p1, p2, s1, s2 are down, should get ParentResultType::DIRECT as go_direct is true
         build_request(10009, &sm, nullptr, "rabbit.net", nullptr);
         result->reset();
         strategy->findNextHop(txnp);
-        CHECK(result->result == ParentResultType::PARENT_DIRECT);
+        CHECK(result->result == ParentResultType::DIRECT);
 
         // check that nextHopExists() returns false when all parents are down.
         CHECK(strategy->nextHopExists(txnp) == false);
@@ -145,14 +144,14 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'rr-strict'", "[NextHopR
         build_request(10010, &sm, nullptr, "rabbit.net", nullptr);
         result->reset();
         strategy->findNextHop(txnp, nullptr, now);
-        REQUIRE(result->result == ParentResultType::PARENT_SPECIFIED);
+        REQUIRE(result->result == ParentResultType::SPECIFIED);
         CHECK(strcmp(result->hostname, "p2.foo.com") == 0);
 
         // tenth request, p1 should now be retried.
         build_request(10011, &sm, nullptr, "rabbit.net", nullptr);
         result->reset();
         strategy->findNextHop(txnp, nullptr, now);
-        REQUIRE(result->result == ParentResultType::PARENT_SPECIFIED);
+        REQUIRE(result->result == ParentResultType::SPECIFIED);
         CHECK(strcmp(result->hostname, "p1.foo.com") == 0);
       }
       br_destroy(sm);
@@ -170,9 +169,8 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'first-live'", "[NextHop
 
   GIVEN("Loading the round-robin-tests.yaml config for round robin 'first-live' tests.")
   {
-    std::shared_ptr<NextHopSelectionStrategy> strategy;
-    NextHopStrategyFactory                    nhf(TS_SRC_DIR "/round-robin-tests.yaml");
-    strategy = nhf.strategyInstance("first-live");
+    NextHopStrategyFactory          nhf(TS_SRC_DIR "/round-robin-tests.yaml");
+    NextHopSelectionStrategy *const strategy = nhf.strategyInstance("first-live");
 
     WHEN("the config is loaded.")
     {
@@ -180,7 +178,7 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'first-live'", "[NextHop
       {
         REQUIRE(nhf.strategies_loaded == true);
         REQUIRE(strategy != nullptr);
-        REQUIRE(strategy->policy_type == NH_FIRST_LIVE);
+        REQUIRE(strategy->policy_type == NHPolicyType::FIRST_LIVE);
       }
     }
 
@@ -207,7 +205,7 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'first-live'", "[NextHop
         CHECK(strcmp(result->hostname, "p1.foo.com") == 0);
 
         // mark down p1.
-        strategy->markNextHop(txnp, result->hostname, result->port, NH_MARK_DOWN);
+        strategy->markNextHop(txnp, result->hostname, result->port, NHCmd::MARK_DOWN);
 
         // third request.
         build_request(10014, &sm, nullptr, "rabbit.net", nullptr);
@@ -239,13 +237,12 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'rr-ip'", "[NextHopRound
 
   GIVEN("Loading the round-robin-tests.yaml config for round robin 'rr-ip' tests.")
   {
-    std::shared_ptr<NextHopSelectionStrategy> strategy;
-    NextHopStrategyFactory                    nhf(TS_SRC_DIR "/round-robin-tests.yaml");
-    strategy        = nhf.strategyInstance("rr-ip");
-    sockaddr_in sa1 = {};
-    sockaddr_in sa2 = {};
-    sa1.sin_port    = 10000;
-    sa1.sin_family  = AF_INET;
+    NextHopStrategyFactory          nhf(TS_SRC_DIR "/round-robin-tests.yaml");
+    NextHopSelectionStrategy *const strategy = nhf.strategyInstance("rr-ip");
+    sockaddr_in                     sa1      = {};
+    sockaddr_in                     sa2      = {};
+    sa1.sin_port                             = 10000;
+    sa1.sin_family                           = AF_INET;
     REQUIRE(inet_pton(AF_INET, "192.168.1.1", &(sa1.sin_addr)) == 1);
     sa2.sin_port   = 10001;
     sa2.sin_family = AF_INET;
@@ -260,7 +257,7 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'rr-ip'", "[NextHopRound
       {
         REQUIRE(nhf.strategies_loaded == true);
         REQUIRE(strategy != nullptr);
-        REQUIRE(strategy->policy_type == NH_RR_IP);
+        REQUIRE(strategy->policy_type == NHPolicyType::RR_IP);
       }
     }
 
@@ -290,6 +287,7 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'rr-ip'", "[NextHopRound
         build_request(10017, &sm, &sa2, "rabbit.net", nullptr);
         result->reset();
         strategy->findNextHop(txnp);
+        REQUIRE(result->hostname != nullptr);
         CHECK(strcmp(result->hostname, "p3.foo.com") == 0);
 
         // call and test parentExists(), this call should not affect
@@ -300,6 +298,7 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'rr-ip'", "[NextHopRound
         build_request(10018, &sm, &sa2, "rabbit.net", nullptr);
         result->reset();
         strategy->findNextHop(txnp);
+        REQUIRE(result->hostname != nullptr);
         CHECK(strcmp(result->hostname, "p3.foo.com") == 0);
 
         // call and test parentExists(), this call should not affect
@@ -327,9 +326,8 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'latched'", "[NextHopRou
 
   GIVEN("Loading the round-robin-tests.yaml config for round robin 'latched' tests.")
   {
-    std::shared_ptr<NextHopSelectionStrategy> strategy;
-    NextHopStrategyFactory                    nhf(TS_SRC_DIR "/round-robin-tests.yaml");
-    strategy = nhf.strategyInstance("latched");
+    NextHopStrategyFactory          nhf(TS_SRC_DIR "/round-robin-tests.yaml");
+    NextHopSelectionStrategy *const strategy = nhf.strategyInstance("latched");
 
     WHEN("the config is loaded.")
     {
@@ -337,7 +335,7 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'latched'", "[NextHopRou
       {
         REQUIRE(nhf.strategies_loaded == true);
         REQUIRE(strategy != nullptr);
-        REQUIRE(strategy->policy_type == NH_RR_LATCHED);
+        REQUIRE(strategy->policy_type == NHPolicyType::RR_LATCHED);
       }
     }
 
@@ -378,6 +376,75 @@ SCENARIO("Testing NextHopRoundRobin class, using policy 'latched'", "[NextHopRou
         build_request(10024, &sm, nullptr, "rabbit.net", nullptr);
         strategy->findNextHop(txnp);
         CHECK(strcmp(result->hostname, "p3.foo.com") == 0);
+      }
+      br_destroy(sm);
+    }
+  }
+}
+
+SCENARIO("Testing NextHopHealthStatus failCount overflow saturation", "[NextHopHealthStatus]")
+{
+  // No thread setup, forbid use of thread local allocators.
+  cmd_disable_pfreelist = true;
+  http_init();
+
+  GIVEN("Loading the round-robin-tests.yaml config for overflow test.")
+  {
+    NextHopStrategyFactory          nhf(TS_SRC_DIR "/round-robin-tests.yaml");
+    NextHopSelectionStrategy *const strategy = nhf.strategyInstance("rr-strict-exhaust-ring");
+
+    REQUIRE(nhf.strategies_loaded == true);
+    REQUIRE(strategy != nullptr);
+
+    WHEN("failCount is near UINT32_MAX and markNextHop is called")
+    {
+      HttpSM        sm;
+      ParentResult *result = &sm.t_state.parent_result;
+      TSHttpTxn     txnp   = reinterpret_cast<TSHttpTxn>(&sm);
+
+      // Select a host so result is populated.
+      build_request(20001, &sm, nullptr, "rabbit.net", nullptr);
+      strategy->findNextHop(txnp);
+      REQUIRE(result->result == ParentResultType::SPECIFIED);
+      REQUIRE(result->hostname != nullptr);
+
+      // Get the HostRecord for the selected host.
+      std::shared_ptr<HostRecord> host_rec;
+      for (auto &group : strategy->host_groups) {
+        for (auto &h : group) {
+          if (h->hostname == result->hostname) {
+            host_rec = h;
+            break;
+          }
+        }
+        if (host_rec) {
+          break;
+        }
+      }
+      REQUIRE(host_rec != nullptr);
+
+      // Set failCount to UINT32_MAX - 1 to test saturation.
+      host_rec->failCount = UINT32_MAX - 1;
+      host_rec->failedAt  = time(nullptr);
+
+      // Set fail_threshold very high so set_unavailable doesn't interfere.
+      extern char _my_txn_conf[];
+      auto       *oride            = reinterpret_cast<OverridableHttpConfigParams *>(_my_txn_conf);
+      oride->parent_fail_threshold = static_cast<int64_t>(UINT32_MAX) + 1;
+      oride->parent_retry_time     = 30; // large retry window so we stay in the increment path
+
+      THEN("failCount saturates at UINT32_MAX and does not wrap to 0")
+      {
+        // First markNextHop: UINT32_MAX-1 -> UINT32_MAX
+        strategy->markNextHop(txnp, result->hostname, result->port, NHCmd::MARK_DOWN);
+        CHECK(host_rec->failCount.load() == UINT32_MAX);
+
+        // Second markNextHop: should stay at UINT32_MAX (saturated)
+        strategy->markNextHop(txnp, result->hostname, result->port, NHCmd::MARK_DOWN);
+        CHECK(host_rec->failCount.load() == UINT32_MAX);
+
+        // Verify host is still available (threshold not met since threshold > UINT32_MAX)
+        CHECK(host_rec->available.load() == true);
       }
       br_destroy(sm);
     }

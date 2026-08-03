@@ -17,8 +17,6 @@ Server receives POST, sent by client over HTTP/2, waits 2 minutes, then sends re
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-import sys
-
 Test.Summary = '''
 Server receives POST, sent by client over HTTP/2, waits 2 minutes, then sends response with 200 KBytes of data
 '''
@@ -49,7 +47,7 @@ Test.GetTcpPort("server_port")
 
 ts.Disk.remap_config.AddLine('map https://localhost http://localhost:{}'.format(Test.Variables.server_port))
 
-server = Test.Processes.Process("server", f"{sys.executable} {Test.TestDirectory}/server.py {Test.Variables.server_port}")
+server = Test.Processes.Process("server", "bash -c '" + Test.TestDirectory + "/server.sh {}'".format(Test.Variables.server_port))
 
 tr = Test.AddTestRun()
 tr.MakeCurlCommand(

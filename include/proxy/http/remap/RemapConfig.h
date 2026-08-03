@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include "mgmt/config/ConfigContext.h"
 #include "proxy/http/remap/AclFiltering.h"
 
 class UrlRewrite;
@@ -40,6 +41,7 @@ class UrlRewrite;
 #define REMAP_OPTFLG_INTERNAL         0x0080u     /* only allow internal requests to hit this remap */
 #define REMAP_OPTFLG_IN_IP            0x0100u     /* "in_ip=" option (used for ACL filtering)*/
 #define REMAP_OPTFLG_STRATEGY         0x0200u     /* "strategy=" the name of the nexthop selection strategy */
+#define REMAP_OPTFLG_VOLUME           0x0400u     /* "volume=" cache volume override */
 #define REMAP_OPTFLG_MAP_ID           0x0800u     /* associate a map ID with this rule */
 #define REMAP_OPTFLG_INVERT           0x80000000u /* "invert" the rule (for src_ip and src_ip_category at least) */
 #define REMAP_OPTFLG_ALL_FILTERS \
@@ -79,7 +81,7 @@ struct BUILD_TABLE_INFO {
 };
 
 const char *remap_parse_directive(BUILD_TABLE_INFO *bti, char *errbuf, size_t errbufsize);
-bool        remap_parse_config_bti(const char *path, BUILD_TABLE_INFO *bti);
+bool        remap_parse_config_bti(const char *path, BUILD_TABLE_INFO *bti, ConfigContext ctx = {});
 
 const char *remap_validate_filter_args(acl_filter_rule **rule_pp, const char *const *argv, int argc, char *errStrBuf,
                                        size_t errStrBufSize, ACLBehaviorPolicy behavior_policy);
@@ -87,7 +89,7 @@ const char *remap_validate_filter_args(acl_filter_rule **rule_pp, const char *co
 unsigned long remap_check_option(const char *const *argv, int argc, unsigned long findmode = 0, int *_ret_idx = nullptr,
                                  const char **argptr = nullptr);
 
-bool remap_parse_config(const char *path, UrlRewrite *rewrite);
+bool remap_parse_config(const char *path, UrlRewrite *rewrite, ConfigContext ctx = {});
 
 using load_remap_file_func = void (*)(const char *, const char *);
 

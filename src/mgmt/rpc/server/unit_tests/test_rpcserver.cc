@@ -31,17 +31,16 @@
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <signal.h>
-#include <unistd.h>
 #include <stdio.h>
+#include <unistd.h>
 
 #include <thread>
 #include <future>
 #include <chrono>
 #include <fstream>
 #include <cerrno>
-#include <cstdlib>
 #include <cstring>
-#include <string>
+#include <cstdlib>
 #include <vector>
 #include <functional>
 
@@ -152,13 +151,6 @@ setup_rpc_test_paths(std::string &error)
   return false;
 }
 
-void
-cleanup_rpc_test_files()
-{
-  unlink(sockPath.c_str());
-  unlink(lockPath.c_str());
-}
-
 } // end anonymous namespace
 
 struct RPCServerTestListener : Catch::EventListenerBase {
@@ -208,9 +200,7 @@ struct RPCServerTestListener : Catch::EventListenerBase {
   {
     if (jsonrpcServer) {
       delete jsonrpcServer; // will stop the thread
-      jsonrpcServer = nullptr;
     }
-    cleanup_rpc_test_files();
 
     std::error_code ec;
     if (!rpcTestDir.empty()) {

@@ -155,3 +155,4 @@ sessions:
         # Verify that the cached 401 response is returned instead of new 200
         proxy-response:
           status: 401
+

@@ -95,7 +95,6 @@ sessions:
         fields:
         - [ Content-Length, 0 ]
 
-  # HEAD request that should NOT be escalated by default (only GET methods are escalated)
   - client-request:
       method: "HEAD"
       version: "1.1"
@@ -120,7 +119,6 @@ sessions:
         - [ Content-Length, 0 ]
         - [ X-Response, head_fail_not_escalated ]
 
-  # POST request that should NOT be escalated by default (only GET methods are escalated)
   - client-request:
       method: "POST"
       version: "1.1"

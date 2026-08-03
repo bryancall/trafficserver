@@ -126,6 +126,10 @@ print_address(struct sockaddr const *ip, std::string *result)
       const auto *s_sockaddr_in6 = reinterpret_cast<const struct sockaddr_in6 *>(ip);
       inet_ntop(AF_INET6, &s_sockaddr_in6->sin6_addr, cip, sizeof(cip));
       port = s_sockaddr_in6->sin6_port;
+    } else {
+      Dbg(dbg_ctl, "[%s] unsupported address family: %d", __FUNCTION__, static_cast<int>(ip->sa_family));
+      *result = pv_empty;
+      return;
     }
     Dbg(dbg_ctl, "[%s] property retrieval - address: %.*s", __FUNCTION__, static_cast<int>(sizeof(cip)), cip);
     std::string cip_str(cip);
@@ -143,9 +147,13 @@ print_port(struct sockaddr const *ip, std::string *result)
     if (ip->sa_family == AF_INET) {
       const auto *s_sockaddr_in = reinterpret_cast<const struct sockaddr_in *>(ip);
       port                      = s_sockaddr_in->sin_port;
-    } else {
+    } else if (ip->sa_family == AF_INET6) {
       const auto *s_sockaddr_in6 = reinterpret_cast<const struct sockaddr_in6 *>(ip);
       port                       = s_sockaddr_in6->sin6_port;
+    } else {
+      Dbg(dbg_ctl, "[%s] unsupported address family: %d", __FUNCTION__, static_cast<int>(ip->sa_family));
+      *result = pv_empty;
+      return;
     }
     Dbg(dbg_ctl, "[%s] looking for source port: %d", __FUNCTION__, static_cast<int>(port));
     result->assign(reinterpret_cast<const char *>(&port), sizeof(int64_t));
@@ -196,8 +204,8 @@ print_san_certificate(std::string *result, X509 *cert, int type)
       for (int i = 0; i < num; i++) {
         gen_name = sk_GENERAL_NAME_value(alt_names, i);
         if (gen_name->type == type) {
-          char *dnsname     = reinterpret_cast<char *>(ASN1_STRING_data(gen_name->d.dNSName));
-          int   dnsname_len = ASN1_STRING_length(gen_name->d.dNSName);
+          const char *dnsname     = reinterpret_cast<const char *>(ASN1_STRING_get0_data(gen_name->d.dNSName));
+          int         dnsname_len = ASN1_STRING_length(gen_name->d.dNSName);
           result->assign(dnsname, dnsname_len);
           found = true;
           break;
@@ -488,9 +496,9 @@ Context::getConfiguration()
 WasmResult
 Context::setTimerPeriod(std::chrono::milliseconds period, uint32_t *timer_token_ptr)
 {
-  Wasm    *wasm         = this->wasm();
-  Context *root_context = this->root_context();
-  TSMutexLock(wasm->mutex());
+  Wasm            *wasm         = this->wasm();
+  Context         *root_context = this->root_context();
+  TSMutexLockGuard lock(wasm->mutex());
   if (!wasm->existsTimerPeriod(root_context->id())) {
     Dbg(dbg_ctl, "[%s] no previous timer period set", __FUNCTION__);
     TSCont contp = root_context->scheduler_cont();
@@ -503,7 +511,6 @@ Context::setTimerPeriod(std::chrono::milliseconds period, uint32_t *timer_token_
 
   wasm->setTimerPeriod(root_context->id(), period);
   *timer_token_ptr = 0;
-  TSMutexUnlock(wasm->mutex());
   return WasmResult::Ok;
 }
 

@@ -609,14 +609,6 @@ class IPRangeView {
     std::monostate _nil; ///< No data present.
     IP4Range const *_4;  ///< IPv4 range.
     IP6Range const *_6;  ///< IPv6 range.
-    void const *_void;   ///< Used only for fast copy in construction and assignment.
-
-    // These constructors are needed to make the default construction / assignent methods work.
-    // Otherwise the compiler thinks the union isn't initialized.
-    storage_type() = default;
-    storage_type(std::monostate) {}
-    storage_type(storage_type const &that);
-    storage_type &operator=(storage_type const &rhs);
   };
 
 public:
@@ -1137,6 +1129,30 @@ public:
    */
   self_type &mark(IPRange const &range, PAYLOAD const &payload);
 
+  /** Mark ranges of IP4Addr in the IPSpace in one operation.
+   *
+   * @param range_payloads Array of range/payload pairs.
+   * @param size Number of elements in @a range_payloads.
+   * @param is_sorted @c true if input is sorted, @c false if not. Assumes not sorted.
+   * @return @a this
+   */
+   self_type &mark_bulk(std::pair<DiscreteRange<IP4Addr>, PAYLOAD>* range_payloads, size_t size, bool is_sorted = false);
+
+   //! vector-based interface for the previous function.
+   self_type &mark_bulk(std::vector<std::pair<DiscreteRange<IP4Addr>, PAYLOAD>>& range_payloads, bool is_sorted = false);
+
+   /** Mark ranges of IP6Addr in the IPSpace in one operation.
+    *
+    * @param range_payloads Array of range/payload pairs.
+    * @param size Number of elements in @a range_payloads.
+    * @param is_sorted @c true if input is sorted, @c false if not. Assumes not sorted.
+    * @return @a this
+    */
+   self_type &mark_bulk(std::pair<DiscreteRange<IP6Addr>, PAYLOAD>* range_payloads, size_t size, bool is_sorted = false);
+
+   //! vector-based interface for the previous function.
+   self_type &mark_bulk(std::vector<std::pair<DiscreteRange<IP6Addr>, PAYLOAD>>& range_payloads, bool is_sorted = false);
+
   /** Fill the @a range with @a payload.
    *
    * @param range Destination range.
@@ -1554,6 +1570,13 @@ public:
    */
   self_type &fill(swoc::IPRange const &r);
 
+  /** Erase addresses from the set.
+   *
+   * @param r Range of addresses to erase.
+   * @return @a this
+   */
+  self_type &erase(swoc::IPRange const &r);
+
   /// @return @c true if @a addr is in the set.
   bool contains(swoc::IPAddr const &addr) const;
 
@@ -1656,6 +1679,12 @@ IPRangeSet::mark(swoc::IPRange const &r) -> self_type & {
 inline auto
 IPRangeSet::fill(swoc::IPRange const &r) -> self_type & {
   _addrs.mark(r, MARK);
+  return *this;
+}
+
+inline auto
+IPRangeSet::erase(swoc::IPRange const &r) -> self_type & {
+  _addrs.erase(r);
   return *this;
 }
 
@@ -1856,14 +1885,6 @@ IPSpace<PAYLOAD>::iterator::operator--(int) -> self_type {
 /// ------------------------------------------------------------------------------------
 
 // +++ IPRange +++
-
-inline IPRangeView::storage_type::storage_type(IPRangeView::storage_type const &that) : _void(that._void) {}
-
-inline IPRangeView::storage_type &
-IPRangeView::storage_type::operator=(IPRangeView::storage_type const &rhs) {
-  _void = rhs._void;
-  return *this;
-}
 
 inline IP4Range::IP4Range(string_view const &text) {
   this->load(text);
@@ -2463,6 +2484,34 @@ IPRange::NetSource::operator!=(self_type const &that) const {
 }
 
 // --- IPSpace
+
+template <typename PAYLOAD>
+auto
+IPSpace<PAYLOAD>::mark_bulk(std::pair<DiscreteRange<IP4Addr>, PAYLOAD>* range_payloads, size_t size, bool is_sorted) -> self_type & {
+  _ip4.mark_bulk(range_payloads, size, is_sorted);
+  return *this;
+}
+
+template <typename PAYLOAD>
+auto
+IPSpace<PAYLOAD>::mark_bulk(std::pair<DiscreteRange<IP6Addr>, PAYLOAD>* range_payloads, size_t size, bool is_sorted) -> self_type & {
+  _ip6.mark_bulk(range_payloads, size, is_sorted);
+  return *this;
+}
+
+template <typename PAYLOAD>
+auto
+IPSpace<PAYLOAD>::mark_bulk(std::vector<std::pair<DiscreteRange<IP4Addr>, PAYLOAD>>& range_payloads, bool is_sorted) -> self_type & {
+  _ip4.mark_bulk(range_payloads, is_sorted);
+  return *this;
+}
+
+template <typename PAYLOAD>
+auto
+IPSpace<PAYLOAD>::mark_bulk(std::vector<std::pair<DiscreteRange<IP6Addr>, PAYLOAD>>& range_payloads, bool is_sorted) -> self_type & {
+  _ip6.mark_bulk(range_payloads, is_sorted);
+  return *this;
+}
 
 template <typename PAYLOAD>
 auto

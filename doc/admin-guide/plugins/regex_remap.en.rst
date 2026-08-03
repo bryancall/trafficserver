@@ -152,6 +152,7 @@ remap.config. The following options are available ::
 
     @caseless                   - Make regular expressions case insensitive
     @lowercase_substitutions    - Turn on (enable) lower case substitutions
+    @strategy                   - Specify a strategy from strategies.yaml. "null" or "" will clear the strategy.
 
 In addition to the options listed above, you can override any configuration
 variable from ``records.yaml`` on a per-rule basis. When a regex rule matches,

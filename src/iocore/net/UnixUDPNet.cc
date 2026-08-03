@@ -70,7 +70,8 @@ EventType                        ET_UDP;
 namespace
 {
 #ifdef HAVE_RECVMMSG
-const uint32_t MAX_RECEIVE_MSG_PER_CALL{16}; //< VLEN parameter for the recvmmsg call.
+const uint32_t MAX_RECEIVE_MSG_PER_CALL{16};         //< VLEN parameter for the recvmmsg call.
+const uint32_t MAX_RECEIVE_MSG_BATCHES_PER_EVENT{8}; //< Maximum number of full recvmmsg batches per event.
 #endif
 
 DbgCtl dbg_ctl_udpnet{"udpnet"};
@@ -236,8 +237,8 @@ void
 initialize_thread_for_udp_net(EThread *thread)
 {
   int enable_gso, enable_gro;
-  REC_ReadConfigInteger(enable_gso, "proxy.config.udp.enable_gso");
-  REC_ReadConfigInteger(enable_gro, "proxy.config.udp.enable_gro");
+  enable_gso = RecGetRecordInt("proxy.config.udp.enable_gso").value_or(0);
+  enable_gro = RecGetRecordInt("proxy.config.udp.enable_gro").value_or(0);
 
   UDPNetHandler *nh = get_UDPNetHandler(thread);
 
@@ -261,21 +262,21 @@ initialize_thread_for_udp_net(EThread *thread)
   PollCont       *upc = get_UDPPollCont(thread);
   PollDescriptor *upd = upc->pollDescriptor;
 
-  REC_ReadConfigInteger(g_udp_pollTimeout, "proxy.config.udp.poll_timeout");
+  g_udp_pollTimeout = RecGetRecordInt("proxy.config.udp.poll_timeout").value_or(0);
   upc->poll_timeout = g_udp_pollTimeout;
 
   // This variable controls how often we cleanup the cancelled packets.
   // If it is set to 0, then cleanup never occurs.
-  REC_ReadConfigInt32(g_udp_periodicFreeCancelledPkts, "proxy.config.udp.free_cancelled_pkts_sec");
+  g_udp_periodicFreeCancelledPkts = RecGetRecordInt("proxy.config.udp.free_cancelled_pkts_sec").value_or(0);
 
   // This variable controls how many "slots" of the udp calendar queue we cleanup.
   // If it is set to 0, then cleanup never occurs.  This value makes sense
   // only if the above variable is set.
-  REC_ReadConfigInt32(g_udp_periodicCleanupSlots, "proxy.config.udp.periodic_cleanup");
+  g_udp_periodicCleanupSlots = RecGetRecordInt("proxy.config.udp.periodic_cleanup").value_or(0);
 
   // UDP sends can fail with errno=EAGAIN.  This variable determines the # of
   // times the UDP thread retries before giving up.  Set to 0 to keep trying forever.
-  REC_ReadConfigInt32(g_udp_numSendRetries, "proxy.config.udp.send_retries");
+  g_udp_numSendRetries = RecGetRecordInt("proxy.config.udp.send_retries").value_or(0);
   g_udp_numSendRetries = g_udp_numSendRetries < 0 ? 0 : g_udp_numSendRetries;
 
   thread->set_tail_handler(nh);
@@ -516,7 +517,7 @@ UDPNetProcessorInternal::read_single_message_from_net(UDPNetHandler *nh, UDPConn
 }
 
 #ifdef HAVE_RECVMMSG
-void
+bool
 UDPNetProcessorInternal::read_multiple_messages_from_net(UDPNetHandler *nh, UDPConnection *xuc)
 {
   UnixUDPConnection *uc = static_cast<UnixUDPConnection *>(xuc);
@@ -575,7 +576,7 @@ UDPNetProcessorInternal::read_multiple_messages_from_net(UDPNetHandler *nh, UDPC
 
   if (return_val <= 0) {
     Dbg(dbg_ctl_udp_read, "Done. recvmmsg() ret is %d, errno %s", return_val, strerror(errno));
-    return;
+    return false;
   }
   Dbg(dbg_ctl_udp_read, "recvmmsg() read %d packets", return_val);
 
@@ -593,7 +594,7 @@ UDPNetProcessorInternal::read_multiple_messages_from_net(UDPNetHandler *nh, UDPC
 
     if (mhdr.msg_namelen <= 0) {
       Dbg(dbg_ctl_udp_read, "Unable to get remote address from recvmmsg() for fd: %d", uc->getFd());
-      return;
+      return false;
     }
 
     toaddr[packet_num].ss_family = AF_UNSPEC;
@@ -666,6 +667,8 @@ UDPNetProcessorInternal::read_multiple_messages_from_net(UDPNetHandler *nh, UDPC
     nh->udp_callbacks.enqueue(uc);
     uc->onCallbackQueue = 1;
   }
+
+  return return_val == static_cast<int>(MAX_RECEIVE_MSG_PER_CALL);
 }
 #endif
 
@@ -673,7 +676,7 @@ void
 UDPNetProcessorInternal::udp_read_from_net(UDPNetHandler *nh, UDPConnection *xuc)
 {
 #if HAVE_RECVMMSG
-  read_multiple_messages_from_net(nh, xuc);
+  for (uint32_t batch = 0; batch < MAX_RECEIVE_MSG_BATCHES_PER_EVENT && read_multiple_messages_from_net(nh, xuc); ++batch) {}
 #else
   read_single_message_from_net(nh, xuc);
 #endif

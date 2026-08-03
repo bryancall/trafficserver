@@ -53,6 +53,24 @@ try:
 except socket.gaierror:
     pass
 
+# If the hostname is set to a loopback address, use the ip command to obtain a non-loopback IP address.
+if any(ip.startswith('127.') for ip in ipv4addrs):
+    import json
+    from subprocess import check_output
+
+    data = json.loads(check_output(['ip', '-json', 'address', 'show']))
+
+    ipv4addrs = set(
+        [
+            addr["local"] for iface in data if iface["link_type"] != "loopback" for addr in iface.get("addr_info", [])
+            if addr["family"] == "inet"
+        ])
+    ipv6addrs = set(
+        [
+            addr["local"] for iface in data if iface["link_type"] != "loopback" for addr in iface.get("addr_info", [])
+            if addr["family"] == "inet6" and addr["scope"] != "link"
+        ])
+
 origin = Test.MakeOriginServer('origin', ip='0.0.0.0')
 ArbitraryTimestamp = '12345678'
 
@@ -112,13 +130,11 @@ def makeTestCase(redirectTarget, expectedAction, scenario):
         tr.Processes.Default.StartBefore(dns)
 
     if config not in trafficservers:
-        ts = Test.MakeATSProcess('ts_{0}'.format(normConfig), enable_cache=False)
-        trafficservers[config] = ts
-        ts.Disk.records_config.update(
+        trafficservers[config] = Test.MakeATSProcess('ts_{0}'.format(normConfig), enable_cache=False)
+        trafficservers[config].Disk.records_config.update(
             {
                 'proxy.config.diags.debug.enabled': 1,
                 'proxy.config.diags.debug.tags': 'http|dns|redirect',
-                'proxy.config.http.server_ports': str(ts.Variables.port),
                 'proxy.config.http.number_of_redirections': 1,
                 'proxy.config.dns.nameservers': '127.0.0.1:{0}'.format(dns.Variables.Port),
                 'proxy.config.dns.resolv_conf': 'NULL',

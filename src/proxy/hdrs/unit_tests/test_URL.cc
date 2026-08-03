@@ -19,20 +19,23 @@
  */
 
 #include <cstdio>
+#include <vector>
 
+#include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
-#include <catch2/catch_test_macros.hpp>
 
 #include "proxy/hdrs/URL.h"
 #include "tscore/CryptoHash.h"
 
 TEST_CASE("ValidateURL", "[proxy][validurl]")
 {
-  static const struct {
+  struct Test {
     const char *const text;
     bool              valid;
-  } http_validate_hdr_field_test_case[] = {
+  };
+
+  static const std::vector<Test> http_validate_hdr_field_test_case = {
     {"yahoo",                                               true },
     {"yahoo.com",                                           true },
     {"yahoo.wow.com",                                       true },
@@ -49,43 +52,37 @@ TEST_CASE("ValidateURL", "[proxy][validurl]")
     {"!@#$%^ &*(*&^%$#@#$%^&*(*&^%$#))",                    false},
     {":):(:O!!!!!!",                                        false}
   };
-  for (auto i : http_validate_hdr_field_test_case) {
-    const char *const txt = i.text;
-    if (validate_host_name({txt}) != i.valid) {
-      std::printf("Validation of FQDN (host) header: \"%s\", expected %s, but not\n", txt, (i.valid ? "true" : "false"));
-      CHECK(false);
-    }
-  }
+
+  auto i = GENERATE(from_range(http_validate_hdr_field_test_case));
+  CAPTURE(i.text, i.valid);
+  CHECK(validate_host_name({i.text}) == i.valid);
 }
 
 TEST_CASE("Validate Scheme", "[proxy][validscheme]")
 {
-  static const struct {
+  struct Test {
     std::string_view text;
     bool             valid;
-  } scheme_test_cases[] = {
+  };
+
+  static const std::vector<Test> scheme_test_cases = {
     {"http",       true },
     {"https",      true },
     {"example",    true },
     {"example.",   true },
     {"example++",  true },
     {"example--.", true },
+    {"http+unix",  true },
+    {"https+unix", true },
     {"++example",  false},
     {"--example",  false},
     {".example",   false},
     {"example://", false}
   };
 
-  for (auto i : scheme_test_cases) {
-    // it's pretty hard to debug with
-    //     CHECK(validate_scheme(i.text) == i.valid);
-
-    std::string_view text = i.text;
-    if (validate_scheme(text) != i.valid) {
-      std::printf("Validation of scheme: \"%s\", expected %s, but not\n", text.data(), (i.valid ? "true" : "false"));
-      CHECK(false);
-    }
-  }
+  auto i = GENERATE(from_range(scheme_test_cases));
+  CAPTURE(i.text, i.valid);
+  CHECK(validate_scheme(i.text) == i.valid);
 }
 
 namespace UrlImpl
@@ -97,10 +94,12 @@ using namespace UrlImpl;
 
 TEST_CASE("ParseRulesStrictURI", "[proxy][parseuri]")
 {
-  const struct {
+  struct Test {
     const char *const uri;
     bool              valid;
-  } http_strict_uri_parsing_test_case[] = {
+  };
+
+  static const std::vector<Test> http_strict_uri_parsing_test_case = {
     {"//index.html",                  true },
     {"/home",                         true },
     {"/path/data?key=value#id",       true },
@@ -127,21 +126,19 @@ TEST_CASE("ParseRulesStrictURI", "[proxy][parseuri]")
     {"é",                            false}
   };
 
-  for (auto i : http_strict_uri_parsing_test_case) {
-    const char *const uri = i.uri;
-    if (url_is_strictly_compliant(uri, uri + strlen(uri)) != i.valid) {
-      std::printf("Strictly parse URI: \"%s\", expected %s, but not\n", uri, (i.valid ? "true" : "false"));
-      CHECK(false);
-    }
-  }
+  auto i = GENERATE(from_range(http_strict_uri_parsing_test_case));
+  CAPTURE(i.uri, i.valid);
+  CHECK(url_is_strictly_compliant(i.uri, i.uri + strlen(i.uri)) == i.valid);
 }
 
 TEST_CASE("ParseRulesMostlyStrictURI", "[proxy][parseuri]")
 {
-  const struct {
+  struct Test {
     const char *const uri;
     bool              valid;
-  } http_mostly_strict_uri_parsing_test_case[] = {
+  };
+
+  static const std::vector<Test> http_mostly_strict_uri_parsing_test_case = {
     {"//index.html",                  true },
     {"/home",                         true },
     {"/path/data?key=value#id",       true },
@@ -168,13 +165,9 @@ TEST_CASE("ParseRulesMostlyStrictURI", "[proxy][parseuri]")
     {"é",                            false}
   }; // Non-printable ascii
 
-  for (auto i : http_mostly_strict_uri_parsing_test_case) {
-    const char *const uri = i.uri;
-    if (url_is_mostly_compliant(uri, uri + strlen(uri)) != i.valid) {
-      std::printf("Mostly strictly parse URI: \"%s\", expected %s, but not\n", uri, (i.valid ? "true" : "false"));
-      CHECK(false);
-    }
-  }
+  auto i = GENERATE(from_range(http_mostly_strict_uri_parsing_test_case));
+  CAPTURE(i.uri, i.valid);
+  CHECK(url_is_mostly_compliant(i.uri, i.uri + strlen(i.uri)) == i.valid);
 }
 
 struct url_parse_test_case {
@@ -566,7 +559,7 @@ test_parse(url_parse_test_case const &test_case, bool parse_function)
   URL      url;
   HdrHeap *heap = new_HdrHeap();
   url.create(heap);
-  ParseResult result = PARSE_RESULT_OK;
+  ParseResult result = ParseResult::OK;
   if (parse_function == URL_PARSE) {
     if (test_case.verify_host_characters) {
       result = url.parse(test_case.input_uri);
@@ -580,14 +573,16 @@ test_parse(url_parse_test_case const &test_case, bool parse_function)
   if (parse_function == URL_PARSE_REGEX) {
     expected_is_valid = test_case.is_valid_regex;
   }
-  if (expected_is_valid && result != PARSE_RESULT_DONE) {
-    std::printf("Parse URI: \"%s\", expected it to be valid but it was parsed invalid (%d)\n", test_case.input_uri.c_str(), result);
+  if (expected_is_valid && result != ParseResult::DONE) {
+    std::printf("Parse URI: \"%s\", expected it to be valid but it was parsed invalid (%d)\n", test_case.input_uri.c_str(),
+                static_cast<int>(result));
     CHECK(false);
-  } else if (!expected_is_valid && result != PARSE_RESULT_ERROR) {
-    std::printf("Parse URI: \"%s\", expected it to be invalid but it was parsed valid (%d)\n", test_case.input_uri.c_str(), result);
+  } else if (!expected_is_valid && result != ParseResult::ERROR) {
+    std::printf("Parse URI: \"%s\", expected it to be invalid but it was parsed valid (%d)\n", test_case.input_uri.c_str(),
+                static_cast<int>(result));
     CHECK(false);
   }
-  if (result == PARSE_RESULT_DONE) {
+  if (result == ParseResult::DONE) {
     char buf[1024];
     int  index  = 0;
     int  offset = 0;
@@ -606,10 +601,10 @@ test_parse(url_parse_test_case const &test_case, bool parse_function)
 
 TEST_CASE("UrlParse", "[proxy][parseurl]")
 {
-  for (auto const &test_case : url_parse_test_cases) {
-    test_parse(test_case, URL_PARSE);
-    test_parse(test_case, URL_PARSE_REGEX);
-  }
+  auto test_case = GENERATE(from_range(url_parse_test_cases));
+  CAPTURE(test_case.input_uri, test_case.expected_printed_url, test_case.is_valid);
+  test_parse(test_case, URL_PARSE);
+  test_parse(test_case, URL_PARSE_REGEX);
 }
 
 TEST_CASE("UrlParsePortStorage", "[proxy][parseurl]")
@@ -641,7 +636,7 @@ TEST_CASE("UrlParsePortStorage", "[proxy][parseurl]")
   URL      url;
   HdrHeap *heap = new_HdrHeap();
   url.create(heap);
-  REQUIRE(url.parse(c.input_uri) == PARSE_RESULT_DONE);
+  REQUIRE(url.parse(c.input_uri) == ParseResult::DONE);
 
   CHECK(url.m_url_impl->m_port == c.expected_port);
   if (c.expect_port_text) {
@@ -670,7 +665,7 @@ TEST_CASE("UrlPrintLowerCaseSchemeHostHandlesHighBitBytes", "[proxy][urlprint]")
   URL      url;
   HdrHeap *heap = new_HdrHeap();
   url.create(heap);
-  REQUIRE(url.parse_no_host_check(input_uri) == PARSE_RESULT_DONE);
+  REQUIRE(url.parse_no_host_check(input_uri) == ParseResult::DONE);
 
   int   length      = 0;
   char *printed_url = url.string_get_ref(&length, URLNormalize::LC_SCHEME_HOST);
@@ -883,18 +878,16 @@ TEST_CASE("UrlPathGet", "[url][path_get]")
       HdrHeap *heap = new_HdrHeap();
       url.create(heap);
       url.parse(test_case.uri);
-      const char *path;
-      int path_len;
-      path = url.path_get(&path_len);
-      CHECK(std::string_view(path, path_len) == test_case.path);
+      auto path{url.path_get()};
+      CHECK(path == test_case.path);
       heap->destroy();
     }
   }
 }
 
-// The std::string_view URL getter must not be constructed from a nullptr pointer
-// (which is UB). A scheme that is not present should return an empty string_view
-// with data() == nullptr.
+// URL getters must not construct std::string_view from a nullptr pointer
+// (which is UB). Parts that are not present in the URL should return an
+// empty string_view with data() == nullptr.
 TEST_CASE("UrlMissingParts", "[url][missing_parts]")
 {
   URL      url;
@@ -903,9 +896,27 @@ TEST_CASE("UrlMissingParts", "[url][missing_parts]")
 
   // A freshly created URL with no parse has no components set.
   auto scheme{url.scheme_get()};
+  auto user{url.user_get()};
+  auto password{url.password_get()};
+  auto host{url.host_get()};
+  auto path{url.path_get()};
+  auto query{url.query_get()};
+  auto fragment{url.fragment_get()};
 
   CHECK(scheme.empty());
   CHECK(scheme.data() == nullptr);
+  CHECK(user.empty());
+  CHECK(user.data() == nullptr);
+  CHECK(password.empty());
+  CHECK(password.data() == nullptr);
+  CHECK(host.empty());
+  CHECK(host.data() == nullptr);
+  CHECK(path.empty());
+  CHECK(path.data() == nullptr);
+  CHECK(query.empty());
+  CHECK(query.data() == nullptr);
+  CHECK(fragment.empty());
+  CHECK(fragment.data() == nullptr);
 
   heap->destroy();
 }

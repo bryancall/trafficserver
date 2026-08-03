@@ -24,7 +24,7 @@ Test TS API to get PROXY protocol info
 
 Test.SkipUnless(
     Condition.HasProgram("nghttp", "Nghttp need to be installed on system for this test to work"),
-    Condition.HasCurlVersion("8.2.0"),
+    Condition.HasCurlOption("--haproxy-clientip"),
 )
 Test.ContinueOnFail = True
 
@@ -77,7 +77,7 @@ tr.Processes.Default.Command = (
     f"curl --haproxy-protocol --haproxy-clientip 1.2.3.4 "
     f"'http://127.0.0.1:{ts.Variables.proxy_protocol_port}/httpbin/get'")
 tr.Processes.Default.ReturnCode = 0
-tr.Processes.Default.StartBefore(httpbin, ready=When.PortOpen(httpbin.Variables.Port))
+tr.Processes.Default.StartBefore(httpbin)
 tr.Processes.Default.StartBefore(Test.Processes.ts)
 tr.Processes.Default.Streams.stdout = "test_TSVConnPPInfo_curl0.gold"
 tr.StillRunningAfter = httpbin

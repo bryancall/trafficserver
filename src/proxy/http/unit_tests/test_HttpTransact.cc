@@ -22,6 +22,9 @@
  */
 
 #include <string_view>
+#include <vector>
+#include <cstdio>
+
 using namespace std::string_view_literals;
 
 #include "tscore/Diags.h"
@@ -33,21 +36,6 @@ using namespace std::string_view_literals;
 #include "records/RecordsConfig.h"
 
 #include <catch2/catch_test_macros.hpp>
-
-namespace
-{
-MIMEField *
-find_field(HTTPHdr &hdr, std::string_view name)
-{
-  return hdr.field_find(name.data(), static_cast<int>(name.size()));
-}
-
-MIMEField *
-create_field(HTTPHdr &hdr, std::string_view name)
-{
-  return hdr.field_create(name.data(), static_cast<int>(name.size()));
-}
-} // namespace
 
 TEST_CASE("HttpTransact", "[http]")
 {
@@ -91,16 +79,16 @@ TEST_CASE("HttpTransact", "[http]")
         {"FFF", "666"}
       };
 
-      hdr1.create(HTTP_TYPE_RESPONSE);
+      hdr1.create(HTTPType::RESPONSE);
       for (auto &&entry : input1) {
-        field = hdr1.field_create(entry.name.data(), entry.name.length());
+        field = hdr1.field_create(entry.name);
         hdr1.field_attach(field);
         hdr1.field_value_set(field, entry.value.data(), entry.value.length());
       }
 
-      hdr2.create(HTTP_TYPE_RESPONSE);
+      hdr2.create(HTTPType::RESPONSE);
       for (auto &&entry : input2) {
-        field = hdr2.field_create(entry.name.data(), entry.name.length());
+        field = hdr2.field_create(entry.name);
         hdr2.field_attach(field);
         hdr2.field_value_set(field, entry.value.data(), entry.value.length());
       }
@@ -109,37 +97,37 @@ TEST_CASE("HttpTransact", "[http]")
 
       CHECK(hdr1.fields_count() == 6);
 
-      field = hdr1.field_find("AAA", 3);
+      field = hdr1.field_find("AAA"sv);
       REQUIRE(field != nullptr);
       auto str{field->value_get()};
       CHECK(str == "111"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("BBB", 3);
+      field = hdr1.field_find("BBB"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "222"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("CCC", 3);
+      field = hdr1.field_find("CCC"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "333"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("DDD", 3);
+      field = hdr1.field_find("DDD"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "444"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("EEE", 3);
+      field = hdr1.field_find("EEE"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "555"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("FFF", 3);
+      field = hdr1.field_find("FFF"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "666"sv);
@@ -171,16 +159,16 @@ TEST_CASE("HttpTransact", "[http]")
         {"FFF", "666"}
       };
 
-      hdr1.create(HTTP_TYPE_RESPONSE);
+      hdr1.create(HTTPType::RESPONSE);
       for (auto &&entry : input1) {
-        field = hdr1.field_create(entry.name.data(), entry.name.length());
+        field = hdr1.field_create(entry.name);
         hdr1.field_attach(field);
         hdr1.field_value_set(field, entry.value.data(), entry.value.length());
       }
 
-      hdr2.create(HTTP_TYPE_RESPONSE);
+      hdr2.create(HTTPType::RESPONSE);
       for (auto &&entry : input2) {
-        field = hdr2.field_create(entry.name.data(), entry.name.length());
+        field = hdr2.field_create(entry.name);
         hdr2.field_attach(field);
         hdr2.field_value_set(field, entry.value.data(), entry.value.length());
       }
@@ -189,31 +177,31 @@ TEST_CASE("HttpTransact", "[http]")
 
       CHECK(hdr1.fields_count() == 5);
 
-      field = hdr1.field_find("AAA", 3);
+      field = hdr1.field_find("AAA"sv);
       REQUIRE(field != nullptr);
       auto str{field->value_get()};
       CHECK(str == "111"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("BBB", 3);
+      field = hdr1.field_find("BBB"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "555"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("CCC", 3);
+      field = hdr1.field_find("CCC"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "333"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("DDD", 3);
+      field = hdr1.field_find("DDD"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "444"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("FFF", 3);
+      field = hdr1.field_find("FFF"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "666"sv);
@@ -245,16 +233,16 @@ TEST_CASE("HttpTransact", "[http]")
         {"EEE", "666"}
       };
 
-      hdr1.create(HTTP_TYPE_RESPONSE);
+      hdr1.create(HTTPType::RESPONSE);
       for (auto &&entry : input1) {
-        field = hdr1.field_create(entry.name.data(), entry.name.length());
+        field = hdr1.field_create(entry.name);
         hdr1.field_attach(field);
         hdr1.field_value_set(field, entry.value.data(), entry.value.length());
       }
 
-      hdr2.create(HTTP_TYPE_RESPONSE);
+      hdr2.create(HTTPType::RESPONSE);
       for (auto &&entry : input2) {
-        field = hdr2.field_create(entry.name.data(), entry.name.length());
+        field = hdr2.field_create(entry.name);
         hdr2.field_attach(field);
         hdr2.field_value_set(field, entry.value.data(), entry.value.length());
       }
@@ -263,31 +251,31 @@ TEST_CASE("HttpTransact", "[http]")
 
       CHECK(hdr1.fields_count() == 6);
 
-      field = hdr1.field_find("AAA", 3);
+      field = hdr1.field_find("AAA"sv);
       REQUIRE(field != nullptr);
       auto str{field->value_get()};
       CHECK(str == "111"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("BBB", 3);
+      field = hdr1.field_find("BBB"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "222"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("CCC", 3);
+      field = hdr1.field_find("CCC"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "333"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("DDD", 3);
+      field = hdr1.field_find("DDD"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "444"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("EEE", 3);
+      field = hdr1.field_find("EEE"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "555"sv);
@@ -318,16 +306,16 @@ TEST_CASE("HttpTransact", "[http]")
         {"CCC",        "333"     },
       };
 
-      cached_headers.create(HTTP_TYPE_RESPONSE);
+      cached_headers.create(HTTPType::RESPONSE);
       for (auto &&entry : cached) {
-        field = create_field(cached_headers, entry.name);
+        field = cached_headers.field_create(entry.name);
         cached_headers.field_attach(field);
         cached_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
 
-      response_headers.create(HTTP_TYPE_RESPONSE);
+      response_headers.create(HTTPType::RESPONSE);
       for (auto &&entry : response) {
-        field = create_field(response_headers, entry.name);
+        field = response_headers.field_create(entry.name);
         response_headers.field_attach(field);
         response_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
@@ -336,13 +324,13 @@ TEST_CASE("HttpTransact", "[http]")
 
       CHECK(cached_headers.fields_count() == 3);
 
-      field = find_field(cached_headers, "Connection"sv);
+      field = cached_headers.field_find("Connection"sv);
       CHECK(field == nullptr);
 
-      field = find_field(cached_headers, "X-Evil"sv);
+      field = cached_headers.field_find("X-Evil"sv);
       CHECK(field == nullptr);
 
-      field = find_field(cached_headers, "CCC"sv);
+      field = cached_headers.field_find("CCC"sv);
       REQUIRE(field != nullptr);
       auto str{field->value_get()};
       CHECK(str == "333"sv);
@@ -373,16 +361,16 @@ TEST_CASE("HttpTransact", "[http]")
         {"DDD",        "444"         },
       };
 
-      cached_headers.create(HTTP_TYPE_RESPONSE);
+      cached_headers.create(HTTPType::RESPONSE);
       for (auto &&entry : cached) {
-        field = create_field(cached_headers, entry.name);
+        field = cached_headers.field_create(entry.name);
         cached_headers.field_attach(field);
         cached_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
 
-      response_headers.create(HTTP_TYPE_RESPONSE);
+      response_headers.create(HTTPType::RESPONSE);
       for (auto &&entry : response) {
-        field = create_field(response_headers, entry.name);
+        field = response_headers.field_create(entry.name);
         response_headers.field_attach(field);
         response_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
@@ -391,13 +379,13 @@ TEST_CASE("HttpTransact", "[http]")
 
       CHECK(cached_headers.fields_count() == 2);
 
-      field = find_field(cached_headers, "X-Foo"sv);
+      field = cached_headers.field_find("X-Foo"sv);
       CHECK(field == nullptr);
 
-      field = find_field(cached_headers, "X-Bar"sv);
+      field = cached_headers.field_find("X-Bar"sv);
       CHECK(field == nullptr);
 
-      field = find_field(cached_headers, "DDD"sv);
+      field = cached_headers.field_find("DDD"sv);
       REQUIRE(field != nullptr);
       auto str{field->value_get()};
       CHECK(str == "444"sv);
@@ -428,16 +416,16 @@ TEST_CASE("HttpTransact", "[http]")
         {"BBB",        "222"     },
       };
 
-      cached_headers.create(HTTP_TYPE_RESPONSE);
+      cached_headers.create(HTTPType::RESPONSE);
       for (auto &&entry : cached) {
-        field = create_field(cached_headers, entry.name);
+        field = cached_headers.field_create(entry.name);
         cached_headers.field_attach(field);
         cached_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
 
-      response_headers.create(HTTP_TYPE_RESPONSE);
+      response_headers.create(HTTPType::RESPONSE);
       for (auto &&entry : response) {
-        field = create_field(response_headers, entry.name);
+        field = response_headers.field_create(entry.name);
         response_headers.field_attach(field);
         response_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
@@ -446,13 +434,13 @@ TEST_CASE("HttpTransact", "[http]")
 
       CHECK(cached_headers.fields_count() == 3);
 
-      field = find_field(cached_headers, "TE"sv);
+      field = cached_headers.field_find("TE"sv);
       REQUIRE(field != nullptr);
       auto str{field->value_get()};
       CHECK(str == "trailers"sv);
       CHECK(field->has_dups() == false);
 
-      field = find_field(cached_headers, "BBB"sv);
+      field = cached_headers.field_find("BBB"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "222"sv);
@@ -484,16 +472,16 @@ TEST_CASE("HttpTransact", "[http]")
         {"FFF", "666"}
       };
 
-      hdr1.create(HTTP_TYPE_RESPONSE);
+      hdr1.create(HTTPType::RESPONSE);
       for (auto &&entry : input1) {
-        field = hdr1.field_create(entry.name.data(), entry.name.length());
+        field = hdr1.field_create(entry.name);
         hdr1.field_attach(field);
         hdr1.field_value_set(field, entry.value.data(), entry.value.length());
       }
 
-      hdr2.create(HTTP_TYPE_RESPONSE);
+      hdr2.create(HTTPType::RESPONSE);
       for (auto &&entry : input2) {
-        field = hdr2.field_create(entry.name.data(), entry.name.length());
+        field = hdr2.field_create(entry.name);
         hdr2.field_attach(field);
         hdr2.field_value_set(field, entry.value.data(), entry.value.length());
       }
@@ -502,31 +490,31 @@ TEST_CASE("HttpTransact", "[http]")
 
       CHECK(hdr1.fields_count() == 6);
 
-      field = hdr1.field_find("AAA", 3);
+      field = hdr1.field_find("AAA"sv);
       REQUIRE(field != nullptr);
       auto str{field->value_get()};
       CHECK(str == "111"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("BBB", 3);
+      field = hdr1.field_find("BBB"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "222"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("CCC", 3);
+      field = hdr1.field_find("CCC"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "333"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("DDD", 3);
+      field = hdr1.field_find("DDD"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "444"sv);
       CHECK(field->has_dups() == true);
 
-      field = hdr1.field_find("FFF", 3);
+      field = hdr1.field_find("FFF"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "666"sv);
@@ -561,16 +549,16 @@ TEST_CASE("HttpTransact", "[http]")
         {"EEE", "999"},
       };
 
-      hdr1.create(HTTP_TYPE_RESPONSE);
+      hdr1.create(HTTPType::RESPONSE);
       for (auto &&entry : input1) {
-        field = hdr1.field_create(entry.name.data(), entry.name.length());
+        field = hdr1.field_create(entry.name);
         hdr1.field_attach(field);
         hdr1.field_value_set(field, entry.value.data(), entry.value.length());
       }
 
-      hdr2.create(HTTP_TYPE_RESPONSE);
+      hdr2.create(HTTPType::RESPONSE);
       for (auto &&entry : input2) {
-        field = hdr2.field_create(entry.name.data(), entry.name.length());
+        field = hdr2.field_create(entry.name);
         hdr2.field_attach(field);
         hdr2.field_value_set(field, entry.value.data(), entry.value.length());
       }
@@ -579,13 +567,13 @@ TEST_CASE("HttpTransact", "[http]")
 
       CHECK(hdr1.fields_count() == 6);
 
-      field = hdr1.field_find("AAA", 3);
+      field = hdr1.field_find("AAA"sv);
       REQUIRE(field != nullptr);
       auto str{field->value_get()};
       CHECK(str == "555"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("BBB", 3);
+      field = hdr1.field_find("BBB"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "666"sv);
@@ -598,19 +586,19 @@ TEST_CASE("HttpTransact", "[http]")
       CHECK(field->has_dups() == false);
       ///////////////////////////////////////
 
-      field = hdr1.field_find("CCC", 3);
+      field = hdr1.field_find("CCC"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "888"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("DDD", 3);
+      field = hdr1.field_find("DDD"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "444"sv);
       CHECK(field->has_dups() == false);
 
-      field = hdr1.field_find("EEE", 3);
+      field = hdr1.field_find("EEE"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "999"sv);
@@ -654,16 +642,16 @@ TEST_CASE("HttpTransact", "[http]")
         {"Bop",   "666"},
       };
 
-      cached_headers.create(HTTP_TYPE_RESPONSE);
+      cached_headers.create(HTTPType::RESPONSE);
       for (auto &&entry : cached) {
-        field = cached_headers.field_create(entry.name.data(), entry.name.length());
+        field = cached_headers.field_create(entry.name);
         cached_headers.field_attach(field);
         cached_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
 
-      response_headers.create(HTTP_TYPE_RESPONSE);
+      response_headers.create(HTTPType::RESPONSE);
       for (auto &&entry : response) {
-        field = response_headers.field_create(entry.name.data(), entry.name.length());
+        field = response_headers.field_create(entry.name);
         response_headers.field_attach(field);
         response_headers.field_value_set(field, entry.value.data(), entry.value.length());
       }
@@ -673,37 +661,37 @@ TEST_CASE("HttpTransact", "[http]")
       CHECK(cached_headers.fields_count() == 9);
       CHECK(response_headers.fields_count() == 7);
 
-      field = cached_headers.field_find("Foo", 3);
+      field = cached_headers.field_find("Foo"sv);
       REQUIRE(field != nullptr);
       auto str{field->value_get()};
       CHECK(str == "111"sv);
       CHECK(field->has_dups() == false);
 
-      field = cached_headers.field_find("Fizz", 4);
+      field = cached_headers.field_find("Fizz"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "555"sv);
       CHECK(field->has_dups() == false);
 
-      field = cached_headers.field_find("Bop", 3);
+      field = cached_headers.field_find("Bop"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "666"sv);
       CHECK(field->has_dups() == false);
 
-      field = cached_headers.field_find("X-Foo", 5);
+      field = cached_headers.field_find("X-Foo"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "aaa"sv);
       CHECK(field->has_dups() == false);
 
-      field = cached_headers.field_find("Eat", 3);
+      field = cached_headers.field_find("Eat"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "444"sv);
       CHECK(field->has_dups() == false);
 
-      field = cached_headers.field_find("Bar", 3);
+      field = cached_headers.field_find("Bar"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "333"sv);
@@ -716,7 +704,7 @@ TEST_CASE("HttpTransact", "[http]")
       CHECK(field->has_dups() == false);
       ///////////////////////////////////////
 
-      field = cached_headers.field_find("Zip", 3);
+      field = cached_headers.field_find("Zip"sv);
       REQUIRE(field != nullptr);
       str = field->value_get();
       CHECK(str == "888"sv);
@@ -731,21 +719,218 @@ TEST_CASE("HttpTransact", "[http]")
       CHECK(field->has_dups() == false);
       ///////////////////////////////////////
     }
+
+    // Regression: repeated 304 revalidation must not grow the cached header
+    // without bound (see merge_response_header_with_cached_header). The
+    // yardstick is HdrHeap::marshal_length() -- the size that gates the cache
+    // write -- NOT fields_count(): dead MIMEField slots grow the heap even
+    // while the live field count stays constant.
+    SECTION("Repeated revalidation does not grow the cached header heap")
+    {
+      struct header {
+        std::string_view name;
+        std::string_view value;
+      };
+
+      auto build = [](HTTPHdr &h, const std::vector<header> &fields) {
+        h.create(HTTPType::RESPONSE);
+        for (auto &&e : fields) {
+          MIMEField *f = h.field_create(e.name);
+          h.field_attach(f);
+          h.field_value_set(f, e.value);
+        }
+      };
+
+      // Merge `response` into a copy of `cached0` `iterations` times and return
+      // the growth in the cached header's marshalled heap size. A correct merge
+      // is idempotent, so the growth must be bounded (independent of iterations).
+      auto merge_growth = [&](const std::vector<header> &cached0, const std::vector<header> &response, int iterations) -> int {
+        HTTPHdr        cached;
+        HTTPHdr        resp;
+        ts::PostScript cached_defer([&]() -> void { cached.destroy(); });
+        ts::PostScript resp_defer([&]() -> void { resp.destroy(); });
+        build(cached, cached0);
+        build(resp, response);
+        // One warm-up merge so any one-time restructuring settles before measuring.
+        HttpTransact::merge_response_header_with_cached_header(&cached, &resp);
+        int const before = cached.m_heap->marshal_length();
+        for (int i = 0; i < iterations; ++i) {
+          HttpTransact::merge_response_header_with_cached_header(&cached, &resp);
+        }
+        return cached.m_heap->marshal_length() - before;
+      };
+
+      // No duplicated fields: pure in-place replacement, bounded.
+      CHECK(merge_growth(
+              {
+                {"Date",    "d0"},
+                {"Expires", "e0"},
+                {"Etag",    "t0"}
+      },
+              {{"Date", "d1"}, {"Expires", "e1"}, {"Etag", "t1"}}, 4000) <= 2048);
+
+      // A duplicated field (e.g. Cache-Control: max-age=60, public) ahead of
+      // single-valued fields must not force those single-valued fields down an
+      // appending path. Before the fix the sticky "dups_seen" flag did exactly
+      // that and this grew ~132 bytes per merge (megabytes over a day).
+      CHECK(merge_growth(
+              {
+                {"Cache-Control", "max-age=60"},
+                {"Cache-Control", "public"    },
+                {"Expires",       "e0"        },
+                {"Etag",          "t0"        }
+      },
+              {{"Cache-Control", "max-age=60"}, {"Cache-Control", "public"}, {"Expires", "e0"}, {"Etag", "t0"}}, 4000) <= 2048);
+
+      // Response carries a duplicated field the cached copy does not yet have.
+      CHECK(merge_growth(
+              {
+                {"Date",    "d0"},
+                {"Expires", "e0"},
+                {"Etag",    "t0"}
+      },
+              {{"Date", "d0"}, {"Vary", "A"}, {"Vary", "B"}, {"Expires", "e0"}, {"Etag", "t0"}}, 4000) <= 2048);
+
+      // A response value that changes length every merge (as Expires does on a
+      // real 304) must still be bounded: value_set frees the old string (self-
+      // coalesced) and reuses the slot.
+      {
+        HTTPHdr        cached;
+        HTTPHdr        resp;
+        ts::PostScript cached_defer([&]() -> void { cached.destroy(); });
+        ts::PostScript resp_defer([&]() -> void { resp.destroy(); });
+        build(cached, {
+                        {"Server",        "ATS"       },
+                        {"Cache-Control", "max-age=60"},
+                        {"Date",          "d0"        },
+                        {"Expires",       "e0"        },
+                        {"Etag",          "t0"        }
+        });
+        resp.create(HTTPType::RESPONSE);
+        MIMEField *rf = resp.field_create("Expires"sv);
+        resp.field_attach(rf);
+        resp.field_value_set(rf, "e0"sv);
+        HttpTransact::merge_response_header_with_cached_header(&cached, &resp);
+        int const before = cached.m_heap->marshal_length();
+        char      buf[64];
+        for (int i = 0; i < 2000; ++i) {
+          int n = std::snprintf(buf, sizeof(buf), "Sat, 18 Jul 2026 05:%02d:%02d GMT-%d", i % 60, (i * 7) % 60, i % 1000);
+          resp.field_value_set(rf, std::string_view(buf, n));
+          HttpTransact::merge_response_header_with_cached_header(&cached, &resp);
+        }
+        MIMEField *exp = cached.field_find("Expires"sv);
+        REQUIRE(exp != nullptr);
+        CHECK(exp->has_dups() == false);
+        CHECK(cached.m_heap->marshal_length() - before <= 4096);
+      }
+
+      // Correctness: merging a response that DROPS one of two duplicate values
+      // must leave the cached header with exactly the response's values.
+      {
+        HTTPHdr        cached;
+        HTTPHdr        resp;
+        ts::PostScript cached_defer([&]() -> void { cached.destroy(); });
+        ts::PostScript resp_defer([&]() -> void { resp.destroy(); });
+        build(cached, {
+                        {"Vary", "A" },
+                        {"Vary", "B" },
+                        {"Vary", "C" },
+                        {"Etag", "t0"}
+        });
+        build(resp, {
+                      {"Vary", "X" },
+                      {"Vary", "Y" },
+                      {"Etag", "t1"}
+        });
+        HttpTransact::merge_response_header_with_cached_header(&cached, &resp);
+        int              count = 0;
+        std::string_view v0, v1;
+        for (MIMEField *d = cached.field_find("Vary"sv); d != nullptr; d = d->m_next_dup) {
+          if (count == 0) {
+            v0 = d->value_get();
+          } else if (count == 1) {
+            v1 = d->value_get();
+          }
+          ++count;
+        }
+        CHECK(count == 2); // surplus cached "C" removed
+        CHECK(v0 == "X"sv);
+        CHECK(v1 == "Y"sv);
+        MIMEField *etag = cached.field_find("Etag"sv);
+        REQUIRE(etag != nullptr);
+        CHECK(etag->value_get() == "t1"sv);
+        CHECK(etag->has_dups() == false);
+      }
+
+      // The production caller sequence: merge_and_update_headers_for_cache_update
+      // deletes a caching header only when the 304 OMITS it, then merges. This
+      // exercises the conditional-delete + the cooked WKS headers
+      // (Cache-Control/Expires/Age) end to end, over many revalidations with a
+      // changing Expires. The cached header heap and the cooked freshness values
+      // must stay correct and bounded.
+      {
+        HTTPHdr        cached;
+        ts::PostScript cached_defer([&]() -> void { cached.destroy(); });
+        build(cached, {
+                        {"Server",        "ATS"       },
+                        {"Cache-Control", "max-age=60"},
+                        {"Date",          "d0"        },
+                        {"Expires",       "e0"        },
+                        {"Etag",          "t0"        }
+        });
+
+        int settled = 0;
+        for (int i = 0; i < 2000; ++i) {
+          HTTPHdr        resp;
+          ts::PostScript resp_defer([&]() -> void { resp.destroy(); });
+          resp.create(HTTPType::RESPONSE);
+          MIMEField *f = resp.field_create("Cache-Control"sv);
+          resp.field_attach(f);
+          resp.field_value_set(f, "max-age=60"sv);
+          char buf[64];
+          int  n = std::snprintf(buf, sizeof(buf), "Sat, 18 Jul 2026 05:%02d:%02d GMT", i % 60, (i * 7) % 60);
+          f      = resp.field_create("Expires"sv);
+          resp.field_attach(f);
+          resp.field_value_set(f, std::string_view(buf, n));
+
+          // Mirror merge_and_update_headers_for_cache_update: delete a caching
+          // header only if the response omits it, then merge.
+          if (!resp.presence(MIME_PRESENCE_AGE)) {
+            cached.field_delete(static_cast<std::string_view>(MIME_FIELD_AGE));
+          }
+          if (!resp.presence(MIME_PRESENCE_ETAG)) {
+            cached.field_delete(static_cast<std::string_view>(MIME_FIELD_ETAG));
+          }
+          if (!resp.presence(MIME_PRESENCE_EXPIRES)) {
+            cached.field_delete(static_cast<std::string_view>(MIME_FIELD_EXPIRES));
+          }
+          HttpTransact::merge_response_header_with_cached_header(&cached, &resp);
+          if (i == 0) {
+            settled = cached.m_heap->marshal_length();
+          }
+        }
+        // Etag was omitted by every 304, so it must have been dropped from cache.
+        CHECK(cached.field_find("Etag"sv) == nullptr);
+        // Expires stays single-valued and the cooked max-age is intact.
+        MIMEField *exp = cached.field_find("Expires"sv);
+        REQUIRE(exp != nullptr);
+        CHECK(exp->has_dups() == false);
+        CHECK(cached.get_cooked_cc_max_age() == 60);
+        // Heap stays bounded across 2000 revalidations.
+        CHECK(cached.m_heap->marshal_length() - settled <= 4096);
+      }
+    }
   }
 
   SECTION("HttpTransact::strip_at_headers removes duplicate internal headers")
   {
-    static constexpr char raw_request[]         = "GET / HTTP/1.1\r\n"
-                                                  "Host: example.test\r\n"
-                                                  "@Ats-Internal: first\r\n"
-                                                  "X-Keep: ok\r\n"
-                                                  "@Ats-Internal: second\r\n"
-                                                  "@Another: third\r\n"
-                                                  "\r\n";
-    static constexpr char ats_internal_header[] = "@Ats-Internal";
-    static constexpr char another_header[]      = "@Another";
-    static constexpr char host_header[]         = "Host";
-    static constexpr char keep_header[]         = "X-Keep";
+    static constexpr char raw_request[] = "GET / HTTP/1.1\r\n"
+                                          "Host: example.test\r\n"
+                                          "@Ats-Internal: first\r\n"
+                                          "X-Keep: ok\r\n"
+                                          "@Ats-Internal: second\r\n"
+                                          "@Another: third\r\n"
+                                          "\r\n";
 
     HTTPHdr        hdr;
     ts::PostScript hdr_defer([&]() -> void { hdr.destroy(); });
@@ -760,7 +945,7 @@ TEST_CASE("HttpTransact", "[http]")
         Metrics::Counter::createPtr("proxy.process.http.origin_response_at_headers_stripped");
     }
 
-    hdr.create(HTTP_TYPE_REQUEST);
+    hdr.create(HTTPType::REQUEST);
     http_parser_init(&parser);
 
     auto       *start = raw_request;
@@ -769,19 +954,19 @@ TEST_CASE("HttpTransact", "[http]")
 
     while (true) {
       err = hdr.parse_req(&parser, &start, end, true);
-      if (err != PARSE_RESULT_CONT) {
+      if (err != ParseResult::CONT) {
         break;
       }
     }
 
-    REQUIRE(err == PARSE_RESULT_DONE);
+    REQUIRE(err == ParseResult::DONE);
     HttpTransact::strip_at_headers(hdr, HttpTransact::AtHeaderSource::CLIENT_REQUEST, 1);
 
-    CHECK(hdr.field_find(ats_internal_header, sizeof(ats_internal_header) - 1) == nullptr);
-    CHECK(hdr.field_find(another_header, sizeof(another_header) - 1) == nullptr);
-    CHECK(hdr.field_find(host_header, sizeof(host_header) - 1) != nullptr);
+    CHECK(hdr.field_find("@Ats-Internal"sv) == nullptr);
+    CHECK(hdr.field_find("@Another"sv) == nullptr);
+    CHECK(hdr.field_find("Host"sv) != nullptr);
 
-    MIMEField *field = hdr.field_find(keep_header, sizeof(keep_header) - 1);
+    MIMEField *field = hdr.field_find("X-Keep"sv);
     REQUIRE(field != nullptr);
     CHECK(field->value_get() == "ok"sv);
   }

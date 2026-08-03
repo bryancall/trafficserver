@@ -14,3 +14,19 @@ slow_post/quick_server.test.py
 # Increasing a FIFO buffer consumes a per-user pipe quota shared by concurrent
 # ATS processes.
 logging/log_pipe.test.py
+
+# Readiness scans can encounter transient socket records while other workers
+# rapidly create TCP and Unix listeners.
+basic/copy_config.test.py
+
+# One-shot netcat origins can be contacted before they bind under parallel
+# runner load.
+chunked_encoding/chunked_encoding_h2.test.py
+
+# This startup-failure test depends on ATS exit and diagnostic-log ordering,
+# which is unreliable under parallel runner load.
+remap/remap_load_missing_failure.test.py
+
+# This exact inactivity-timeout diagnostic assertion is unreliable under
+# parallel runner load.
+timeout/default_inactivity_timeout.test.py

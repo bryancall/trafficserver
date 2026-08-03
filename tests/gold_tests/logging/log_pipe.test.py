@@ -27,7 +27,7 @@ Test.SkipUnless(Condition.HasATSFeature('TS_HAS_PIPE_BUFFER_SIZE_CONFIG'))
 ts_counter = 1
 
 
-def get_ts(logging_config, disable_log_checks=False):
+def get_ts(logging_config: list[str], disable_log_checks: bool = False) -> 'Process':
     """
     Create a Traffic Server process.
     """

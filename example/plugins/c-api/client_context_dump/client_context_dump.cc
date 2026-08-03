@@ -110,7 +110,7 @@ dump_context(const char *ca_path, const char *ck_path)
               san_s.push_back(',');
             }
           }
-          if (san_s.back() == ',') {
+          if (!san_s.empty() && san_s.back() == ',') {
             san_s.pop_back();
           }
         }
@@ -163,6 +163,7 @@ CB_context_dump(TSCont, TSEvent, void *edata)
       for (int i = 0; i < count; i += 2) {
         dump_context(results[i], results[i + 1]);
       }
+      free(results);
     }
   }
   TSTextLogObjectFlush(context_dump_log);

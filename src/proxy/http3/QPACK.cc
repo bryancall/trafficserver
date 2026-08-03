@@ -923,6 +923,7 @@ QPACK::_decode_header(const uint8_t *header_block, size_t header_block_len, HTTP
     return -1;
   }
   pos                        += ret;
+  remain_len                 -= ret;
   uint16_t largest_reference  = tmp;
 
   uint64_t delta_base_index;
@@ -939,7 +940,8 @@ QPACK::_decode_header(const uint8_t *header_block, size_t header_block_len, HTTP
   } else {
     base_index = largest_reference + delta_base_index;
   }
-  pos += ret;
+  pos        += ret;
+  remain_len -= ret;
 
   uint32_t decoded_header_list_size = 0;
 
@@ -969,7 +971,8 @@ QPACK::_decode_header(const uint8_t *header_block, size_t header_block_len, HTTP
       break;
     }
 
-    pos += ret;
+    pos        += ret;
+    remain_len -= ret;
   }
 
   return ret;
@@ -1279,8 +1282,8 @@ QPACK::_attach_header(HTTPHdr &hdr, const char *name, int name_len, const char *
                       bool /* never_index ATS_UNUSED */)
 {
   // TODO If never_index is true, we need to mark this header as sensitive to not index the header when passing it to the other side
-  MIMEField *new_field = hdr.field_create(name, name_len);
-  new_field->value_set(hdr.m_heap, hdr.m_mime, value, value_len);
+  MIMEField *new_field = hdr.field_create(std::string_view{name, static_cast<std::string_view::size_type>(name_len)});
+  new_field->value_set(hdr.m_heap, hdr.m_mime, std::string_view{value, static_cast<std::string_view::size_type>(value_len)});
   hdr.field_attach(new_field);
 }
 

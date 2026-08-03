@@ -24,6 +24,7 @@
 #include "tsutil/Assert.h"
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <variant>
 #include <vector>
 #include "tsutil/Metrics.h"
@@ -44,27 +45,27 @@ Metrics::instance()
 void
 Metrics::Storage::addBlob() // The mutex must be held before calling this!
 {
-  auto blob = new Metrics::NamesAndAtomics();
+  auto blob = std::make_unique<Metrics::NamesAndAtomics>();
 
   debug_assert(blob);
   debug_assert(_cur_blob < MAX_BLOBS);
 
-  _blobs[++_cur_blob] = blob;
+  _blobs[++_cur_blob] = std::move(blob);
   _cur_off            = 0;
 }
 
 Metrics::IdType
 Metrics::Storage::create(std::string_view name, const MetricType type)
 {
-  std::lock_guard lock(_mutex);
-  auto            it = _lookups.find(name);
+  ts::lock_guard lock(_mutex);
+  auto           it = _lookups.find(name);
 
   if (it != _lookups.end()) {
     return it->second;
   }
 
   Metrics::IdType           id    = _makeId(_cur_blob, _cur_off, type);
-  Metrics::NamesAndAtomics *blob  = _blobs[_cur_blob];
+  Metrics::NamesAndAtomics *blob  = _blobs[_cur_blob].get();
   Metrics::NameStorage     &names = std::get<0>(*blob);
 
   names[_cur_off] = std::make_tuple(std::string(name), id);
@@ -80,8 +81,8 @@ Metrics::Storage::create(std::string_view name, const MetricType type)
 Metrics::IdType
 Metrics::Storage::lookup(const std::string_view name) const
 {
-  std::lock_guard lock(_mutex);
-  auto            it = _lookups.find(name);
+  ts::lock_guard lock(_mutex);
+  auto           it = _lookups.find(name);
 
   if (it != _lookups.end()) {
     return it->second;
@@ -93,12 +94,13 @@ Metrics::Storage::lookup(const std::string_view name) const
 Metrics::AtomicType *
 Metrics::Storage::lookup(Metrics::IdType id, std::string_view *out_name, Metrics::MetricType *out_type) const
 {
+  ts::lock_guard lock(_mutex);
   auto [blob_ix, offset]         = _splitID(id);
-  Metrics::NamesAndAtomics *blob = _blobs[blob_ix];
+  Metrics::NamesAndAtomics *blob = _blobs[blob_ix].get();
 
   // Do a sanity check on the ID, to make sure we don't index outside of the realm of possibility.
   if (!blob || (blob_ix == _cur_blob && offset > _cur_off)) {
-    blob   = _blobs[0];
+    blob   = _blobs[0].get();
     offset = 0;
   }
 
@@ -139,12 +141,13 @@ Metrics::Storage::lookup(const std::string_view name, Metrics::IdType *out_id, M
 std::string_view
 Metrics::Storage::name(Metrics::IdType id) const
 {
+  ts::lock_guard lock(_mutex);
   auto [blob_ix, offset]         = _splitID(id);
-  Metrics::NamesAndAtomics *blob = _blobs[blob_ix];
+  Metrics::NamesAndAtomics *blob = _blobs[blob_ix].get();
 
   // Do a sanity check on the ID, to make sure we don't index outside of the realm of possibility.
   if (!blob || (blob_ix == _cur_blob && offset > _cur_off)) {
-    blob   = _blobs[0];
+    blob   = _blobs[0].get();
     offset = 0;
   }
 
@@ -163,14 +166,14 @@ Metrics::SpanType
 Metrics::Storage::createSpan(size_t size, Metrics::MetricType type, Metrics::IdType *id)
 {
   release_assert(size <= MAX_SIZE);
-  std::lock_guard lock(_mutex);
+  ts::lock_guard lock(_mutex);
 
   if (_cur_off + size > MAX_SIZE) {
     addBlob();
   }
 
   Metrics::IdType           span_start = _makeId(_cur_blob, _cur_off, type);
-  Metrics::NamesAndAtomics *blob       = _blobs[_cur_blob];
+  Metrics::NamesAndAtomics *blob       = _blobs[_cur_blob].get();
   Metrics::AtomicStorage   &atomics    = std::get<1>(*blob);
   Metrics::SpanType         span       = Metrics::SpanType(&atomics[_cur_off], size);
 
@@ -186,16 +189,16 @@ Metrics::Storage::createSpan(size_t size, Metrics::MetricType type, Metrics::IdT
 bool
 Metrics::Storage::rename(Metrics::IdType id, std::string_view name)
 {
+  ts::lock_guard lock(_mutex);
   auto [blob_ix, offset]         = _splitID(id);
-  Metrics::NamesAndAtomics *blob = _blobs[blob_ix];
+  Metrics::NamesAndAtomics *blob = _blobs[blob_ix].get();
 
   // We can only rename Metrics that are already allocated
   if (!blob || (blob_ix == _cur_blob && offset > _cur_off)) {
     return false;
   }
 
-  std::string    &cur = std::get<0>(std::get<0>(*blob)[offset]);
-  std::lock_guard lock(_mutex);
+  std::string &cur = std::get<0>(std::get<0>(*blob)[offset]);
 
   if (cur.length() > 0) {
     _lookups.erase(cur);
@@ -290,6 +293,34 @@ void
 Metrics::Derived::update_derived()
 {
   details::DerivativeMetrics::instance().update();
+}
+
+Metrics::StaticString &
+Metrics::StaticString::instance()
+{
+  static Metrics::StaticString i{};
+  return i;
+}
+
+void
+Metrics::StaticString::_createString(const std::string &name, const std::string_view value)
+{
+  std::lock_guard lock(_mutex);
+  _strings[name] = value;
+}
+
+std::optional<std::string_view>
+Metrics::StaticString::lookup(const std::string &name) const
+{
+  std::lock_guard                 lock(_mutex);
+  auto                            it = _strings.find(name);
+  std::optional<std::string_view> result{};
+
+  if (it != _strings.end()) {
+    result = it->second;
+  }
+
+  return result;
 }
 
 } // namespace ts

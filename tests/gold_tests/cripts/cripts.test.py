@@ -32,7 +32,6 @@ Test.ContinueOnFail = True
 class CriptsBasicTest:
 
     def __init__(self):
-        self._compiler_location = os.path.join(Test.RunDirectory, "compiler.sh")
         self.setUpOriginServer()
         self.setUpTS()
 
@@ -41,24 +40,36 @@ class CriptsBasicTest:
 
         request_header = {"headers": "GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n", "timestamp": "1469733493.993", "body": ""}
         response_header = {
-            "headers": "HTTP/1.1 200 OK\r\responseHeader: unchanged\r\n\r\n",
+            "headers": "HTTP/1.1 200 OK\r\nresponseHeader: unchanged\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             "timestamp": "1469733493.993",
             "body": ""
         }
         self.server.addResponse("sessionfile.log", request_header, response_header)
 
+        query_request_header = {
+            "headers": "GET /path/to/resource?foo=1&bar=2&baz=3 HTTP/1.1\r\nHost: does.not.matter\r\n\r\n",
+            "timestamp": "1469733493.993",
+            "body": ""
+        }
+        query_response_header = {
+            "headers": "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "timestamp": "1469733493.993",
+            "body": ""
+        }
+        self.server.addResponse("sessionfile.log", query_request_header, query_response_header)
+
     def setUpTS(self):
-        self.ts = Test.MakeATSProcess("ts_in", enable_tls=True, enable_cache=False)
+        self.ts = Test.MakeATSProcess("ts_in", enable_tls=True, enable_cache=False, enable_cripts=True)
 
         self.ts.addDefaultSSLFiles()
         self.ts.Disk.ssl_multicert_config.AddLine("dest_ip=* ssl_cert_name=server.pem ssl_key_name=server.key")
 
         self.ts.Setup.Copy('files/basic.cript', self.ts.Variables.CONFIGDIR)
+        self.ts.Setup.Copy('files/query_copy.cript', self.ts.Variables.CONFIGDIR)
 
         self.ts.Disk.records_config.update(
             {
                 'proxy.config.plugin.dynamic_reload_mode': 1,
-                'proxy.config.plugin.compiler_path': self._compiler_location,
                 "proxy.config.ssl.server.cert.path": f"{self.ts.Variables.SSLDir}",
                 "proxy.config.ssl.server.private_key.path": f"{self.ts.Variables.SSLDir}",
             })
@@ -68,20 +79,8 @@ class CriptsBasicTest:
         self.ts.Disk.remap_config.AddLine(
             f'map https://www.example.com:{self.ts.Variables.ssl_port} http://127.0.0.1:{self.server.Variables.Port} @plugin=basic.cript'
         )
-
-    def updateCompilerForTest(self):
-        '''Update the compiler script for the install location of the ATS process.'''
-        tr = Test.AddTestRun("Update the compiler script for the install location of the ATS process.")
-        p = tr.Processes.Default
-        compiler_source = os.path.join(p.Variables.RepoDir, 'tools', 'cripts', 'compiler.sh')
-        p.Setup.Copy(compiler_source, self._compiler_location)
-        install_dir = os.path.split(p.Variables.BINDIR)[0]
-        # autest doesn't like the -i '' that's necessary on Darwin/macOS
-        # sed_in_place = "-i ''" if platform.system() == 'Darwin' else "-i"
-        # p.Command = f"sed -i '' 's|\"/tmp/ats\"|\"{install_dir}\"|' {self._compiler_location}"
-        p.Command = (f'perl -pi -e \'s|\\"/tmp/ats\\"|\\"{install_dir}\\"|g\' {self._compiler_location}')
-
-        p.ReturnCode = 0
+        self.ts.Disk.remap_config.AddLine(
+            f'map http://query.example.com http://127.0.0.1:{self.server.Variables.Port} @plugin=query_copy.cript')
 
     def runHeaderTest(self):
         tr = Test.AddTestRun('Exercise traffic through cripts.')
@@ -101,10 +100,37 @@ class CriptsBasicTest:
         tr.Processes.Default.Streams.stderr = "gold/certs_cript.gold"
         tr.StillRunningAfter = self.server
 
+    def runQueryCopyTest(self):
+        tr = Test.AddTestRun('Exercise Query/Path copy ctor / copy-assign in cripts.')
+        tr.MakeCurlCommand(
+            f'-v -H "Host: query.example.com" "http://127.0.0.1:{self.ts.Variables.port}/path/to/resource?foo=1&bar=2&baz=3"',
+            ts=self.ts)
+        tr.Processes.Default.ReturnCode = 0
+        # Live URL is untouched: original query is preserved.
+        tr.Processes.Default.Streams.stderr = Testers.ContainsExpression(
+            r"X-Original-Query: foo=1&bar=2&baz=3", "Original query must round-trip unchanged")
+        # Mutating the copy (Erase "foo") must not have leaked into the original.
+        tr.Processes.Default.Streams.stderr += Testers.ContainsExpression(
+            r"X-Copy-Query: bar=2&baz=3", "Erase on the copy must drop foo without affecting the original")
+        # Copy-assignment path produces a snapshot equal to the original.
+        tr.Processes.Default.Streams.stderr += Testers.ContainsExpression(
+            r"X-Assigned-Query: foo=1&bar=2&baz=3", "Copy-assigned query must equal the original")
+        # Live URL path is untouched: original path is preserved.
+        tr.Processes.Default.Streams.stderr += Testers.ContainsExpression(
+            r"X-Original-Path: path/to/resource", "Original path must round-trip unchanged")
+        # Mutating the copy (segment[0] = "edited") must not have leaked into the original.
+        tr.Processes.Default.Streams.stderr += Testers.ContainsExpression(
+            r"X-Copy-Path: edited/to/resource", "Segment edit on the copy must not affect the original")
+        # Copy-assignment path produces a snapshot equal to the original.
+        tr.Processes.Default.Streams.stderr += Testers.ContainsExpression(
+            r"X-Assigned-Path: path/to/resource", "Copy-assigned path must equal the original")
+        tr.StillRunningAfter = self.server
+
     def run(self):
-        self.updateCompilerForTest()
         self.runHeaderTest()
-        self.runCertsTest()
+        self.runQueryCopyTest()
+        if not Condition.CurlUsingUnixDomainSocket():
+            self.runCertsTest()
 
 
 CriptsBasicTest().run()

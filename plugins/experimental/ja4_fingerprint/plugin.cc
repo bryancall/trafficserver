@@ -40,6 +40,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <string_view>
 
 struct JA4_data {
   std::string fingerprint;

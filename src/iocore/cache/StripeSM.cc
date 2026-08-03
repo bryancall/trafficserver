@@ -548,10 +548,10 @@ Ldone: {
   off_t clear_start = this->offset_to_vol_offset(directory.header->write_pos);
   off_t clear_end   = this->offset_to_vol_offset(recover_pos);
   if (clear_start <= clear_end) {
-    dir_clear_range(clear_start, clear_end, this);
+    this->directory.clear_range(clear_start, clear_end, this);
   } else {
-    dir_clear_range(clear_start, DIR_OFFSET_MAX, this);
-    dir_clear_range(1, clear_end, this);
+    this->directory.clear_range(clear_start, DIR_OFFSET_MAX, this);
+    this->directory.clear_range(1, clear_end, this);
   }
 
   Note("recovery clearing offsets of Stripe %s : [%" PRIu64 ", %" PRIu64 "] sync_serial %d next %d\n", hash_text.get(),
@@ -709,9 +709,9 @@ StripeSM::aggWriteDone(int event, Event *e)
 {
   cancel_trigger();
 
-  // ensure we have the cacheDirSync lock if we intend to call it later
+  // ensure we have the waiting_dir_sync lock if we intend to call it later
   // retaking the current mutex recursively is a NOOP
-  CACHE_TRY_LOCK(lock, dir_sync_waiting ? cacheDirSync->mutex : mutex, mutex->thread_holding);
+  CACHE_TRY_LOCK(lock, dir_sync_waiting ? waiting_dir_sync->mutex : mutex, mutex->thread_holding);
   if (!lock.is_locked()) {
     eventProcessor.schedule_in(this, HRTIME_MSECONDS(cache_config_mutex_retry_delay));
     return EVENT_CONT;
@@ -741,7 +741,7 @@ StripeSM::aggWriteDone(int event, Event *e)
     for (int done = 0; done < this->_write_buffer.get_buffer_pos();) {
       Doc *doc = reinterpret_cast<Doc *>(this->_write_buffer.get_buffer() + done);
       dir_set_offset(&del_dir, directory.header->write_pos + done);
-      dir_delete(&doc->key, this, &del_dir);
+      this->directory.remove(&doc->key, this, &del_dir);
       done += round_to_approx_size(doc->len);
     }
     this->_write_buffer.reset_buffer_pos();
@@ -759,7 +759,8 @@ StripeSM::aggWriteDone(int event, Event *e)
   }
   if (dir_sync_waiting) {
     dir_sync_waiting = false;
-    cacheDirSync->handleEvent(EVENT_IMMEDIATE, nullptr);
+    waiting_dir_sync->handleEvent(EVENT_IMMEDIATE, nullptr);
+    waiting_dir_sync = nullptr;
   }
   if (this->_write_buffer.get_pending_writers().head || sync.head) {
     return aggWrite(event, e);
@@ -1074,7 +1075,7 @@ StripeSM::agg_wrap()
   directory.header->cycle++;
   directory.header->agg_pos = directory.header->write_pos;
   dir_lookaside_cleanup(this);
-  dir_clean_vol(this);
+  this->directory.cleanup(this);
   {
     StripeSM *stripe = this;
     ts::Metrics::Counter::increment(cache_rsb.directory_wrap);
@@ -1230,7 +1231,7 @@ evacuate_fragments(CacheKey *key, CacheKey *earliest_key, int force, StripeSM *s
 {
   Dir dir, *last_collision = nullptr;
   int i = 0;
-  while (dir_probe(key, stripe, &dir, &last_collision)) {
+  while (stripe->directory.probe(key, stripe, &dir, &last_collision)) {
     // next fragment cannot be a head...if it is, it must have been a
     // directory collision.
     if (dir_head(&dir)) {
@@ -1322,7 +1323,7 @@ StripeSM::shutdown(EThread *shutdown_thread)
   // the process is going down, do a blocking call
   // dont release the volume's lock, there could
   // be another aggWrite in progress
-  MUTEX_TAKE_LOCK(this->mutex, shutdown_thread);
+  SCOPED_MUTEX_LOCK(lock, this->mutex, shutdown_thread);
 
   if (DISK_BAD(this->disk)) {
     Dbg(dbg_ctl_cache_dir_sync, "Dir %s: ignoring -- bad disk", this->hash_text.get());

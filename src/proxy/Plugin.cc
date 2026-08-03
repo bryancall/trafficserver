@@ -22,35 +22,38 @@
  */
 
 #include <cstdio>
+#include <string_view>
+#include <vector>
 #include "tscore/ink_platform.h"
 #include "tscore/ink_file.h"
 #include "tscore/ParseRules.h"
 #include "records/RecCore.h"
 #include "tscore/Layout.h"
 #include "proxy/Plugin.h"
+#include "proxy/http/remap/RemapPluginInfo.h"
 #include "tscore/ink_cap.h"
 #include "tscore/Filenames.h"
 
 #define MAX_PLUGIN_ARGS 64
 
-static PluginDynamicReloadMode plugin_dynamic_reload_mode = PluginDynamicReloadMode::RELOAD_ON;
+static PluginDynamicReloadMode plugin_dynamic_reload_mode = PluginDynamicReloadMode::ON;
 
 bool
 isPluginDynamicReloadEnabled()
 {
-  return PluginDynamicReloadMode::RELOAD_ON == plugin_dynamic_reload_mode;
+  return PluginDynamicReloadMode::ON == plugin_dynamic_reload_mode;
 }
 
 void
 enablePluginDynamicReload()
 {
-  plugin_dynamic_reload_mode = PluginDynamicReloadMode::RELOAD_ON;
+  plugin_dynamic_reload_mode = PluginDynamicReloadMode::ON;
 }
 
 void
 disablePluginDynamicReload()
 {
-  plugin_dynamic_reload_mode = PluginDynamicReloadMode::RELOAD_OFF;
+  plugin_dynamic_reload_mode = PluginDynamicReloadMode::OFF;
 }
 
 void
@@ -58,14 +61,15 @@ parsePluginDynamicReloadConfig()
 {
   int int_plugin_dynamic_reload_mode;
 
-  REC_ReadConfigInteger(int_plugin_dynamic_reload_mode, "proxy.config.plugin.dynamic_reload_mode");
-  plugin_dynamic_reload_mode = static_cast<PluginDynamicReloadMode>(int_plugin_dynamic_reload_mode);
+  int_plugin_dynamic_reload_mode = RecGetRecordInt("proxy.config.plugin.dynamic_reload_mode").value_or(0);
+  plugin_dynamic_reload_mode     = static_cast<PluginDynamicReloadMode>(int_plugin_dynamic_reload_mode);
 
-  if (plugin_dynamic_reload_mode < 0 || plugin_dynamic_reload_mode >= PluginDynamicReloadMode::RELOAD_COUNT) {
+  if (static_cast<int>(plugin_dynamic_reload_mode) < 0 ||
+      static_cast<int>(plugin_dynamic_reload_mode) >= static_cast<int>(PluginDynamicReloadMode::COUNT)) {
     Warning("proxy.config.plugin.dynamic_reload_mode out of range. using default value.");
-    plugin_dynamic_reload_mode = PluginDynamicReloadMode::RELOAD_ON;
+    plugin_dynamic_reload_mode = PluginDynamicReloadMode::ON;
   }
-  Note("Initialized plugin_dynamic_reload_mode: %d", plugin_dynamic_reload_mode);
+  Note("Initialized plugin_dynamic_reload_mode: %d", static_cast<int>(plugin_dynamic_reload_mode));
 }
 
 void
@@ -77,6 +81,31 @@ parsePluginConfig()
 static const char *plugin_dir = ".";
 
 using init_func_t = void (*)(int, char **);
+
+namespace
+{
+/** Plugin context for global plugins, which load via raw dlopen() rather than the
+ *  PluginFactory/PluginDso path and so would otherwise have no PluginThreadContext to carry their
+ *  identity. Installed as the thread-local pluginThreadContext around TSPluginInit so the plugin's
+ *  continuations are stamped with it. Global plugins are never unloaded, so acquire()/release() are
+ *  no-ops and instances live for the process lifetime. */
+class GlobalPluginContext : public PluginThreadContext
+{
+public:
+  explicit GlobalPluginContext(std::string_view name) { registerPluginMetrics(name); }
+  void
+  acquire() override
+  {
+  }
+  void
+  release() override
+  {
+  }
+};
+
+// Keeps global-plugin contexts reachable for the process lifetime; mutated single-threaded at startup.
+std::vector<GlobalPluginContext *> g_global_plugin_contexts;
+} // namespace
 
 // Plugin registration vars
 //
@@ -158,7 +187,7 @@ single_plugin_init(int argc, char *argv[], bool validateOnly)
   // change the effective user to root
   {
     uint32_t elevate_access = 0;
-    REC_ReadConfigInteger(elevate_access, "proxy.config.plugin.load_elevated");
+    elevate_access          = RecGetRecordInt("proxy.config.plugin.load_elevated").value_or(0);
     ElevateAccess access(elevate_access ? ElevateAccess::FILE_PRIVILEGE : 0);
 
     void       *handle, *initptr = nullptr;
@@ -191,7 +220,17 @@ single_plugin_init(int argc, char *argv[], bool validateOnly)
 #endif
     opterr = 0;
     optarg = nullptr;
+
+    // Install this plugin's context around TSPluginInit so the continuations it creates carry its
+    // identity (see GlobalPluginContext).
+    auto *global_context = new GlobalPluginContext(path);
+    g_global_plugin_contexts.push_back(global_context);
+    auto *prev_plugin_context = pluginThreadContext;
+    pluginThreadContext       = global_context;
+
     init(argc, argv);
+
+    pluginThreadContext = prev_plugin_context;
   } // done elevating access
 
   if (plugin_reg_current->plugin_registered) {
@@ -213,7 +252,7 @@ plugin_expand(char *arg)
   char    *str = nullptr;
 
   if (*arg != '$') {
-    return (char *)nullptr;
+    return nullptr;
   }
   // skip the $ character
   arg += 1;
@@ -224,40 +263,40 @@ plugin_expand(char *arg)
 
   switch (data_type) {
   case RECD_STRING: {
-    RecString str_val;
-    if (RecGetRecordString_Xmalloc(arg, &str_val) != REC_ERR_OKAY) {
+    auto rec_str{RecGetRecordStringAlloc(arg)};
+    if (!rec_str) {
       goto not_found;
     }
-    return static_cast<char *>(str_val);
+    return ats_stringdup(rec_str);
     break;
   }
   case RECD_FLOAT: {
-    RecFloat float_val;
-    if (RecGetRecordFloat(arg, &float_val) != REC_ERR_OKAY) {
+    auto float_val{RecGetRecordFloat(arg)};
+    if (!float_val) {
       goto not_found;
     }
     str = static_cast<char *>(ats_malloc(128));
-    snprintf(str, 128, "%f", static_cast<float>(float_val));
+    snprintf(str, 128, "%f", static_cast<float>(float_val.value()));
     return str;
     break;
   }
   case RECD_INT: {
-    RecInt int_val;
-    if (RecGetRecordInt(arg, &int_val) != REC_ERR_OKAY) {
+    auto int_val{RecGetRecordInt(arg)};
+    if (!int_val) {
       goto not_found;
     }
     str = static_cast<char *>(ats_malloc(128));
-    snprintf(str, 128, "%ld", static_cast<long int>(int_val));
+    snprintf(str, 128, "%ld", static_cast<long int>(int_val.value()));
     return str;
     break;
   }
   case RECD_COUNTER: {
-    RecCounter count_val;
-    if (RecGetRecordCounter(arg, &count_val) != REC_ERR_OKAY) {
+    auto count_val{RecGetRecordCounter(arg)};
+    if (!count_val) {
       goto not_found;
     }
     str = static_cast<char *>(ats_malloc(128));
-    snprintf(str, 128, "%ld", static_cast<long int>(count_val));
+    snprintf(str, 128, "%ld", static_cast<long int>(count_val.value()));
     return str;
     break;
   }

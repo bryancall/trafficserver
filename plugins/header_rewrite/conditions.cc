@@ -25,9 +25,12 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <cctype>
+#include <cinttypes>
 #include <sstream>
 #include <array>
 #include <atomic>
+
+#include "swoc/TextView.h"
 
 #include "ts/ts.h"
 
@@ -61,6 +64,8 @@ get_url_type_name(ConditionUrl::UrlType type)
   switch (type) {
   case ConditionUrl::CLIENT:
     return "CLIENT-URL";
+  case ConditionUrl::SERVER:
+    return "SERVER-URL";
   case ConditionUrl::FROM:
     return "FROM-URL";
   case ConditionUrl::TO:
@@ -80,10 +85,16 @@ void
 ConditionStatus::initialize(Parser &p)
 {
   Condition::initialize(p);
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
-  match->set(static_cast<TSHttpStatus>(strtol(p.get_arg().c_str(), nullptr, 10)), mods());
-  _matcher = match;
+  match->set(p.get_arg(), mods(), [](const std::string &s) -> DataType {
+    auto status = Parser::parseNumeric<DataType>(s);
+    if (status > 999) {
+      throw std::runtime_error("Invalid status code: " + s);
+    }
+    return status;
+  });
+  _matcher = std::move(match);
 
   require_resources(RSRC_SERVER_RESPONSE_HEADERS);
   require_resources(RSRC_CLIENT_RESPONSE_HEADERS);
@@ -101,7 +112,8 @@ bool
 ConditionStatus::eval(const Resources &res)
 {
   Dbg(pi_dbg_ctl, "Evaluating STATUS()");
-  return static_cast<MatcherType *>(_matcher)->test(res.resp_status, res);
+
+  return static_cast<MatcherType *>(_matcher.get())->test(res.resp_status, res);
 }
 
 void
@@ -116,10 +128,10 @@ void
 ConditionMethod::initialize(Parser &p)
 {
   Condition::initialize(p);
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
   match->set(p.get_arg(), mods());
-  _matcher = match;
+  _matcher = std::move(match);
 
   require_resources(RSRC_CLIENT_REQUEST_HEADERS);
 }
@@ -132,7 +144,7 @@ ConditionMethod::eval(const Resources &res)
   append_value(s, res);
   Dbg(pi_dbg_ctl, "Evaluating METHOD()");
 
-  return static_cast<const MatcherType *>(_matcher)->test(s, res);
+  return static_cast<const MatcherType *>(_matcher.get())->test(s, res);
 }
 
 void
@@ -158,21 +170,21 @@ ConditionRandom::initialize(Parser &p)
 {
   struct timeval tv;
   Condition::initialize(p);
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
   gettimeofday(&tv, nullptr);
   _seed = getpid() * tv.tv_usec;
   _max  = strtol(_qualifier.c_str(), nullptr, 10);
 
-  match->set(static_cast<unsigned int>(strtol(p.get_arg().c_str(), nullptr, 10)), mods());
-  _matcher = match;
+  match->set(p.get_arg(), mods(), [](const std::string &s) -> DataType { return Parser::parseNumeric<DataType>(s); });
+  _matcher = std::move(match);
 }
 
 bool
 ConditionRandom::eval(const Resources &res)
 {
   Dbg(pi_dbg_ctl, "Evaluating RANDOM()");
-  return static_cast<const MatcherType *>(_matcher)->test(rand_r(&_seed) % _max, res);
+  return static_cast<const MatcherType *>(_matcher.get())->test(rand_r(&_seed) % _max, res);
 }
 
 void
@@ -231,10 +243,10 @@ void
 ConditionHeader::initialize(Parser &p)
 {
   Condition::initialize(p);
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
   match->set(p.get_arg(), mods());
-  _matcher = match;
+  _matcher = std::move(match);
 
   require_resources(RSRC_CLIENT_REQUEST_HEADERS);
   require_resources(RSRC_CLIENT_RESPONSE_HEADERS);
@@ -249,12 +261,20 @@ ConditionHeader::append_value(std::string &s, const Resources &res)
   TSMLoc    hdr_loc;
   int       len;
 
-  if (_client) {
+  switch (_type) {
+  case CLIENT:
     bufp    = res.client_bufp;
     hdr_loc = res.client_hdr_loc;
-  } else {
+    break;
+  case SERVER:
+    bufp    = res.server_bufp;
+    hdr_loc = res.server_hdr_loc;
+    break;
+  case HEADER:
+  default:
     bufp    = res.bufp;
     hdr_loc = res.hdr_loc;
+    break;
   }
 
   if (bufp && hdr_loc) {
@@ -287,7 +307,7 @@ ConditionHeader::eval(const Resources &res)
   append_value(s, res);
   Dbg(pi_dbg_ctl, "Evaluating HEADER()");
 
-  return static_cast<const MatcherType *>(_matcher)->test(s, res);
+  return static_cast<const MatcherType *>(_matcher.get())->test(s, res);
 }
 
 // ConditionUrl: request or response header. TODO: This is not finished, at all!!!
@@ -296,9 +316,14 @@ ConditionUrl::initialize(Parser &p)
 {
   Condition::initialize(p);
 
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
+
   match->set(p.get_arg(), mods());
-  _matcher = match;
+  _matcher = std::move(match);
+
+  if (_type == SERVER) {
+    require_resources(RSRC_SERVER_REQUEST_HEADERS);
+  }
 }
 
 void
@@ -307,7 +332,27 @@ ConditionUrl::set_qualifier(const std::string &q)
   Condition::set_qualifier(q);
 
   Dbg(pi_dbg_ctl, "\tParsing %%{URL:%s}", q.c_str());
-  _url_qual = parse_url_qualifier(q);
+
+  std::string::size_type pos = q.find(':');
+
+  if (pos != std::string::npos) {
+    std::string qual_part = q.substr(0, pos);
+    std::string sub_qual  = q.substr(pos + 1);
+
+    _url_qual = parse_url_qualifier(qual_part);
+
+    if (_url_qual == URL_QUAL_QUERY) {
+      if (!sub_qual.empty()) {
+        _query_param = std::move(sub_qual);
+        Dbg(pi_dbg_ctl, "\tQuery parameter sub-key: %s", _query_param.c_str());
+      }
+    } else {
+      TSError("[%s] Sub-qualifier syntax (component:subkey) is only supported for QUERY component, got: %s", PLUGIN_NAME,
+              qual_part.c_str());
+    }
+  } else {
+    _url_qual = parse_url_qualifier(q);
+  }
 }
 
 void
@@ -333,6 +378,18 @@ ConditionUrl::append_value(std::string &s, const Resources &res)
     Dbg(pi_dbg_ctl, "   Using the pristine url");
     if (TSHttpTxnPristineUrlGet(res.state.txnp, &bufp, &url) != TS_SUCCESS) {
       log_error(res, "Error getting the pristine URL");
+      return;
+    }
+  } else if (_type == SERVER) {
+    Dbg(pi_dbg_ctl, "   Using the server request url");
+    bufp = res.server_bufp;
+    if (bufp && res.server_hdr_loc) {
+      if (TSHttpHdrUrlGet(bufp, res.server_hdr_loc, &url) != TS_SUCCESS) {
+        log_error(res, "Error getting the server request URL");
+        return;
+      }
+    } else {
+      Dbg(pi_dbg_ctl, "   Server request not available");
       return;
     }
   } else if (res._rri != nullptr) {
@@ -386,8 +443,19 @@ ConditionUrl::append_value(std::string &s, const Resources &res)
     break;
   case URL_QUAL_QUERY:
     q_str = TSUrlHttpQueryGet(bufp, url, &i);
-    s.append(q_str, i);
-    Dbg(pi_dbg_ctl, "   Query parameters to match is: %.*s", i, q_str);
+    if (_query_param.empty()) {
+      s.append(q_str, i);
+      Dbg(pi_dbg_ctl, "   Query parameters to match is: %.*s", i, q_str);
+    } else {
+      swoc::TextView value = res.get_query_param(_query_param, q_str, i);
+
+      if (value.data() != nullptr && value.size() > 0) {
+        s.append(value.data(), value.size());
+        Dbg(pi_dbg_ctl, "   Query parameter %s value is: %.*s", _query_param.c_str(), static_cast<int>(value.size()), value.data());
+      } else {
+        Dbg(pi_dbg_ctl, "   Query parameter %s is empty or not present", _query_param.c_str());
+      }
+    }
     break;
   case URL_QUAL_SCHEME:
     q_str = TSUrlSchemeGet(bufp, url, &i);
@@ -413,7 +481,7 @@ ConditionUrl::eval(const Resources &res)
 
   append_value(s, res);
 
-  return static_cast<const Matchers<std::string> *>(_matcher)->test(s, res);
+  return static_cast<const Matchers<std::string> *>(_matcher.get())->test(s, res);
 }
 
 // ConditionDBM: do a lookup against a DBM
@@ -422,9 +490,9 @@ ConditionDBM::initialize(Parser &p)
 {
   Condition::initialize(p);
 
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
   match->set(p.get_arg(), mods());
-  _matcher = match;
+  _matcher = std::move(match);
 
   std::string::size_type pos = _qualifier.find_first_of(',');
 
@@ -477,7 +545,7 @@ ConditionDBM::eval(const Resources &res)
   append_value(s, res);
   Dbg(pi_dbg_ctl, "Evaluating DBM()");
 
-  return static_cast<const MatcherType *>(_matcher)->test(s, res);
+  return static_cast<const MatcherType *>(_matcher.get())->test(s, res);
 }
 
 // ConditionCookie: request or response header
@@ -486,10 +554,10 @@ ConditionCookie::initialize(Parser &p)
 {
   Condition::initialize(p);
 
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
   match->set(p.get_arg(), mods());
-  _matcher = match;
+  _matcher = std::move(match);
 
   require_resources(RSRC_CLIENT_REQUEST_HEADERS);
 }
@@ -547,7 +615,7 @@ ConditionCookie::eval(const Resources &res)
   append_value(s, res);
   Dbg(pi_dbg_ctl, "Evaluating COOKIE()");
 
-  return static_cast<const MatcherType *>(_matcher)->test(s, res);
+  return static_cast<const MatcherType *>(_matcher.get())->test(s, res);
 }
 
 // ConditionInternalTxn: Is the txn internal?
@@ -565,16 +633,16 @@ ConditionIp::initialize(Parser &p)
 {
   Condition::initialize(p);
 
-  if (_cond_op == MATCH_IP_RANGES) { // Special hack for IP ranges for now ...
-    MatcherTypeIp *match = new MatcherTypeIp(_cond_op);
+  if (_cond_op == MATCH_IP_RANGES) { // Special hack for IP ranges
+    auto match = std::make_unique<MatcherTypeIp>(_cond_op);
 
-    match->set(p.get_arg());
-    _matcher = match;
+    match->set(p.get_arg(), mods(), [](const std::string & /*s*/) { return static_cast<const sockaddr *>(nullptr); });
+    _matcher = std::move(match);
   } else {
-    MatcherType *match = new MatcherType(_cond_op);
+    auto match = std::make_unique<MatcherType>(_cond_op);
 
     match->set(p.get_arg(), mods());
-    _matcher = match;
+    _matcher = std::move(match);
   }
 }
 
@@ -620,7 +688,7 @@ ConditionIp::eval(const Resources &res)
     }
 
     if (addr) {
-      return static_cast<const Matchers<const sockaddr *> *>(_matcher)->test(addr, res);
+      return static_cast<const Matchers<const sockaddr *> *>(_matcher.get())->test(addr, res);
     } else {
       return false;
     }
@@ -628,7 +696,7 @@ ConditionIp::eval(const Resources &res)
     std::string s;
 
     append_value(s, res);
-    bool rval = static_cast<const Matchers<std::string> *>(_matcher)->test(s, res);
+    bool rval = static_cast<const Matchers<std::string> *>(_matcher.get())->test(s, res);
 
     Dbg(pi_dbg_ctl, "Evaluating IP(): %s - rval: %d", s.c_str(), rval);
 
@@ -668,11 +736,10 @@ void
 ConditionTransactCount::initialize(Parser &p)
 {
   Condition::initialize(p);
-  MatcherType       *match = new MatcherType(_cond_op);
-  std::string const &arg   = p.get_arg();
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
-  match->set(strtol(arg.c_str(), nullptr, 10), mods());
-  _matcher = match;
+  match->set(p.get_arg(), mods(), [](const std::string &s) -> DataType { return Parser::parseNumeric<DataType>(s); });
+  _matcher = std::move(match);
 }
 
 bool
@@ -682,7 +749,7 @@ ConditionTransactCount::eval(const Resources &res)
     int n = TSHttpSsnTransactionCount(res.state.ssnp);
 
     Dbg(pi_dbg_ctl, "Evaluating TXN-COUNT()");
-    return static_cast<MatcherType *>(_matcher)->test(n, res);
+    return static_cast<MatcherType *>(_matcher.get())->test(n, res);
   }
 
   Dbg(pi_dbg_ctl, "\tNo session found, returning false");
@@ -762,10 +829,10 @@ ConditionNow::initialize(Parser &p)
 {
   Condition::initialize(p);
 
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
-  match->set(static_cast<int64_t>(strtol(p.get_arg().c_str(), nullptr, 10)), mods());
-  _matcher = match;
+  match->set(p.get_arg(), mods(), [](const std::string &s) -> DataType { return Parser::parseNumeric<DataType>(s); });
+  _matcher = std::move(match);
 }
 
 void
@@ -809,18 +876,18 @@ ConditionNow::eval(const Resources &res)
   int64_t now = get_now_qualified(_now_qual, res);
 
   Dbg(pi_dbg_ctl, "Evaluating NOW()");
-  return static_cast<const MatcherType *>(_matcher)->test(now, res);
+  return static_cast<const MatcherType *>(_matcher.get())->test(now, res);
 }
 
 std::string
-ConditionGeo::get_geo_string(const sockaddr * /* addr ATS_UNUSED */) const
+ConditionGeo::get_geo_string(const sockaddr * /* addr ATS_UNUSED */, void * /* geo_handle ATS_UNUSED */) const
 {
   TSError("[%s] No Geo library available!", PLUGIN_NAME);
   return "";
 }
 
 int64_t
-ConditionGeo::get_geo_int(const sockaddr * /* addr ATS_UNUSED */) const
+ConditionGeo::get_geo_int(const sockaddr * /* addr ATS_UNUSED */, void * /* geo_handle ATS_UNUSED */) const
 {
   TSError("[%s] No Geo library available!", PLUGIN_NAME);
   return 0;
@@ -832,16 +899,16 @@ ConditionGeo::initialize(Parser &p)
   Condition::initialize(p);
 
   if (is_int_type()) {
-    Matchers<int64_t> *match = new Matchers<int64_t>(_cond_op);
+    auto match = std::make_unique<Matchers<int64_t>>(_cond_op);
 
-    match->set(static_cast<int64_t>(strtol(p.get_arg().c_str(), nullptr, 10)), mods());
-    _matcher = match;
+    match->set(p.get_arg(), mods(), [](const std::string &s) -> int64_t { return Parser::parseNumeric<int64_t>(s); });
+    _matcher = std::move(match);
   } else {
     // The default is to have a string matcher
-    Matchers<std::string> *match = new Matchers<std::string>(_cond_op);
+    auto match = std::make_unique<Matchers<std::string>>(_cond_op);
 
     match->set(p.get_arg(), mods());
-    _matcher = match;
+    _matcher = std::move(match);
   }
 }
 
@@ -873,9 +940,9 @@ void
 ConditionGeo::append_value(std::string &s, const Resources &res)
 {
   if (is_int_type()) {
-    s += std::to_string(get_geo_int(getClientAddr(res.state.txnp, _txn_private_slot)));
+    s += std::to_string(get_geo_int(getClientAddr(res.state.txnp, _txn_private_slot), res.geo_handle));
   } else {
-    s += get_geo_string(getClientAddr(res.state.txnp, _txn_private_slot));
+    s += get_geo_string(getClientAddr(res.state.txnp, _txn_private_slot), res.geo_handle);
   }
   Dbg(pi_dbg_ctl, "Appending GEO() to evaluation value -> %s", s.c_str());
 }
@@ -887,14 +954,14 @@ ConditionGeo::eval(const Resources &res)
 
   Dbg(pi_dbg_ctl, "Evaluating GEO()");
   if (is_int_type()) {
-    int64_t geo = get_geo_int(getClientAddr(res.state.txnp, _txn_private_slot));
+    int64_t geo = get_geo_int(getClientAddr(res.state.txnp, _txn_private_slot), res.geo_handle);
 
-    ret = static_cast<const Matchers<int64_t> *>(_matcher)->test(geo, res);
+    ret = static_cast<const Matchers<int64_t> *>(_matcher.get())->test(geo, res);
   } else {
     std::string s;
 
     append_value(s, res);
-    ret = static_cast<const Matchers<std::string> *>(_matcher)->test(s, res);
+    ret = static_cast<const Matchers<std::string> *>(_matcher.get())->test(s, res);
   }
 
   return ret;
@@ -910,16 +977,16 @@ ConditionId::initialize(Parser &p)
   Condition::initialize(p);
 
   if (_id_qual == ID_QUAL_REQUEST) {
-    Matchers<uint64_t> *match = new Matchers<uint64_t>(_cond_op);
+    auto match = std::make_unique<Matchers<uint64_t>>(_cond_op);
 
-    match->set(static_cast<uint64_t>(strtol(p.get_arg().c_str(), nullptr, 10)), mods());
-    _matcher = match;
+    match->set(p.get_arg(), mods(), [](const std::string &s) -> uint64_t { return Parser::parseNumeric<uint64_t>(s); });
+    _matcher = std::move(match);
   } else {
     // The default is to have a string matcher
-    Matchers<std::string> *match = new Matchers<std::string>(_cond_op);
+    auto match = std::make_unique<Matchers<std::string>>(_cond_op);
 
     match->set(p.get_arg(), mods());
-    _matcher = match;
+    _matcher = std::move(match);
   }
 }
 
@@ -973,12 +1040,12 @@ ConditionId::eval(const Resources &res)
     uint64_t id = TSHttpTxnIdGet(res.state.txnp);
 
     Dbg(pi_dbg_ctl, "Evaluating GEO() -> %" PRIu64, id);
-    return static_cast<const Matchers<uint64_t> *>(_matcher)->test(id, res);
+    return static_cast<const Matchers<uint64_t> *>(_matcher.get())->test(id, res);
   } else {
     std::string s;
 
     append_value(s, res);
-    bool rval = static_cast<const Matchers<std::string> *>(_matcher)->test(s, res);
+    bool rval = static_cast<const Matchers<std::string> *>(_matcher.get())->test(s, res);
 
     Dbg(pi_dbg_ctl, "Evaluating ID(): %s - rval: %d", s.c_str(), rval);
     return rval;
@@ -990,10 +1057,10 @@ ConditionCidr::initialize(Parser &p)
 {
   Condition::initialize(p);
 
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
   match->set(p.get_arg(), mods());
-  _matcher = match;
+  _matcher = std::move(match);
 }
 
 void
@@ -1037,7 +1104,7 @@ ConditionCidr::eval(const Resources &res)
   append_value(s, res);
   Dbg(pi_dbg_ctl, "Evaluating CIDR()");
 
-  return static_cast<MatcherType *>(_matcher)->test(s, res);
+  return static_cast<MatcherType *>(_matcher.get())->test(s, res);
 }
 
 void
@@ -1087,15 +1154,15 @@ ConditionInbound::initialize(Parser &p)
   Condition::initialize(p);
 
   if (_cond_op == MATCH_IP_RANGES) { // Special hack for IP ranges for now ...
-    MatcherTypeIp *match = new MatcherTypeIp(_cond_op);
+    auto match = std::make_unique<MatcherTypeIp>(_cond_op);
 
-    match->set(p.get_arg());
-    _matcher = match;
+    match->set(p.get_arg(), mods(), [](const std::string & /* s */) { return static_cast<const sockaddr *>(nullptr); });
+    _matcher = std::move(match);
   } else {
-    MatcherType *match = new MatcherType(_cond_op);
+    auto match = std::make_unique<MatcherType>(_cond_op);
 
     match->set(p.get_arg(), mods());
-    _matcher = match;
+    _matcher = std::move(match);
   }
 
 #if TS_HAS_CRIPTS
@@ -1225,7 +1292,7 @@ ConditionInbound::eval(const Resources &res)
     }
 
     if (addr) {
-      return static_cast<const Matchers<const sockaddr *> *>(_matcher)->test(addr, res);
+      return static_cast<const Matchers<const sockaddr *> *>(_matcher.get())->test(addr, res);
     } else {
       return false;
     }
@@ -1233,7 +1300,7 @@ ConditionInbound::eval(const Resources &res)
     std::string s;
 
     append_value(s, res);
-    bool rval = static_cast<const Matchers<std::string> *>(_matcher)->test(s, res);
+    bool rval = static_cast<const Matchers<std::string> *>(_matcher.get())->test(s, res);
 
     Dbg(pi_dbg_ctl, "Evaluating %s(): %s - rval: %d", TAG, s.c_str(), rval);
 
@@ -1380,7 +1447,7 @@ ConditionStringLiteral::eval(const Resources &res)
 {
   Dbg(pi_dbg_ctl, "Evaluating StringLiteral");
 
-  return static_cast<const MatcherType *>(_matcher)->test(_literal, res);
+  return static_cast<const MatcherType *>(_matcher.get())->test(_literal, res);
 }
 
 // ConditionSessionTransactCount
@@ -1388,11 +1455,10 @@ void
 ConditionSessionTransactCount::initialize(Parser &p)
 {
   Condition::initialize(p);
-  MatcherType       *match = new MatcherType(_cond_op);
-  std::string const &arg   = p.get_arg();
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
-  match->set(strtol(arg.c_str(), nullptr, 10), mods());
-  _matcher = match;
+  match->set(p.get_arg(), mods(), [](const std::string &s) -> DataType { return Parser::parseNumeric<DataType>(s); });
+  _matcher = std::move(match);
 }
 
 bool
@@ -1401,7 +1467,7 @@ ConditionSessionTransactCount::eval(const Resources &res)
   int const val = TSHttpTxnServerSsnTransactionCount(res.state.txnp);
 
   Dbg(pi_dbg_ctl, "Evaluating SSN-TXN-COUNT()");
-  return static_cast<MatcherType *>(_matcher)->test(val, res);
+  return static_cast<MatcherType *>(_matcher.get())->test(val, res);
 }
 
 void
@@ -1422,11 +1488,10 @@ ConditionTcpInfo::initialize(Parser &p)
 {
   Condition::initialize(p);
   Dbg(pi_dbg_ctl, "Initializing TCP Info");
-  MatcherType       *match = new MatcherType(_cond_op);
-  std::string const &arg   = p.get_arg();
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
-  match->set(strtol(arg.c_str(), nullptr, 10), mods());
-  _matcher = match;
+  match->set(p.get_arg(), mods(), [](const std::string &s) -> DataType { return Parser::parseNumeric<DataType>(s); });
+  _matcher = std::move(match);
 }
 
 void
@@ -1443,7 +1508,7 @@ ConditionTcpInfo::eval(const Resources &res)
   std::string s;
 
   append_value(s, res);
-  bool rval = static_cast<const Matchers<std::string> *>(_matcher)->test(s, res);
+  bool rval = static_cast<const Matchers<std::string> *>(_matcher.get())->test(s, res);
 
   Dbg(pi_dbg_ctl, "Evaluating TCP-Info: %s - rval: %d", s.c_str(), rval);
 
@@ -1494,10 +1559,10 @@ void
 ConditionCache::initialize(Parser &p)
 {
   Condition::initialize(p);
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
   match->set(p.get_arg(), mods());
-  _matcher = match;
+  _matcher = std::move(match);
 }
 
 bool
@@ -1508,7 +1573,7 @@ ConditionCache::eval(const Resources &res)
   append_value(s, res);
   Dbg(pi_dbg_ctl, "Evaluating CACHE()");
 
-  return static_cast<const MatcherType *>(_matcher)->test(s, res);
+  return static_cast<const MatcherType *>(_matcher.get())->test(s, res);
 }
 
 void
@@ -1543,9 +1608,9 @@ ConditionNextHop::initialize(Parser &p)
 {
   Condition::initialize(p);
 
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
   match->set(p.get_arg(), mods());
-  _matcher = match;
+  _matcher = std::move(match);
 }
 
 void
@@ -1574,6 +1639,15 @@ ConditionNextHop::append_value(std::string &s, const Resources &res)
     Dbg(pi_dbg_ctl, "Appending '%d' to evaluation value", port);
     s.append(std::to_string(port));
   } break;
+  case NEXT_HOP_STRATEGY: {
+    char const *const name = TSHttpNextHopStrategyNameGet(res.state.txnp);
+    if (nullptr != name) {
+      Dbg(pi_dbg_ctl, "Appending '%s' to evaluation value", name);
+      s.append(name);
+    } else {
+      Dbg(pi_dbg_ctl, "NextHopStrategyName is empty");
+    }
+  } break;
   default:
     TSReleaseAssert(!"All cases should have been handled");
     break;
@@ -1587,7 +1661,7 @@ ConditionNextHop::eval(const Resources &res)
 
   append_value(s, res);
 
-  return static_cast<const Matchers<std::string> *>(_matcher)->test(s, res);
+  return static_cast<const Matchers<std::string> *>(_matcher.get())->test(s, res);
 }
 
 // ConditionHttpCntl: request header.
@@ -1622,9 +1696,9 @@ ConditionStateFlag::set_qualifier(const std::string &q)
 
   _flag_ix = strtol(q.c_str(), nullptr, 10);
   if (_flag_ix < 0 || _flag_ix >= NUM_STATE_FLAGS) {
-    TSError("[%s] STATE-FLAG index out of range: %s", PLUGIN_NAME, q.c_str());
+    TSError("[%s] %s-FLAG index out of range: %s", PLUGIN_NAME, _scope_label(_scope), q.c_str());
   } else {
-    Dbg(pi_dbg_ctl, "\tParsing %%{STATE-FLAG:%s}", q.c_str());
+    Dbg(pi_dbg_ctl, "\tParsing %%{%s-FLAG:%s}", _scope_label(_scope), q.c_str());
     _mask = 1ULL << _flag_ix;
   }
 }
@@ -1633,15 +1707,15 @@ void
 ConditionStateFlag::append_value(std::string &s, const Resources &res)
 {
   s += eval(res) ? "TRUE" : "FALSE";
-  Dbg(pi_dbg_ctl, "Evaluating STATE-FLAG(%d)", _flag_ix);
+  Dbg(pi_dbg_ctl, "Evaluating %s-FLAG(%d)", _scope_label(_scope), _flag_ix);
 }
 
 bool
 ConditionStateFlag::eval(const Resources &res)
 {
-  auto data = reinterpret_cast<uint64_t>(TSUserArgGet(res.state.txnp, _txn_slot));
+  auto data = _get_state_data(_scope, res);
 
-  Dbg(pi_dbg_ctl, "Evaluating STATE-FLAG()");
+  Dbg(pi_dbg_ctl, "Evaluating %s-FLAG()", _scope_label(_scope));
 
   return (data & _mask) == _mask;
 }
@@ -1651,10 +1725,10 @@ void
 ConditionStateInt8::initialize(Parser &p)
 {
   Condition::initialize(p);
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
-  match->set(static_cast<uint8_t>(strtol(p.get_arg().c_str(), nullptr, 10)), mods());
-  _matcher = match;
+  match->set(p.get_arg(), mods(), [](const std::string &s) -> DataType { return Parser::parseNumeric<DataType>(s); });
+  _matcher = std::move(match);
 }
 
 void
@@ -1664,9 +1738,9 @@ ConditionStateInt8::set_qualifier(const std::string &q)
 
   _byte_ix = strtol(q.c_str(), nullptr, 10);
   if (_byte_ix < 0 || _byte_ix >= NUM_STATE_INT8S) {
-    TSError("[%s] STATE-INT8 index out of range: %s", PLUGIN_NAME, q.c_str());
+    TSError("[%s] %s-INT8 index out of range: %s", PLUGIN_NAME, _scope_label(_scope), q.c_str());
   } else {
-    Dbg(pi_dbg_ctl, "\tParsing %%{STATE-INT8:%s}", q.c_str());
+    Dbg(pi_dbg_ctl, "\tParsing %%{%s-INT8:%s}", _scope_label(_scope), q.c_str());
   }
 }
 
@@ -1677,7 +1751,7 @@ ConditionStateInt8::append_value(std::string &s, const Resources &res)
 
   s += std::to_string(data);
 
-  Dbg(pi_dbg_ctl, "Appending STATE-INT8(%d) to evaluation value -> %s", data, s.c_str());
+  Dbg(pi_dbg_ctl, "Appending %s-INT8(%d) to evaluation value -> %s", _scope_label(_scope), data, s.c_str());
 }
 
 bool
@@ -1685,9 +1759,9 @@ ConditionStateInt8::eval(const Resources &res)
 {
   uint8_t data = _get_data(res);
 
-  Dbg(pi_dbg_ctl, "Evaluating STATE-INT8()");
+  Dbg(pi_dbg_ctl, "Evaluating %s-INT8()", _scope_label(_scope));
 
-  return static_cast<const MatcherType *>(_matcher)->test(data, res);
+  return static_cast<const MatcherType *>(_matcher.get())->test(data, res);
 }
 
 // ConditionStateInt16
@@ -1695,10 +1769,10 @@ void
 ConditionStateInt16::initialize(Parser &p)
 {
   Condition::initialize(p);
-  MatcherType *match = new MatcherType(_cond_op);
+  auto match = std::make_unique<MatcherType>(_cond_op);
 
-  match->set(static_cast<uint16_t>(strtol(p.get_arg().c_str(), nullptr, 10)), mods());
-  _matcher = match;
+  match->set(p.get_arg(), mods(), [](const std::string &s) -> DataType { return Parser::parseNumeric<DataType>(s); });
+  _matcher = std::move(match);
 }
 
 void
@@ -1710,9 +1784,9 @@ ConditionStateInt16::set_qualifier(const std::string &q)
     long ix = strtol(q.c_str(), nullptr, 10);
 
     if (ix != 0) {
-      TSError("[%s] STATE-INT16 index out of range: %s", PLUGIN_NAME, q.c_str());
+      TSError("[%s] %s-INT16 index out of range: %s", PLUGIN_NAME, _scope_label(_scope), q.c_str());
     } else {
-      Dbg(pi_dbg_ctl, "\tParsing %%{STATE-INT16:%s}", q.c_str());
+      Dbg(pi_dbg_ctl, "\tParsing %%{%s-INT16:%s}", _scope_label(_scope), q.c_str());
     }
   }
 }
@@ -1723,7 +1797,7 @@ ConditionStateInt16::append_value(std::string &s, const Resources &res)
   uint16_t data = _get_data(res);
 
   s += std::to_string(data);
-  Dbg(pi_dbg_ctl, "Appending STATE-INT16(%d) to evaluation value -> %s", data, s.c_str());
+  Dbg(pi_dbg_ctl, "Appending %s-INT16(%d) to evaluation value -> %s", _scope_label(_scope), data, s.c_str());
 }
 
 bool
@@ -1731,9 +1805,9 @@ ConditionStateInt16::eval(const Resources &res)
 {
   uint16_t data = _get_data(res);
 
-  Dbg(pi_dbg_ctl, "Evaluating STATE-INT8()");
+  Dbg(pi_dbg_ctl, "Evaluating %s-INT16()", _scope_label(_scope));
 
-  return static_cast<const MatcherType *>(_matcher)->test(data, res);
+  return static_cast<const MatcherType *>(_matcher.get())->test(data, res);
 }
 
 // ConditionLastCapture
@@ -1772,7 +1846,7 @@ ConditionLastCapture::eval(const Resources &res)
   append_value(s, res);
   Dbg(pi_dbg_ctl, "Evaluating LAST-CAPTURE()");
 
-  return static_cast<const MatcherType *>(_matcher)->test(s, res);
+  return static_cast<const MatcherType *>(_matcher.get())->test(s, res);
 }
 
 static const struct sockaddr *
@@ -1791,8 +1865,11 @@ getClientAddr(TSHttpTxn txnp, int txn_private_slot)
     TSVConnPPInfoGet(TSHttpSsnClientVConnGet(TSHttpTxnSsnGet(txnp)), TS_PP_INFO_SRC_ADDR, reinterpret_cast<const char **>(&addr),
                      &addr_len);
     break;
+  case IP_SRC_PLUGIN:
+    TSHttpTxnVerifiedAddrGet(txnp, &addr);
+    break;
   default:
-    Dbg(pi_dbg_ctl, "Unknown IP source (%d) was specified", private_data.ip_source);
+    Dbg(pi_dbg_ctl, "Unknown IP source (%" PRIu64 ") was specified", static_cast<uint64_t>(private_data.ip_source));
     addr = TSHttpTxnClientAddrGet(txnp);
     break;
   }

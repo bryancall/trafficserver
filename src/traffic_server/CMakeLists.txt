@@ -27,7 +27,6 @@ target_link_libraries(
           ts::http2
           ts::logging
           ts::hdrs
-          ts::configmanager
           ts::diagsconfig
           ts::inkutils
           ts::inkdns
@@ -42,22 +41,13 @@ target_link_libraries(
           ts::jsonrpc_protocol
           ts::jsonrpc_server
           ts::rpcpublichandlers
+          ts::configmanager
 )
 if(NOT APPLE)
   # Skipping apple because macOS doesn't seem to provide an equivalent option
   # for disallowing undefined symbols in shared libraries the executable
   # depends on.
   target_link_options(traffic_server PRIVATE -Wl,--no-undefined,--no-allow-shlib-undefined)
-endif()
-
-# Older LLVM and GCC compilers with C++17 support require explicit linking to their std::filesystem
-# libraries
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.1)
-  target_link_libraries(traffic_server PRIVATE stdc++fs)
-endif()
-
-if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9)
-  target_link_libraries(traffic_server PRIVATE c++fs)
 endif()
 
 if(TS_USE_QUIC)

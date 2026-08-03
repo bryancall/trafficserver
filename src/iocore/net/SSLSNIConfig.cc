@@ -33,6 +33,7 @@
 #include "P_SSLConfig.h"
 #include "iocore/net/SSLSNIConfig.h"
 #include "iocore/net/SNIActionItem.h"
+#include "mgmt/config/ConfigContextDiags.h"
 #include "tscore/Diags.h"
 #include "tscore/Layout.h"
 #include "tscore/TSSystemState.h"
@@ -42,15 +43,12 @@
 #include <netinet/in.h>
 #include <sstream>
 #include <utility>
-#include <pcre.h>
 #include <algorithm>
 #include <functional>
 #include <utility>
 
 namespace
 {
-constexpr int OVECSIZE{30};
-
 DbgCtl dbg_ctl_ssl{"ssl"};
 DbgCtl dbg_ctl_ssl_sni{"ssl_sni"};
 DbgCtl dbg_ctl_sni{"sni"};
@@ -101,10 +99,8 @@ NamedElement::set_glob_name(std::string name)
 void
 NamedElement::set_regex_name(const std::string &regex_name)
 {
-  const char *err_ptr;
-  int         err_offset = 0;
   if (!regex_name.empty()) {
-    match.reset(pcre_compile(regex_name.c_str(), PCRE_ANCHORED | PCRE_CASELESS, &err_ptr, &err_offset, nullptr));
+    match.compile(regex_name, REFlags::RE_ANCHORED | REFlags::RE_CASE_INSENSITIVE);
   }
 }
 
@@ -115,12 +111,9 @@ const NextHopProperty *
 SNIConfigParams::get_property_config(const std::string &servername) const
 {
   const NextHopProperty *nps = nullptr;
-  int                    ovector[OVECSIZE];
-  int                    length = servername.length();
+  RegexMatches           matches;
   for (auto &&item : next_hop_list) {
-    // Full-match required: prevent partial-match SNI policy bypass.
-    if (pcre_exec(item.match.get(), nullptr, servername.c_str(), length, 0, 0, ovector, OVECSIZE) >= 0 && ovector[0] == 0 &&
-        ovector[1] == length) {
+    if (item.match.exec(servername, matches, RE_FULL_MATCH) >= 0) {
       nps = &item.prop;
       break;
     }
@@ -235,43 +228,27 @@ SNIConfigParams::get(std::string_view servername, in_port_t dest_incoming_port) 
   }
 
   // Check for wildcard matches
-  int ovector[OVECSIZE];
+  RegexMatches matches;
 
   for (auto const &retval : sni_action_list) {
     if (element != nullptr && element->rank < retval.rank) {
       break;
     }
 
-    int length = servername.length();
-    if (retval.match == nullptr && length == 0) {
+    if (retval.match.empty() && servername.length() == 0) {
       return {&retval.actions, {}};
-    } else if (auto offset = pcre_exec(retval.match.get(), nullptr, servername.data(), length, 0, 0, ovector, OVECSIZE);
-               offset >= 0) {
+    } else if (retval.match.exec(servername, matches, RE_FULL_MATCH) >= 0) {
       if (!is_port_in_the_ranges(retval.inbound_port_ranges, dest_incoming_port)) {
         continue;
       }
-      // Require the match to consume the full subject; otherwise partial
-      // matches like "example.com" against "example.com.evil" can bypass
-      // the SNI policy.
-      if (ovector[0] != 0 || ovector[1] != length) {
-        continue;
-      }
-      if (offset == 1) {
+      if (matches.size() == 1) {
         return {&retval.actions, {}};
-      }
-      // If contains groups
-      if (offset == 0) {
-        // reset to max if too many.
-        offset = OVECSIZE / 3;
       }
 
       ActionItem::Context::CapturedGroupViewVec groups;
-      groups.reserve(offset);
-      for (int strnum = 1; strnum < offset; strnum++) {
-        const std::size_t start  = ovector[2 * strnum];
-        const std::size_t length = ovector[2 * strnum + 1] - start;
-
-        groups.emplace_back(servername.data() + start, length);
+      groups.reserve(matches.size());
+      for (int count = 1; count < matches.size(); count++) {
+        groups.emplace_back(matches[count]);
       }
       return {&retval.actions, {std::move(groups)}};
     }
@@ -285,22 +262,20 @@ SNIConfigParams::get(std::string_view servername, in_port_t dest_incoming_port) 
 }
 
 bool
-SNIConfigParams::initialize()
+SNIConfigParams::initialize(ConfigContext ctx)
 {
   std::string sni_filename = RecConfigReadConfigPath("proxy.config.ssl.servername.filename");
-  return initialize(sni_filename);
+  return initialize(sni_filename, ctx);
 }
 
 bool
-SNIConfigParams::initialize(std::string const &sni_filename)
+SNIConfigParams::initialize(std::string const &sni_filename, ConfigContext ctx)
 {
-  Note("%s loading ...", sni_filename.c_str());
+  CfgLoadInProgress(ctx, "%s loading ...", sni_filename.c_str());
 
   struct stat sbuf;
   if (stat(sni_filename.c_str(), &sbuf) == -1 && errno == ENOENT) {
-    Note("%s failed to load", sni_filename.c_str());
-    Warning("Loading SNI configuration - filename: %s doesn't exist", sni_filename.c_str());
-
+    CfgLoadLog(ctx, DL_Warning, "Loading SNI configuration - %s doesn't exist", sni_filename.c_str());
     return true;
   }
 
@@ -312,7 +287,7 @@ SNIConfigParams::initialize(std::string const &sni_filename)
     if (TSSystemState::is_initializing()) {
       Emergency("%s failed to load: %s", sni_filename.c_str(), errMsg.str().c_str());
     } else {
-      Error("%s failed to load: %s", sni_filename.c_str(), errMsg.str().c_str());
+      CfgLoadFail(ctx, "%s failed to load: %s", sni_filename.c_str(), errMsg.str().c_str());
     }
     return false;
   }
@@ -342,26 +317,22 @@ SNIConfig::startup()
 }
 
 int
-SNIConfig::reconfigure()
+SNIConfig::reconfigure(ConfigContext ctx)
 {
-  Dbg(dbg_ctl_ssl, "Reload SNI file");
   SNIConfigParams *params = new SNIConfigParams;
 
-  bool retStatus = params->initialize();
+  std::string sni_filename = RecConfigReadConfigPath("proxy.config.ssl.servername.filename");
+  bool        retStatus    = params->initialize(sni_filename, ctx);
+
   if (retStatus) {
     _configid = configProcessor.set(_configid, params);
     if (SNIConfig::on_reconfigure) {
       SNIConfig::on_reconfigure();
     }
+    CfgLoadComplete(ctx, "%s finished loading", sni_filename.c_str());
   } else {
     delete params;
-  }
-
-  std::string sni_filename = RecConfigReadConfigPath("proxy.config.ssl.servername.filename");
-  if (retStatus || TSSystemState::is_initializing()) {
-    Note("%s finished loading", sni_filename.c_str());
-  } else {
-    Error("%s failed to load", sni_filename.c_str());
+    CfgLoadFail(ctx, "%s failed to load", sni_filename.c_str());
   }
 
   return retStatus ? 1 : 0;

@@ -37,19 +37,13 @@
 #include <strings.h>
 #include <memory>
 
-#if __has_include("pcre/pcre.h")
-#include <pcre/pcre.h>
-#elif __has_include("pcre.h")
-#include <pcre.h>
-#else
-#error "Unable to locate PCRE heeader"
-#endif
-
 #include "tsutil/ts_ip.h"
+#include "tsutil/Regex.h"
 
 #include "iocore/eventsystem/ConfigProcessor.h"
 #include "iocore/net/SNIActionItem.h"
 #include "iocore/net/YamlSNIConfig.h"
+#include "mgmt/config/ConfigContext.h"
 
 #include <functional>
 
@@ -62,14 +56,6 @@ struct NextHopProperty {
 };
 
 using ActionVector = std::vector<std::unique_ptr<ActionItem>>;
-
-struct PcreFreer {
-  void
-  operator()(void *p)
-  {
-    pcre_free(p);
-  }
-};
 
 struct NamedElement {
   NamedElement() {}
@@ -85,7 +71,7 @@ struct NamedElement {
 
   std::vector<ts::port_range_t> inbound_port_ranges;
 
-  std::unique_ptr<pcre, PcreFreer> match;
+  Regex match;
 
   uint32_t rank = 0; ///< order of the config. smaller is higher.
 };
@@ -105,8 +91,8 @@ public:
   ~SNIConfigParams() override;
 
   const NextHopProperty *get_property_config(const std::string &servername) const;
-  bool                   initialize();
-  bool                   initialize(const std::string &sni_filename);
+  bool                   initialize(ConfigContext ctx = {});
+  bool                   initialize(const std::string &sni_filename, ConfigContext ctx = {});
   /** Walk sni.yaml config and populate sni_action_list
       @return 0 for success, 1 is failure
    */
@@ -132,7 +118,7 @@ public:
   /** Loads sni.yaml and swap into place if successful
       @return 0 for success, 1 is failure
    */
-  static int              reconfigure();
+  static int              reconfigure(ConfigContext ctx = {});
   static SNIConfigParams *acquire();
   static void             release(SNIConfigParams *params);
 

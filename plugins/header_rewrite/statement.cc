@@ -21,6 +21,24 @@
 //
 #include "statement.h"
 
+ts::Metrics::Counter::AtomicType *hrw_stat_operators  = nullptr;
+ts::Metrics::Counter::AtomicType *hrw_stat_conditions = nullptr;
+
+void
+init_hrw_work_stats()
+{
+  // createPtr() is idempotent and internally synchronized: it returns the existing counter when
+  // one already has the given name. header_rewrite.so can be loaded both globally (TSPluginInit)
+  // and as a remap plugin (TSRemapInit), so init runs more than once; every call resolves to the
+  // same process-wide counter regardless of ordering or which thread runs it.
+  if (nullptr == hrw_stat_operators) {
+    hrw_stat_operators = ts::Metrics::Counter::createPtr("proxy.process.plugin.header_rewrite.operators");
+  }
+  if (nullptr == hrw_stat_conditions) {
+    hrw_stat_conditions = ts::Metrics::Counter::createPtr("proxy.process.plugin.header_rewrite.conditions");
+  }
+}
+
 void
 Statement::append(Statement *stmt)
 {
@@ -68,20 +86,41 @@ Statement::initialize_hooks()
 }
 
 int
+Statement::acquire_state_slot(TSUserArgType type)
+{
+  if (type == TS_USER_ARGS_SSN) {
+    static int ssn_slot_index = []() -> int {
+      int index = -1;
+      if (TS_ERROR == TSUserArgIndexReserve(TS_USER_ARGS_SSN, PLUGIN_NAME, "HRW ssn variables", &index)) {
+        TSError("[%s] failed to reserve ssn user arg index", PLUGIN_NAME);
+      }
+      return index;
+    }();
+
+    return ssn_slot_index;
+  } else {
+    static int txn_slot_index = []() -> int {
+      int index = -1;
+      if (TS_ERROR == TSUserArgIndexReserve(TS_USER_ARGS_TXN, PLUGIN_NAME, "HRW txn variables", &index)) {
+        TSError("[%s] failed to reserve txn user arg index", PLUGIN_NAME);
+      }
+      return index;
+    }();
+
+    return txn_slot_index;
+  }
+}
+
+int
 Statement::acquire_txn_slot()
 {
-  // Only call the index reservation once per plugin load
-  static int txn_slot_index = []() -> int {
-    int index = -1;
+  return acquire_state_slot(TS_USER_ARGS_TXN);
+}
 
-    if (TS_ERROR == TSUserArgIndexReserve(TS_USER_ARGS_TXN, PLUGIN_NAME, "HRW txn variables", &index)) {
-      TSError("[%s] failed to reserve user arg index", PLUGIN_NAME);
-      return -1; // Fallback value
-    }
-    return index;
-  }();
-
-  return txn_slot_index;
+int
+Statement::acquire_ssn_slot()
+{
+  return acquire_state_slot(TS_USER_ARGS_SSN);
 }
 
 int
@@ -112,6 +151,8 @@ Statement::parse_next_hop_qualifier(const std::string &q) const
     qual = NEXT_HOP_HOST;
   } else if (q == "PORT") {
     qual = NEXT_HOP_PORT;
+  } else if (q == "STRATEGY") {
+    qual = NEXT_HOP_STRATEGY;
   } else {
     TSError("[%s] Invalid NextHop() qualifier: %s", PLUGIN_NAME, q.c_str());
   }

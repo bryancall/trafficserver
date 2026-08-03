@@ -30,9 +30,10 @@
 #include <array>
 #include <vector>
 #include <mutex>
+#include <utility>
 
-static_assert(RE_CASE_INSENSITIVE == PCRE2_CASELESS, "Update RE_CASE_INSERSITIVE for current PCRE2 version.");
-static_assert(RE_UNANCHORED == PCRE2_MULTILINE, "Update RE_MULTILINE for current PCRE2 version.");
+static_assert(RE_CASE_INSENSITIVE == PCRE2_CASELESS, "Update RE_CASE_INSENSITIVE for current PCRE2 version.");
+static_assert(RE_UNANCHORED == PCRE2_MULTILINE, "Update RE_UNANCHORED for current PCRE2 version.");
 static_assert(RE_ANCHORED == PCRE2_ANCHORED, "Update RE_ANCHORED for current PCRE2 version.");
 static_assert(RE_NOTEMPTY == PCRE2_NOTEMPTY, "Update RE_NOTEMPTY for current PCRE2 version.");
 
@@ -177,6 +178,7 @@ RegexMatches::malloc(size_t size, void *caller)
   return ::malloc(size);
 }
 
+//----------------------------------------------------------------------------
 void
 RegexMatches::free(void *p, void *caller)
 {
@@ -255,7 +257,7 @@ RegexMatchContext::RegexMatchContext()
 RegexMatchContext::RegexMatchContext(RegexMatchContext const &other)
 {
   auto ptr = _MatchContext::get(other._match_context);
-  if (ptr != nullptr) {
+  if (nullptr != ptr) {
     pcre2_match_context *const ctx = pcre2_match_context_copy(ptr);
     _MatchContext::set(_match_context, ctx);
   }
@@ -266,12 +268,8 @@ RegexMatchContext &
 RegexMatchContext::operator=(RegexMatchContext const &other)
 {
   if (&other != this) {
-    if (auto current = _MatchContext::get(_match_context); current != nullptr) {
-      pcre2_match_context_free(current);
-    }
-
     auto ptr = _MatchContext::get(other._match_context);
-    if (ptr != nullptr) {
+    if (nullptr != ptr) {
       pcre2_match_context *const ctx = pcre2_match_context_copy(ptr);
       _MatchContext::set(_match_context, ctx);
     } else {
@@ -282,30 +280,10 @@ RegexMatchContext::operator=(RegexMatchContext const &other)
 }
 
 //----------------------------------------------------------------------------
-RegexMatchContext::RegexMatchContext(RegexMatchContext &&that) noexcept
-{
-  _match_context = that._match_context;
-  _MatchContext::set(that._match_context, nullptr);
-}
-
-//----------------------------------------------------------------------------
-RegexMatchContext &
-RegexMatchContext::operator=(RegexMatchContext &&other) noexcept
-{
-  if (this != &other) {
-    if (auto current = _MatchContext::get(_match_context); current != nullptr) {
-      pcre2_match_context_free(current);
-    }
-    _match_context = other._match_context;
-    _MatchContext::set(other._match_context, nullptr);
-  }
-  return *this;
-}
-
-//----------------------------------------------------------------------------
 RegexMatchContext::~RegexMatchContext()
 {
   auto ptr = _MatchContext::get(_match_context);
+  debug_assert_message(ptr, "Failed to get the match context");
   if (ptr != nullptr) {
     pcre2_match_context_free(ptr);
   }
@@ -337,12 +315,51 @@ struct Regex::_Code {
 };
 
 //----------------------------------------------------------------------------
+Regex::Regex(Regex const &other)
+{
+  auto *other_code = _Code::get(other._code);
+  if (other_code != nullptr) {
+    // Use PCRE2's built-in function to deep copy the compiled pattern
+    auto *copied_code = pcre2_code_copy(other_code);
+    _Code::set(_code, copied_code);
+  }
+}
+
+//----------------------------------------------------------------------------
+Regex &
+Regex::operator=(Regex const &other)
+{
+  if (this != &other) {
+    // Use copy-and-swap idiom: create a temporary copy, then swap with it
+    Regex temp(other); // Copy constructor does the deep copy
+
+    // Swap the internal pointers
+    std::swap(_code, temp._code);
+    // temp's destructor will clean up our old _code
+  }
+  return *this;
+}
+
+//----------------------------------------------------------------------------
 Regex::Regex(Regex &&that) noexcept
 {
-  _code       = that._code;
-  _full_match = that._full_match;
+  _code = that._code;
   _Code::set(that._code, nullptr);
-  that._full_match = false;
+}
+
+//----------------------------------------------------------------------------
+Regex &
+Regex::operator=(Regex &&other)
+{
+  if (this != &other) {
+    auto ptr = _Code::get(_code);
+    if (ptr != nullptr) {
+      pcre2_code_free(ptr);
+    }
+    _code = other._code;
+    _Code::set(other._code, nullptr);
+  }
+  return *this;
 }
 
 //----------------------------------------------------------------------------
@@ -372,9 +389,6 @@ Regex::compile(std::string_view pattern, std::string &error, int &erroroffset, u
   if (auto ptr = _Code::get(_code); ptr != nullptr) {
     pcre2_code_free(ptr);
   }
-
-  bool const full_match  = (flags & RE_FULL_MATCH) != 0;
-  flags                 &= ~RE_FULL_MATCH;
 
   // get the RegexContext instance - should only be null when shutting down
   RegexContext *regex_context = RegexContext::get_instance();
@@ -415,7 +429,7 @@ Regex::compile(std::string_view pattern, std::string &error, int &erroroffset, u
     // get pcre2 error message
     PCRE2_UCHAR buffer[256];
     pcre2_get_error_message(error_code, buffer, sizeof(buffer));
-    error.assign((char *)buffer);
+    error.assign((char const *)buffer);
     return false;
   }
 
@@ -423,7 +437,6 @@ Regex::compile(std::string_view pattern, std::string &error, int &erroroffset, u
   pcre2_jit_compile(code, PCRE2_JIT_COMPLETE);
 
   _Code::set(_code, code);
-  _full_match = full_match;
 
   return true;
 }
@@ -432,7 +445,7 @@ Regex::compile(std::string_view pattern, std::string &error, int &erroroffset, u
 bool
 Regex::exec(std::string_view subject) const
 {
-  return exec(subject, _full_match ? static_cast<uint32_t>(RE_FULL_MATCH) : 0u);
+  return this->exec(subject, 0);
 }
 
 //----------------------------------------------------------------------------
@@ -450,67 +463,100 @@ Regex::exec(std::string_view subject, uint32_t flags) const
 
 //----------------------------------------------------------------------------
 int32_t
-Regex::exec(std::string_view subject, RegexMatches &matches, uint32_t flags) const
+Regex::exec(std::string_view subject, RegexMatches &matches) const
 {
-  return this->exec(subject, matches, flags, nullptr);
+  return this->exec(subject, matches, 0);
 }
 
 //----------------------------------------------------------------------------
 int32_t
-Regex::exec(std::string_view subject, RegexMatches &matches, uint32_t flags, RegexMatchContext const *matchContext) const
+Regex::exec(std::string_view subject, RegexMatches &matches, uint32_t flags, RegexMatchContext const *const matchContext) const
 {
   auto code = _Code::get(_code);
 
   // check if there is a compiled regex
   if (code == nullptr) {
-    return 0;
+    return PCRE2_ERROR_NULL;
   }
 
-  pcre2_match_context *match_context = nullptr;
-  if (matchContext == nullptr) {
+  // Use the provided or the thread global context?
+  pcre2_match_context *match_context;
+  if (nullptr == matchContext) {
     match_context = RegexContext::get_instance()->get_match_context();
   } else {
     match_context = RegexMatchContext::_MatchContext::get(matchContext->_match_context);
   }
 
-  bool const     full_match  = _full_match || (flags & RE_FULL_MATCH) != 0;
+  bool const     full_match  = (flags & RE_FULL_MATCH) != 0;
   uint32_t const pcre2_flags = flags & ~RE_FULL_MATCH;
 
-  int count = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(subject.data()), subject.size(), 0, pcre2_flags,
-                          RegexMatches::_MatchData::get(matches._match_data), match_context);
+  int rc = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(subject.data()), subject.size(), 0, pcre2_flags,
+                       RegexMatches::_MatchData::get(matches._match_data), match_context);
 
-  matches._size = count;
+  matches._size = rc;
 
-  if (count < 0) {
-    return count;
-  }
-
-  if (count >= 0) {
+  // match was successful
+  if (rc >= 0) {
     matches._subject = subject;
 
     // match but the output vector was too small, adjust the size of the matches
-    if (count == 0) {
+    if (rc == 0) {
       matches._size = pcre2_get_ovector_count(RegexMatches::_MatchData::get(matches._match_data));
     }
 
+    // Enforce full-subject consumption when requested.
     if (full_match && matches[0].size() != subject.size()) {
       matches._size = PCRE2_ERROR_NOMATCH;
-      count         = PCRE2_ERROR_NOMATCH;
+      rc            = PCRE2_ERROR_NOMATCH;
     }
   }
 
-  return count;
+  return rc;
+}
+
+//----------------------------------------------------------------------------
+// static
+std::string
+Regex::get_error_string(int rc)
+{
+  std::string res;
+
+  if (rc < 0) {
+    PCRE2_UCHAR buffer[256];
+    pcre2_get_error_message(rc, buffer, sizeof(buffer));
+    res.assign((char const *)buffer);
+  }
+
+  return res;
 }
 
 //----------------------------------------------------------------------------
 int32_t
-Regex::get_capture_count()
+Regex::get_capture_count() const
 {
-  int captures = -1;
+  uint32_t captures = 0;
   if (pcre2_pattern_info(_Code::get(_code), PCRE2_INFO_CAPTURECOUNT, &captures) != 0) {
     return -1;
   }
-  return captures;
+  return static_cast<int32_t>(captures);
+}
+
+//----------------------------------------------------------------------------
+int32_t
+Regex::get_backref_max() const
+{
+  uint32_t refs = 0;
+  if (pcre2_pattern_info(_Code::get(_code), PCRE2_INFO_BACKREFMAX, &refs) != 0) {
+    return -1;
+  }
+  return static_cast<int32_t>(refs);
+}
+
+//----------------------------------------------------------------------------
+bool
+Regex::empty() const
+{
+  return _Code::get(_code) == nullptr;
 }
 
 //----------------------------------------------------------------------------

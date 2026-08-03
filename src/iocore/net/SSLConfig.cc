@@ -43,11 +43,14 @@
 #include "tscore/Layout.h"
 #include "records/RecHttp.h"
 #include "records/RecCore.h"
+#include "mgmt/config/ConfigContextDiags.h"
+#include "mgmt/config/ConfigRegistry.h"
 
 #include <openssl/pem.h>
 #include <array>
 #include <cstring>
 #include <cmath>
+#include <thread>
 #include <unordered_map>
 
 int                SSLConfig::config_index                                = 0;
@@ -84,8 +87,6 @@ char *SSLConfigParams::engine_conf_file        = nullptr;
 
 namespace
 {
-std::unique_ptr<ConfigUpdateHandler<SSLTicketKeyConfig>> sslTicketKey;
-
 DbgCtl dbg_ctl_ssl_load{"ssl_load"};
 DbgCtl dbg_ctl_ssl_config_updateCTX{"ssl_config_updateCTX"};
 DbgCtl dbg_ctl_ssl_client_ctx{"ssl_client_ctx"};
@@ -161,7 +162,7 @@ get_ssl_session_cache_config()
     RecSourceT source;
     if (RecGetRecordSource(config.name, &source) == REC_ERR_OKAY) {
       config.priority += source_priorities[source];
-      REC_ReadConfigInteger(config.value, config.name);
+      config.value     = RecGetRecordInt(config.name).value_or(0);
       if (config.priority > highest_priority_config->priority) {
         highest_priority_config = &config;
       }
@@ -198,6 +199,8 @@ SSLConfigParams::reset()
     clientKeyPath = clientCACertFilename = clientCACertPath = cipherSuite = client_cipherSuite = dhparamsFile = serverKeyPathOnly =
       clientKeyPathOnly = clientCertPathOnly = nullptr;
   ssl_ocsp_response_path_only                = nullptr;
+  server_cert_compression_algorithms         = nullptr;
+  client_cert_compression_algorithms         = nullptr;
   server_tls13_cipher_suites                 = nullptr;
   client_tls13_cipher_suites                 = nullptr;
   server_groups_list                         = nullptr;
@@ -216,6 +219,7 @@ SSLConfigParams::reset()
   ssl_session_cache_timeout            = 0;
   ssl_session_cache_auto_clear         = 1;
   configExitOnLoadError                = 1;
+  configLoadConcurrency                = 1;
   clientCertExitOnLoadError            = 0;
 }
 
@@ -240,11 +244,13 @@ SSLConfigParams::cleanup()
 
   ssl_ocsp_response_path_only = static_cast<char *>(ats_free_null(ssl_ocsp_response_path_only));
 
-  server_tls13_cipher_suites = static_cast<char *>(ats_free_null(server_tls13_cipher_suites));
-  client_tls13_cipher_suites = static_cast<char *>(ats_free_null(client_tls13_cipher_suites));
-  server_groups_list         = static_cast<char *>(ats_free_null(server_groups_list));
-  client_groups_list         = static_cast<char *>(ats_free_null(client_groups_list));
-  keylog_file                = static_cast<char *>(ats_free_null(keylog_file));
+  server_cert_compression_algorithms = static_cast<char *>(ats_free_null(server_cert_compression_algorithms));
+  client_cert_compression_algorithms = static_cast<char *>(ats_free_null(client_cert_compression_algorithms));
+  server_tls13_cipher_suites         = static_cast<char *>(ats_free_null(server_tls13_cipher_suites));
+  client_tls13_cipher_suites         = static_cast<char *>(ats_free_null(client_tls13_cipher_suites));
+  server_groups_list                 = static_cast<char *>(ats_free_null(server_groups_list));
+  client_groups_list                 = static_cast<char *>(ats_free_null(client_groups_list));
+  keylog_file                        = static_cast<char *>(ats_free_null(keylog_file));
 
   cleanupCTXTable();
   reset();
@@ -340,39 +346,35 @@ SSLConfigParams::SetServerPolicy(const char *verify_server)
 }
 
 void
-SSLConfigParams::initialize()
+SSLConfigParams::initialize(ConfigContext ctx)
 {
-  char *serverCertRelativePath          = nullptr;
-  char *ssl_server_private_key_path     = nullptr;
-  char *CACertRelativePath              = nullptr;
-  char *ssl_client_cert_filename        = nullptr;
-  char *ssl_client_cert_path            = nullptr;
-  char *ssl_client_private_key_filename = nullptr;
-  char *ssl_client_private_key_path     = nullptr;
-  char *clientCACertRelativePath        = nullptr;
-  char *ssl_server_ca_cert_filename     = nullptr;
-  char *ssl_client_ca_cert_filename     = nullptr;
-  char *ssl_ocsp_response_path          = nullptr;
-
   cleanup();
 
   //+++++++++++++++++++++++++ Server part +++++++++++++++++++++++++++++++++
   verify_depth = 7;
 
-  REC_ReadConfigInt32(clientCertLevel, "proxy.config.ssl.client.certification_level");
-  REC_ReadConfigStringAlloc(cipherSuite, "proxy.config.ssl.server.cipher_suite");
-  REC_ReadConfigStringAlloc(client_cipherSuite, "proxy.config.ssl.client.cipher_suite");
-  REC_ReadConfigStringAlloc(server_tls13_cipher_suites, "proxy.config.ssl.server.TLSv1_3.cipher_suites");
-  REC_ReadConfigStringAlloc(client_tls13_cipher_suites, "proxy.config.ssl.client.TLSv1_3.cipher_suites");
+  clientCertLevel = RecGetRecordInt("proxy.config.ssl.client.certification_level").value_or(0);
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.server.cipher_suite")}; rec_str) {
+    cipherSuite = ats_stringdup(rec_str);
+  }
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.client.cipher_suite")}; rec_str) {
+    client_cipherSuite = ats_stringdup(rec_str);
+  }
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.server.TLSv1_3.cipher_suites")}; rec_str) {
+    server_tls13_cipher_suites = ats_stringdup(rec_str);
+  }
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.client.TLSv1_3.cipher_suites")}; rec_str) {
+    client_tls13_cipher_suites = ats_stringdup(rec_str);
+  }
 
   dhparamsFile = ats_stringdup(RecConfigReadConfigPath("proxy.config.ssl.server.dhparams_file"));
 
   int option = 0;
 
-  REC_ReadConfigInteger(client_tls_ver_min, "proxy.config.ssl.client.version.min");
-  REC_ReadConfigInteger(client_tls_ver_max, "proxy.config.ssl.client.version.max");
+  client_tls_ver_min = RecGetRecordInt("proxy.config.ssl.client.version.min").value_or(0);
+  client_tls_ver_max = RecGetRecordInt("proxy.config.ssl.client.version.max").value_or(0);
   if (client_tls_ver_min < 0 || client_tls_ver_max < 0) {
-    REC_ReadConfigInteger(option, "proxy.config.ssl.client.TLSv1");
+    option = RecGetRecordInt("proxy.config.ssl.client.TLSv1").value_or(0);
     if (!option) {
       ssl_client_ctx_options |= SSL_OP_NO_TLSv1;
     } else {
@@ -381,7 +383,7 @@ SSLConfigParams::initialize()
               "proxy.config.ssl.client.version.max instead.");
     }
 
-    REC_ReadConfigInteger(option, "proxy.config.ssl.client.TLSv1_1");
+    option = RecGetRecordInt("proxy.config.ssl.client.TLSv1_1").value_or(0);
     if (!option) {
       ssl_client_ctx_options |= SSL_OP_NO_TLSv1_1;
     } else {
@@ -390,7 +392,7 @@ SSLConfigParams::initialize()
               "proxy.config.ssl.client.version.max instead.");
     }
 
-    REC_ReadConfigInteger(option, "proxy.config.ssl.client.TLSv1_2");
+    option = RecGetRecordInt("proxy.config.ssl.client.TLSv1_2").value_or(0);
     if (!option) {
       ssl_client_ctx_options |= SSL_OP_NO_TLSv1_2;
       // This is enabled by default. It's used if it's disabled.
@@ -399,7 +401,7 @@ SSLConfigParams::initialize()
     }
 
 #ifdef SSL_OP_NO_TLSv1_3
-    REC_ReadConfigInteger(option, "proxy.config.ssl.client.TLSv1_3.enabled");
+    option = RecGetRecordInt("proxy.config.ssl.client.TLSv1_3.enabled").value_or(0);
     if (!option) {
       ssl_client_ctx_options |= SSL_OP_NO_TLSv1_3;
       // This is enabled by default. It's used if it's disabled.
@@ -409,10 +411,10 @@ SSLConfigParams::initialize()
 #endif
   }
 
-  REC_ReadConfigInteger(server_tls_ver_min, "proxy.config.ssl.server.version.min");
-  REC_ReadConfigInteger(server_tls_ver_max, "proxy.config.ssl.server.version.max");
+  server_tls_ver_min = RecGetRecordInt("proxy.config.ssl.server.version.min").value_or(0);
+  server_tls_ver_max = RecGetRecordInt("proxy.config.ssl.server.version.max").value_or(0);
   if (server_tls_ver_min < 0 || server_tls_ver_max < 0) {
-    REC_ReadConfigInteger(option, "proxy.config.ssl.TLSv1");
+    option = RecGetRecordInt("proxy.config.ssl.TLSv1").value_or(0);
     if (!option) {
       ssl_ctx_options |= SSL_OP_NO_TLSv1;
     } else {
@@ -421,7 +423,7 @@ SSLConfigParams::initialize()
               "proxy.config.ssl.client.version.max instead.");
     }
 
-    REC_ReadConfigInteger(option, "proxy.config.ssl.TLSv1_1");
+    option = RecGetRecordInt("proxy.config.ssl.TLSv1_1").value_or(0);
     if (!option) {
       ssl_ctx_options |= SSL_OP_NO_TLSv1_1;
     } else {
@@ -430,7 +432,7 @@ SSLConfigParams::initialize()
               "proxy.config.ssl.client.version.max instead.");
     }
 
-    REC_ReadConfigInteger(option, "proxy.config.ssl.TLSv1_2");
+    option = RecGetRecordInt("proxy.config.ssl.TLSv1_2").value_or(0);
     if (!option) {
       ssl_ctx_options |= SSL_OP_NO_TLSv1_2;
       // This is enabled by default. It's used if it's disabled.
@@ -439,7 +441,7 @@ SSLConfigParams::initialize()
     }
 
 #ifdef SSL_OP_NO_TLSv1_3
-    REC_ReadConfigInteger(option, "proxy.config.ssl.TLSv1_3.enabled");
+    option = RecGetRecordInt("proxy.config.ssl.TLSv1_3.enabled").value_or(0);
     if (!option) {
       ssl_ctx_options |= SSL_OP_NO_TLSv1_3;
       // This is enabled by default. It's used if it's disabled.
@@ -451,7 +453,9 @@ SSLConfigParams::initialize()
 
   // Read in the protocol string for ALPN to origin
   char *clientALPNProtocols = nullptr;
-  REC_ReadConfigStringAlloc(clientALPNProtocols, "proxy.config.ssl.client.alpn_protocols");
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.client.alpn_protocols")}; rec_str) {
+    clientALPNProtocols = ats_stringdup(rec_str);
+  }
 
   if (clientALPNProtocols) {
     this->alpn_protocols_array_size = MAX_ALPN_STRING;
@@ -460,7 +464,7 @@ SSLConfigParams::initialize()
   }
 
 #if defined(SSL_OP_SERVER_PREFERENCE) || defined(SSL_OP_CIPHER_SERVER_PREFERENCE)
-  REC_ReadConfigInteger(option, "proxy.config.ssl.server.honor_cipher_order");
+  option = RecGetRecordInt("proxy.config.ssl.server.honor_cipher_order").value_or(0);
   if (option) {
     // Prefer the newer, more accurately named flag when available.
 #ifdef SSL_OP_SERVER_PREFERENCE
@@ -472,7 +476,7 @@ SSLConfigParams::initialize()
 #endif // defined(SSL_OP_SERVER_PREFERENCE) || defined(SSL_OP_CIPHER_SERVER_PREFERENCE)
 
 #ifdef SSL_OP_PRIORITIZE_CHACHA
-  REC_ReadConfigInteger(option, "proxy.config.ssl.server.prioritize_chacha");
+  option = RecGetRecordInt("proxy.config.ssl.server.prioritize_chacha").value_or(0);
   if (option) {
     ssl_ctx_options |= SSL_OP_PRIORITIZE_CHACHA;
   }
@@ -507,40 +511,54 @@ SSLConfigParams::initialize()
   ssl_client_ctx_options |= SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION;
 #endif
 
-  REC_ReadConfigInteger(server_max_early_data, "proxy.config.ssl.server.max_early_data");
-  REC_ReadConfigInt32(server_allow_early_data_params, "proxy.config.ssl.server.allow_early_data_params");
+  server_max_early_data          = RecGetRecordInt("proxy.config.ssl.server.max_early_data").value_or(0);
+  server_allow_early_data_params = RecGetRecordInt("proxy.config.ssl.server.allow_early_data_params").value_or(0);
 
   // we keep it unless "server_max_early_data" is higher.
   server_recv_max_early_data = std::max(server_max_early_data, TLSEarlyDataSupport::DEFAULT_MAX_EARLY_DATA_SIZE);
 
-  REC_ReadConfigStringAlloc(serverCertChainFilename, "proxy.config.ssl.server.cert_chain.filename");
-  REC_ReadConfigStringAlloc(serverCertRelativePath, "proxy.config.ssl.server.cert.path");
-  set_paths_helper(serverCertRelativePath, nullptr, &serverCertPathOnly, nullptr);
-  ats_free(serverCertRelativePath);
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.server.cert_chain.filename")}; rec_str) {
+    serverCertChainFilename = ats_stringdup(rec_str);
+  }
 
-  configFilePath = ats_stringdup(RecConfigReadConfigPath("proxy.config.ssl.server.multicert.filename"));
-  REC_ReadConfigInteger(configExitOnLoadError, "proxy.config.ssl.server.multicert.exit_on_load_fail");
+  {
+    auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.server.cert.path")};
+    auto serverCertRelativePath{ats_as_c_str(rec_str)};
+    set_paths_helper(serverCertRelativePath, nullptr, &serverCertPathOnly, nullptr);
+  }
 
-  REC_ReadConfigStringAlloc(ssl_server_private_key_path, "proxy.config.ssl.server.private_key.path");
-  set_paths_helper(ssl_server_private_key_path, nullptr, &serverKeyPathOnly, nullptr);
-  ats_free(ssl_server_private_key_path);
+  configFilePath        = ats_stringdup(RecConfigReadConfigPath("proxy.config.ssl.server.multicert.filename"));
+  configExitOnLoadError = RecGetRecordInt("proxy.config.ssl.server.multicert.exit_on_load_fail").value_or(0);
+  configLoadConcurrency = RecGetRecordInt("proxy.config.ssl.server.multicert.concurrency").value_or(0);
+  if (configLoadConcurrency == 0) {
+    configLoadConcurrency = std::thread::hardware_concurrency();
+  }
 
-  REC_ReadConfigStringAlloc(ssl_server_ca_cert_filename, "proxy.config.ssl.CA.cert.filename");
-  REC_ReadConfigStringAlloc(CACertRelativePath, "proxy.config.ssl.CA.cert.path");
+  {
+    auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.server.private_key.path")};
+    auto ssl_server_private_key_path{ats_as_c_str(rec_str)};
+    set_paths_helper(ssl_server_private_key_path, nullptr, &serverKeyPathOnly, nullptr);
+  }
 
-  set_paths_helper(CACertRelativePath, ssl_server_ca_cert_filename, &serverCACertPath, &serverCACertFilename);
-  ats_free(ssl_server_ca_cert_filename);
-  ats_free(CACertRelativePath);
+  {
+    auto pash_str{RecGetRecordStringAlloc("proxy.config.ssl.CA.cert.filename")};
+    auto ssl_server_ca_cert_filename{ats_as_c_str(pash_str)};
+    auto filename_str{RecGetRecordStringAlloc("proxy.config.ssl.CA.cert.path")};
+    auto CACertRelativePath{ats_as_c_str(filename_str)};
+    set_paths_helper(CACertRelativePath, ssl_server_ca_cert_filename, &serverCACertPath, &serverCACertFilename);
+  }
 
   // SSL session cache configurations
-  REC_ReadConfigInteger(ssl_origin_session_cache, "proxy.config.ssl.origin_session_cache.enabled");
-  REC_ReadConfigInteger(ssl_origin_session_cache_size, "proxy.config.ssl.origin_session_cache.size");
-  ssl_session_cache = get_ssl_session_cache_config();
-  REC_ReadConfigInteger(ssl_session_cache_size, "proxy.config.ssl.session_cache.size");
-  REC_ReadConfigInteger(ssl_session_cache_num_buckets, "proxy.config.ssl.session_cache.num_buckets");
-  REC_ReadConfigInteger(ssl_session_cache_skip_on_contention, "proxy.config.ssl.session_cache.skip_cache_on_bucket_contention");
-  REC_ReadConfigInteger(ssl_session_cache_timeout, "proxy.config.ssl.session_cache.timeout");
-  REC_ReadConfigInteger(ssl_session_cache_auto_clear, "proxy.config.ssl.session_cache.auto_clear");
+  ssl_origin_session_cache      = RecGetRecordInt("proxy.config.ssl.origin_session_cache.enabled").value_or(0);
+  ssl_origin_session_cache_size = RecGetRecordInt("proxy.config.ssl.origin_session_cache.size").value_or(0);
+  ssl_session_cache             = get_ssl_session_cache_config();
+
+  ssl_session_cache_size        = RecGetRecordInt("proxy.config.ssl.session_cache.size").value_or(0);
+  ssl_session_cache_num_buckets = RecGetRecordInt("proxy.config.ssl.session_cache.num_buckets").value_or(0);
+  ssl_session_cache_skip_on_contention =
+    RecGetRecordInt("proxy.config.ssl.session_cache.skip_cache_on_bucket_contention").value_or(0);
+  ssl_session_cache_timeout    = RecGetRecordInt("proxy.config.ssl.session_cache.timeout").value_or(0);
+  ssl_session_cache_auto_clear = RecGetRecordInt("proxy.config.ssl.session_cache.auto_clear").value_or(0);
 
   SSLConfigParams::origin_session_cache      = ssl_origin_session_cache;
   SSLConfigParams::origin_session_cache_size = ssl_origin_session_cache_size;
@@ -553,86 +571,113 @@ SSLConfigParams::initialize()
     session_cache = new SSLSessionCache();
   }
 
-  if (ssl_origin_session_cache == 1 && ssl_origin_session_cache_size > 0) {
+  if (ssl_origin_session_cache == 1 && ssl_origin_session_cache_size > 0 && origin_sess_cache == nullptr) {
     origin_sess_cache = new SSLOriginSessionCache();
   }
 
   // SSL record size
-  REC_EstablishStaticConfigInt32(ssl_maxrecord, "proxy.config.ssl.max_record_size");
+  RecEstablishStaticConfigInt32(ssl_maxrecord, "proxy.config.ssl.max_record_size");
 
   // SSL OCSP Stapling configurations
-  REC_ReadConfigInt32(ssl_ocsp_enabled, "proxy.config.ssl.ocsp.enabled");
-  REC_EstablishStaticConfigInt32(ssl_ocsp_cache_timeout, "proxy.config.ssl.ocsp.cache_timeout");
-  REC_ReadConfigInt32(ssl_ocsp_request_mode, "proxy.config.ssl.ocsp.request_mode");
-  REC_EstablishStaticConfigInt32(ssl_ocsp_request_timeout, "proxy.config.ssl.ocsp.request_timeout");
-  REC_EstablishStaticConfigInt32(ssl_ocsp_update_period, "proxy.config.ssl.ocsp.update_period");
-  REC_ReadConfigStringAlloc(ssl_ocsp_response_path, "proxy.config.ssl.ocsp.response.path");
-  set_paths_helper(ssl_ocsp_response_path, nullptr, &ssl_ocsp_response_path_only, nullptr);
-  ats_free(ssl_ocsp_response_path);
-  REC_ReadConfigStringAlloc(ssl_ocsp_user_agent, "proxy.config.http.request_via_str");
+  ssl_ocsp_enabled = RecGetRecordInt("proxy.config.ssl.ocsp.enabled").value_or(0);
+  RecEstablishStaticConfigInt32(ssl_ocsp_cache_timeout, "proxy.config.ssl.ocsp.cache_timeout");
+  ssl_ocsp_request_mode = RecGetRecordInt("proxy.config.ssl.ocsp.request_mode").value_or(0);
+  RecEstablishStaticConfigInt32(ssl_ocsp_request_timeout, "proxy.config.ssl.ocsp.request_timeout");
+  RecEstablishStaticConfigInt32(ssl_ocsp_update_period, "proxy.config.ssl.ocsp.update_period");
+  {
+    auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.ocsp.response.path")};
+    auto ssl_ocsp_response_path{ats_as_c_str(rec_str)};
+    set_paths_helper(ssl_ocsp_response_path, nullptr, &ssl_ocsp_response_path_only, nullptr);
+  }
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.http.request_via_str")}; rec_str) {
+    ats_free(ssl_ocsp_user_agent);
+    ssl_ocsp_user_agent = ats_stringdup(rec_str);
+  }
 
-  REC_ReadConfigInt32(ssl_handshake_timeout_in, "proxy.config.ssl.handshake_timeout_in");
+  ssl_handshake_timeout_in = RecGetRecordInt("proxy.config.ssl.handshake_timeout_in").value_or(0);
 
-  REC_ReadConfigInt32(async_handshake_enabled, "proxy.config.ssl.async.handshake.enabled");
-  REC_ReadConfigStringAlloc(engine_conf_file, "proxy.config.ssl.engine.conf_file");
+  async_handshake_enabled = RecGetRecordInt("proxy.config.ssl.async.handshake.enabled").value_or(0);
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.engine.conf_file")}; rec_str) {
+    engine_conf_file = ats_stringdup(rec_str);
+  }
 
-  REC_ReadConfigStringAlloc(server_groups_list, "proxy.config.ssl.server.groups_list");
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.server.groups_list")}; rec_str) {
+    server_groups_list = ats_stringdup(rec_str);
+  }
+
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.server.cert_compression.algorithms")}; rec_str) {
+    server_cert_compression_algorithms = ats_stringdup(rec_str);
+  }
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.client.cert_compression.algorithms")}; rec_str) {
+    client_cert_compression_algorithms = ats_stringdup(rec_str);
+  }
 
   // ++++++++++++++++++++++++ Client part ++++++++++++++++++++
   client_verify_depth = 7;
 
-  char *verify_server_policy = nullptr;
-  REC_ReadConfigStringAlloc(verify_server_policy, "proxy.config.ssl.client.verify.server.policy");
-  this->SetServerPolicy(verify_server_policy);
-  ats_free(verify_server_policy);
-  REC_RegisterConfigUpdateFunc("proxy.config.ssl.client.verify.server.policy", UpdateServerPolicy, nullptr);
+  {
+    auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.client.verify.server.policy")};
+    auto verify_server_policy{ats_as_c_str(rec_str)};
+    this->SetServerPolicy(verify_server_policy);
+  }
+  RecRegisterConfigUpdateCb("proxy.config.ssl.client.verify.server.policy", UpdateServerPolicy, nullptr);
 
-  char *verify_server_properties = nullptr;
-  REC_ReadConfigStringAlloc(verify_server_properties, "proxy.config.ssl.client.verify.server.properties");
-  this->SetServerPolicyProperties(verify_server_properties);
-  ats_free(verify_server_properties);
-  REC_RegisterConfigUpdateFunc("proxy.config.ssl.client.verify.server.properties", UpdateServerPolicyProperties, nullptr);
+  {
+    auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.client.verify.server.properties")};
+    auto verify_server_properties{ats_as_c_str(rec_str)};
+    this->SetServerPolicyProperties(verify_server_properties);
+  }
 
-  ssl_client_cert_filename = nullptr;
-  ssl_client_cert_path     = nullptr;
-  REC_ReadConfigStringAlloc(ssl_client_cert_filename, "proxy.config.ssl.client.cert.filename");
-  REC_ReadConfigStringAlloc(ssl_client_cert_path, "proxy.config.ssl.client.cert.path");
-  REC_ReadConfigInteger(clientCertExitOnLoadError, "proxy.config.ssl.client.cert.exit_on_load_fail");
-  set_paths_helper(ssl_client_cert_path, ssl_client_cert_filename, &clientCertPathOnly, &clientCertPath);
-  ats_free_null(ssl_client_cert_filename);
-  ats_free_null(ssl_client_cert_path);
+  RecRegisterConfigUpdateCb("proxy.config.ssl.client.verify.server.properties", UpdateServerPolicyProperties, nullptr);
 
-  REC_ReadConfigStringAlloc(ssl_client_private_key_filename, "proxy.config.ssl.client.private_key.filename");
-  REC_ReadConfigStringAlloc(ssl_client_private_key_path, "proxy.config.ssl.client.private_key.path");
-  set_paths_helper(ssl_client_private_key_path, ssl_client_private_key_filename, &clientKeyPathOnly, &clientKeyPath);
-  ats_free_null(ssl_client_private_key_filename);
-  ats_free_null(ssl_client_private_key_path);
+  {
+    auto filename_str{RecGetRecordStringAlloc("proxy.config.ssl.client.cert.filename")};
+    auto ssl_client_cert_filename{ats_as_c_str(filename_str)};
+    auto path_str{RecGetRecordStringAlloc("proxy.config.ssl.client.cert.path")};
+    auto ssl_client_cert_path{ats_as_c_str(path_str)};
+    clientCertExitOnLoadError = RecGetRecordInt("proxy.config.ssl.client.cert.exit_on_load_fail").value_or(0);
+    set_paths_helper(ssl_client_cert_path, ssl_client_cert_filename, &clientCertPathOnly, &clientCertPath);
+  }
 
-  REC_ReadConfigStringAlloc(ssl_client_ca_cert_filename, "proxy.config.ssl.client.CA.cert.filename");
-  REC_ReadConfigStringAlloc(clientCACertRelativePath, "proxy.config.ssl.client.CA.cert.path");
-  set_paths_helper(clientCACertRelativePath, ssl_client_ca_cert_filename, &clientCACertPath, &clientCACertFilename);
-  ats_free(clientCACertRelativePath);
-  ats_free(ssl_client_ca_cert_filename);
+  {
+    auto filename_str{RecGetRecordStringAlloc("proxy.config.ssl.client.private_key.filename")};
+    auto ssl_client_private_key_filename{ats_as_c_str(filename_str)};
+    auto path_str{RecGetRecordStringAlloc("proxy.config.ssl.client.private_key.path")};
+    auto ssl_client_private_key_path{ats_as_c_str(path_str)};
+    set_paths_helper(ssl_client_private_key_path, ssl_client_private_key_filename, &clientKeyPathOnly, &clientKeyPath);
+  }
 
-  REC_ReadConfigStringAlloc(client_groups_list, "proxy.config.ssl.client.groups_list");
+  {
+    auto filename_str{RecGetRecordStringAlloc("proxy.config.ssl.client.CA.cert.filename")};
+    auto ssl_client_ca_cert_filename{ats_as_c_str(filename_str)};
+    auto path_str{RecGetRecordStringAlloc("proxy.config.ssl.client.CA.cert.path")};
+    auto clientCACertRelativePath{ats_as_c_str(path_str)};
+    set_paths_helper(clientCACertRelativePath, ssl_client_ca_cert_filename, &clientCACertPath, &clientCACertFilename);
+  }
 
-  REC_ReadConfigStringAlloc(keylog_file, "proxy.config.ssl.keylog_file");
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.client.groups_list")}; rec_str) {
+    client_groups_list = ats_stringdup(rec_str);
+  }
+
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.keylog_file")}; rec_str) {
+    keylog_file = ats_stringdup(rec_str);
+  }
   if (keylog_file == nullptr) {
     TLSKeyLogger::disable_keylogging();
   } else {
     TLSKeyLogger::enable_keylogging(keylog_file);
   }
 
-  REC_ReadConfigInt32(ssl_ktls_enabled, "proxy.config.ssl.ktls.enabled");
+  ssl_ktls_enabled = RecGetRecordInt("proxy.config.ssl.ktls.enabled").value_or(0);
 #ifndef SSL_OP_ENABLE_KTLS
   if (ssl_ktls_enabled) {
-    Error("kTLS configured but not supported by OpenSSL library");
+    CfgLoadLog(ctx, DL_Error, "kTLS configured but not supported by OpenSSL library");
   }
 #endif
 
-  REC_ReadConfigInt32(ssl_allow_client_renegotiation, "proxy.config.ssl.allow_client_renegotiation");
+  ssl_allow_client_renegotiation = RecGetRecordInt("proxy.config.ssl.allow_client_renegotiation").value_or(0);
 
-  REC_ReadConfigInt32(ssl_misc_max_iobuffer_size_index, "proxy.config.ssl.misc.io.max_buffer_index");
+  ssl_misc_max_iobuffer_size_index = RecGetRecordInt("proxy.config.ssl.misc.io.max_buffer_index").value_or(0);
 
   // Enable client regardless of config file settings as remap file
   // can cause HTTP layer to connect using SSL. But only if SSL
@@ -646,6 +691,7 @@ SSLConfigParams::initialize()
     Emergency("Can't initialize the SSL client, HTTPS in remap rules will not function");
   } else {
     SSLError("Can't initialize the SSL client, HTTPS in remap rules will not function");
+    ctx.log(DL_Warning, "Can't initialize the SSL client, HTTPS in remap rules will not function");
   }
 }
 
@@ -686,17 +732,19 @@ SSLConfig::startup()
 }
 
 void
-SSLConfig::reconfigure()
+SSLConfig::reconfigure(ConfigContext ctx)
 {
-  Dbg(dbg_ctl_ssl_load, "Reload SSLConfig");
-  SSLConfigParams *params;
-  params = new SSLConfigParams;
+  CfgLoadInProgress(ctx, "SSLConfig loading ...");
+
+  SSLConfigParams *params = new SSLConfigParams;
   // start loading the next config
-  int loading_config_index        = get_loading_config_index();
+  int loading_config_index = get_loading_config_index();
+
   configids[loading_config_index] = configProcessor.set(configids[loading_config_index], params);
-  params->initialize(); // re-read configuration
+  params->initialize(ctx); // re-read configuration
   // Make the new config available for use.
   commit_config_id();
+  ctx.complete("SSLConfig reloaded");
 }
 
 SSLConfigParams *
@@ -737,11 +785,13 @@ SSLCertificateConfig::startup()
 }
 
 bool
-SSLCertificateConfig::reconfigure()
+SSLCertificateConfig::reconfigure(ConfigContext ctx)
 {
   bool                     retStatus = true;
   SSLConfig::scoped_config params;
   SSLCertLookup           *lookup = new SSLCertLookup();
+
+  CfgLoadInProgress(ctx, "(ssl) %s loading ...", params->configFilePath);
 
   // Test SSL certificate loading startup. With large numbers of certificates, reloading can take time, so delay
   // twice the healthcheck period to simulate a loading a large certificate set.
@@ -751,7 +801,7 @@ SSLCertificateConfig::reconfigure()
     ink_hrtime_sleep(HRTIME_SECONDS(secs));
   }
 
-  auto errata = SSLMultiCertConfigLoader(params).load(lookup);
+  auto errata = SSLMultiCertConfigLoader(params).load(lookup, configid == 0);
   if (!lookup->is_valid || (errata.has_severity() && errata.severity() >= ERRATA_ERROR)) {
     retStatus = false;
   }
@@ -765,17 +815,13 @@ SSLCertificateConfig::reconfigure()
   }
 
   if (!errata.empty()) {
-    errata.assign_annotation_glue_text("\n  ");
-    errata.assign_severity_glue_text(" -> \n  ");
-    bwprint(ts::bw_dbg, "\n{}", errata);
-  } else {
-    ts::bw_dbg = "";
+    ctx.log(errata);
   }
 
   if (retStatus) {
-    Note("%s finished loading%s", params->configFilePath, ts::bw_dbg.c_str());
+    CfgLoadComplete(ctx, "(ssl) %s finished loading", params->configFilePath);
   } else {
-    Error("%s failed to load%s", params->configFilePath, ts::bw_dbg.c_str());
+    CfgLoadFail(ctx, "(ssl) %s failed to load", params->configFilePath);
   }
 
   return retStatus;
@@ -797,7 +843,7 @@ SSLCertificateConfig::release(SSLCertLookup *lookup)
 }
 
 bool
-SSLTicketParams::LoadTicket(bool &nochange)
+SSLTicketParams::LoadTicket(bool &nochange, ConfigContext ctx)
 {
   cleanup();
   nochange = true;
@@ -817,11 +863,11 @@ SSLTicketParams::LoadTicket(bool &nochange)
 
   // elevate/allow file access to root read only files/certs
   uint32_t elevate_setting = 0;
-  REC_ReadConfigInteger(elevate_setting, "proxy.config.ssl.cert.load_elevated");
+  elevate_setting          = RecGetRecordInt("proxy.config.ssl.cert.load_elevated").value_or(0);
   ElevateAccess elevate_access(elevate_setting ? ElevateAccess::FILE_PRIVILEGE : 0); // destructor will demote for us
 
-  if (REC_ReadConfigStringAlloc(ticket_key_filename, "proxy.config.ssl.server.ticket_key.filename") == REC_ERR_OKAY &&
-      ticket_key_filename != nullptr) {
+  if (auto rec_str{RecGetRecordStringAlloc("proxy.config.ssl.server.ticket_key.filename")};
+      rec_str && (ticket_key_filename = ats_stringdup(rec_str)) != nullptr) {
     ats_scoped_str ticket_key_path(Layout::relative_to(params->serverCertPathOnly, ticket_key_filename));
     // See if the file changed since we last loaded
     struct stat sdata;
@@ -843,13 +889,13 @@ SSLTicketParams::LoadTicket(bool &nochange)
     return true;
   }
   if (!keyblock) {
-    Error("Could not load ticket key from %s", ticket_key_filename);
+    CfgLoadFail(ctx, "Could not load ticket key from %s", ticket_key_filename);
     return false;
   }
   default_global_keyblock = keyblock;
   load_time               = time(nullptr);
 
-  Dbg(dbg_ctl_ssl_load, "ticket key reloaded from %s", ticket_key_filename);
+  CfgLoadDbg(ctx, dbg_ctl_ssl_load, "ticket key reloaded from %s", ticket_key_filename);
 #endif
   return true;
 }
@@ -876,9 +922,17 @@ SSLTicketParams::LoadTicketData(char *ticket_data, int ticket_data_len)
 void
 SSLTicketKeyConfig::startup()
 {
-  sslTicketKey.reset(new ConfigUpdateHandler<SSLTicketKeyConfig>());
+  config::ConfigRegistry::Get_Instance().register_record_config("ssl_ticket_key",       // key
+                                                                [](ConfigContext ctx) { // handler callback
+                                                                  CfgLoadLog(ctx, DL_Note, "SSL ticket key loading ...");
+                                                                  if (SSLTicketKeyConfig::reconfigure(ctx)) {
+                                                                    ctx.complete("SSL ticket key reloaded");
+                                                                  } else {
+                                                                    ctx.fail("Failed to reload SSL ticket key");
+                                                                  }
+                                                                },
+                                                                {"proxy.config.ssl.server.ticket_key.filename"});
 
-  sslTicketKey->attach("proxy.config.ssl.server.ticket_key.filename");
   SSLConfig::scoped_config params;
   if (!reconfigure() && params->configExitOnLoadError) {
     Fatal("Failed to load SSL ticket key file");
@@ -886,13 +940,13 @@ SSLTicketKeyConfig::startup()
 }
 
 bool
-SSLTicketKeyConfig::reconfigure()
+SSLTicketKeyConfig::reconfigure(ConfigContext ctx)
 {
   SSLTicketParams *ticketKey = new SSLTicketParams();
 
   if (ticketKey) {
     bool nochange = false;
-    if (!ticketKey->LoadTicket(nochange)) {
+    if (!ticketKey->LoadTicket(nochange, ctx)) {
       delete ticketKey;
       return false;
     }
@@ -930,6 +984,11 @@ SSLTicketParams::cleanup()
 void
 cleanup_bio(BIO *&biop)
 {
+  // BIO_new_mem_buf sets BIO_FLAGS_MEM_RDONLY which prevents BIO_free from
+  // cleaning up internal BUF_MEM structures. Clear this flag so BIO_free
+  // properly releases them. BIO_NOCLOSE ensures the external data buffer
+  // (owned by the caller's std::string) is not freed.
+  BIO_clear_flags(biop, BIO_FLAGS_MEM_RDONLY);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-value"
   BIO_set_close(biop, BIO_NOCLOSE);
@@ -953,8 +1012,8 @@ SSLConfigParams::updateCTX(const std::string &cert_secret_name) const
       //
       char const *s{expected};
       for (; *s && (static_cast<std::size_t>(s - expected) < cert_secret_name.size()); ++s) {}
-      DbgPrint(dbg_ctl_ssl_config_updateCTX, "Update cert, indirect recusive call caused by call for %.*s", int(s - expected),
-               expected);
+      DbgPrint(dbg_ctl_ssl_config_updateCTX, "Update cert, indirect recusive call caused by call for %.*s",
+               static_cast<int>(s - expected), expected);
     }
     return;
   }
@@ -1023,7 +1082,7 @@ SSLConfigParams::getCTX(const std::string &client_cert, const std::string &key_f
     // Upon configuration, elevate file access to be able to read root-only
     // certificates. The destructor will drop privilege.
     uint32_t elevate_setting = 0;
-    REC_ReadConfigInteger(elevate_setting, "proxy.config.ssl.cert.load_elevated");
+    elevate_setting          = RecGetRecordInt("proxy.config.ssl.cert.load_elevated").value_or(0);
     ElevateAccess elevate_access(elevate_setting ? ElevateAccess::FILE_PRIVILEGE : 0);
     // Set public and private keys
     if (!client_cert.empty()) {

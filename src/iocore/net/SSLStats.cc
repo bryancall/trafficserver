@@ -24,8 +24,8 @@
 #include "SSLStats.h"
 #include "P_SSLConfig.h"
 #include "P_SSLUtils.h"
-#include "../../records/P_RecProcess.h"
 #include "iocore/net/SSLMultiCertConfigLoader.h"
+#include "records/RecProcess.h"
 
 #include <openssl/err.h>
 
@@ -213,6 +213,18 @@ SSLInitializeStatistics()
   // For now, register with the librecords global sync.
   RecRegNewSyncStatSync(SSLPeriodicMetricsUpdate);
 
+  ssl_rsb.cert_compress_zlib                 = Metrics::Counter::createPtr("proxy.process.ssl.cert_compress.zlib");
+  ssl_rsb.cert_compress_zlib_failure         = Metrics::Counter::createPtr("proxy.process.ssl.cert_compress.zlib_failure");
+  ssl_rsb.cert_decompress_zlib               = Metrics::Counter::createPtr("proxy.process.ssl.cert_decompress.zlib");
+  ssl_rsb.cert_decompress_zlib_failure       = Metrics::Counter::createPtr("proxy.process.ssl.cert_decompress.zlib_failure");
+  ssl_rsb.cert_compress_brotli               = Metrics::Counter::createPtr("proxy.process.ssl.cert_compress.brotli");
+  ssl_rsb.cert_compress_brotli_failure       = Metrics::Counter::createPtr("proxy.process.ssl.cert_compress.brotli_failure");
+  ssl_rsb.cert_decompress_brotli             = Metrics::Counter::createPtr("proxy.process.ssl.cert_decompress.brotli");
+  ssl_rsb.cert_decompress_brotli_failure     = Metrics::Counter::createPtr("proxy.process.ssl.cert_decompress.brotli_failure");
+  ssl_rsb.cert_compress_zstd                 = Metrics::Counter::createPtr("proxy.process.ssl.cert_compress.zstd");
+  ssl_rsb.cert_compress_zstd_failure         = Metrics::Counter::createPtr("proxy.process.ssl.cert_compress.zstd_failure");
+  ssl_rsb.cert_decompress_zstd               = Metrics::Counter::createPtr("proxy.process.ssl.cert_decompress.zstd");
+  ssl_rsb.cert_decompress_zstd_failure       = Metrics::Counter::createPtr("proxy.process.ssl.cert_decompress.zstd_failure");
   ssl_rsb.early_data_received_count          = Metrics::Counter::createPtr("proxy.process.ssl.early_data_received");
   ssl_rsb.error_async                        = Metrics::Counter::createPtr("proxy.process.ssl.ssl_error_async");
   ssl_rsb.error_ssl                          = Metrics::Counter::createPtr("proxy.process.ssl.ssl_error_ssl");
@@ -250,6 +262,10 @@ SSLInitializeStatistics()
   ssl_rsb.total_sslv3                        = Metrics::Counter::createPtr("proxy.process.ssl.ssl_total_sslv3");
   ssl_rsb.total_success_handshake_count_in   = Metrics::Counter::createPtr("proxy.process.ssl.total_success_handshake_count_in");
   ssl_rsb.total_success_handshake_count_out  = Metrics::Counter::createPtr("proxy.process.ssl.total_success_handshake_count_out");
+  ssl_rsb.handshake_sign_rsa                 = Metrics::Counter::createPtr("proxy.process.ssl.handshake_sign_rsa");
+  ssl_rsb.handshake_sign_ecdsa               = Metrics::Counter::createPtr("proxy.process.ssl.handshake_sign_ecdsa");
+  ssl_rsb.handshake_sign_other               = Metrics::Counter::createPtr("proxy.process.ssl.handshake_sign_other");
+  ssl_rsb.connections_closed                 = Metrics::Counter::createPtr("proxy.process.ssl.connections_closed");
   ssl_rsb.total_ticket_keys_renewed          = Metrics::Counter::createPtr("proxy.process.ssl.total_ticket_keys_renewed");
   ssl_rsb.total_tickets_created              = Metrics::Counter::createPtr("proxy.process.ssl.total_tickets_created");
   ssl_rsb.total_tickets_not_found            = Metrics::Counter::createPtr("proxy.process.ssl.total_tickets_not_found");
@@ -280,6 +296,8 @@ SSLInitializeStatistics()
   ssl_rsb.user_agent_version_too_high       = Metrics::Counter::createPtr("proxy.process.ssl.user_agent_version_too_high");
   ssl_rsb.user_agent_version_too_low        = Metrics::Counter::createPtr("proxy.process.ssl.user_agent_version_too_low");
   ssl_rsb.user_agent_wrong_version          = Metrics::Counter::createPtr("proxy.process.ssl.user_agent_wrong_version");
+  ssl_rsb.tls_handshake_bytes_in_total      = Metrics::Counter::createPtr("proxy.process.ssl.total_handshake_bytes_read_in");
+  ssl_rsb.tls_handshake_bytes_out_total     = Metrics::Counter::createPtr("proxy.process.ssl.total_handshake_bytes_write_out");
 
 #if defined(OPENSSL_IS_BORINGSSL)
   size_t                    n = SSL_get_all_cipher_names(nullptr, 0);

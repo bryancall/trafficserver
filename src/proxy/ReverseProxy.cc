@@ -6,11 +6,11 @@
 
   Licensed to the Apache Software Foundation (ASF) under one
   or more contributor license agreements.  See the NOTICE file
-  distributed with this work for additional information regarding
-  copyright ownership.  The ASF licenses this file to you under
-  the Apache License, Version 2.0 (the "License"); you may not use
-  this file except in compliance with the License.  You may obtain
-  a copy of the License at
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
 
       http://www.apache.org/licenses/LICENSE-2.0
 
@@ -31,11 +31,11 @@
 #include "tscore/Filenames.h"
 #include "tscore/TSSystemState.h"
 #include <dlfcn.h>
-#include <memory>
-#include "../iocore/eventsystem/P_EventSystem.h"
-#include "iocore/eventsystem/ConfigProcessor.h"
+#include "iocore/cache/Cache.h"
 #include "iocore/eventsystem/Freer.h"
 #include "proxy/ReverseProxy.h"
+#include "mgmt/config/ConfigContextDiags.h"
+#include "mgmt/config/ConfigRegistry.h"
 #include "tscore/MatcherUtils.h"
 #include "tscore/Tokenizer.h"
 #include "ts/remap.h"
@@ -43,6 +43,7 @@
 #include "proxy/http/remap/RemapProcessor.h"
 #include "proxy/http/remap/UrlRewrite.h"
 #include "proxy/http/remap/UrlMapping.h"
+#include "proxy/http/remap/UrlMappingPathIndex.h"
 
 namespace
 {
@@ -96,6 +97,8 @@ shutdown_url_rewrite()
 #define URL_REMAP_MODE_CHANGED        8
 #define HTTP_DEFAULT_REDIRECT_CHANGED 9
 
+static void init_table_volume_host_records(UrlRewrite &table);
+
 //
 // Begin API Functions
 //
@@ -103,22 +106,36 @@ int
 init_reverse_proxy()
 {
   ink_assert(rewrite_table.load(std::memory_order_acquire) == nullptr);
-  reconfig_mutex   = new_ProxyMutex();
-  auto rewrite_tmp = std::make_unique<UrlRewrite>();
+  reconfig_mutex     = new_ProxyMutex();
+  auto initial_table = std::make_unique<UrlRewrite>();
+
+  // Register with ConfigRegistry BEFORE load() so that remap.config is in
+  // FileManager's bindings when .include directives call configFileChild()
+  // to register child files (e.g. test.inc).
+  config::ConfigRegistry::Get_Instance().register_config("remap",                           // registry key
+                                                         ts::filename::REMAP,               // default filename
+                                                         "proxy.config.url_remap.filename", // record holding the filename
+                                                         [](ConfigContext ctx) { reloadUrlRewrite(ctx); }, // reload handler
+                                                         config::ConfigSource::FileOnly,                   // file-based only
+                                                         {"proxy.config.url_remap.filename",               // trigger records
+                                                          "proxy.config.proxy_name", "proxy.config.http.referer_default_redirect"});
 
   Note("%s loading ...", ts::filename::REMAP);
-  if (!rewrite_tmp->load()) {
+  if (!initial_table->load()) {
     Emergency("%s failed to load", ts::filename::REMAP);
   } else {
     Note("%s finished loading", ts::filename::REMAP);
   }
 
-  REC_RegisterConfigUpdateFunc("proxy.config.url_remap.filename", url_rewrite_CB, (void *)FILE_CHANGED);
-  REC_RegisterConfigUpdateFunc("proxy.config.proxy_name", url_rewrite_CB, (void *)TSNAME_CHANGED);
-  REC_RegisterConfigUpdateFunc("proxy.config.reverse_proxy.enabled", url_rewrite_CB, (void *)REVERSE_CHANGED);
-  REC_RegisterConfigUpdateFunc("proxy.config.http.referer_default_redirect", url_rewrite_CB, (void *)HTTP_DEFAULT_REDIRECT_CHANGED);
+  if (initial_table->is_valid() && CacheProcessor::IsCacheEnabled() == CacheInitState::INITIALIZED) {
+    // Initialize deferred @volume= mappings before publishing so startup-only
+    // remap walks cannot race a reload.
+    init_table_volume_host_records(*initial_table);
+  }
 
-  rewrite_table.store(std::shared_ptr<UrlRewrite>(rewrite_tmp.release(), UrlRewriteDeleter{}), std::memory_order_release);
+  // Publish: shared_ptr semantics replace the prior bespoke acquire()/release() refcount on UrlRewrite.
+  rewrite_table.store(std::shared_ptr<UrlRewrite>(initial_table.release(), UrlRewriteDeleter{}), std::memory_order_release);
+  RecRegisterConfigUpdateCb("proxy.config.reverse_proxy.enabled", url_rewrite_CB, (void *)REVERSE_CHANGED);
 
   return 0;
 }
@@ -130,7 +147,7 @@ init_reverse_proxy()
 mapping_type
 request_url_remap_redirect(HTTPHdr *request_header, URL *redirect_url, UrlRewrite *table)
 {
-  return table ? table->Remap_redirect(request_header, redirect_url) : NONE;
+  return table ? table->Remap_redirect(request_header, redirect_url) : mapping_type::NONE;
 }
 
 bool
@@ -143,18 +160,6 @@ response_url_remap(HTTPHdr *response_header, UrlRewrite *table)
 //
 //  End API Functions
 //
-
-/** Used to read the remap.config file after the manager signals a change. */
-struct UR_UpdateContinuation : public Continuation {
-  int
-  file_update_handler(int /* etype ATS_UNUSED */, void * /* data ATS_UNUSED */)
-  {
-    static_cast<void>(reloadUrlRewrite());
-    delete this;
-    return EVENT_DONE;
-  }
-  UR_UpdateContinuation(Ptr<ProxyMutex> &m) : Continuation(m) { SET_HANDLER(&UR_UpdateContinuation::file_update_handler); }
-};
 
 bool
 urlRewriteVerify()
@@ -169,54 +174,110 @@ urlRewriteVerify()
 
 */
 bool
-reloadUrlRewrite()
+reloadUrlRewrite(ConfigContext ctx)
 {
-  Note("%s loading ...", ts::filename::REMAP);
+  std::string msg_buffer;
+
+  msg_buffer.reserve(1024);
+
+  CfgLoadLog(ctx, DL_Note, "%s loading ...", ts::filename::REMAP);
   Dbg(dbg_ctl_url_rewrite, "%s updated, reloading...", ts::filename::REMAP);
   auto newTable = std::make_unique<UrlRewrite>();
-  if (newTable->load()) {
-    static const char *msg_format = "%s finished loading";
 
+  if (newTable->load(ctx)) {
+    swoc::bwprint(msg_buffer, "{} finished loading", ts::filename::REMAP);
+
+    // Atomic publish: an old reader's shared_ptr keeps the prior table alive until its last
+    // ref is dropped; new readers see the new table. The prior race between load() and
+    // acquire() on the bespoke refcount cannot revive a table whose refcount was driven to
+    // zero, because there is no separate refcount.
     rewrite_table.exchange(std::shared_ptr<UrlRewrite>(newTable.release(), UrlRewriteDeleter{}), std::memory_order_acq_rel);
 
-    Dbg(dbg_ctl_url_rewrite, msg_format, ts::filename::REMAP);
-    Note(msg_format, ts::filename::REMAP);
+    Dbg(dbg_ctl_url_rewrite, "%s", msg_buffer.c_str());
+    CfgLoadComplete(ctx, "%s finished loading", ts::filename::REMAP);
     return true;
   } else {
-    static const char *msg_format = "%s failed to load";
+    swoc::bwprint(msg_buffer, "{} failed to load", ts::filename::REMAP);
 
-    Dbg(dbg_ctl_url_rewrite, msg_format, ts::filename::REMAP);
-    Error(msg_format, ts::filename::REMAP);
+    // newTable is a unique_ptr; falling out of scope deletes it.
+    Dbg(dbg_ctl_url_rewrite, "%s", msg_buffer.c_str());
+    CfgLoadFail(ctx, "%s failed to load", ts::filename::REMAP);
     return false;
   }
 }
 
-int
-url_rewrite_CB(const char * /* name ATS_UNUSED */, RecDataT /* data_type ATS_UNUSED */, RecData data, void *cookie)
+/**
+ * Helper function to initialize volume_host_rec for a single url_mapping.
+ * This is a no-op if the mapping has no volume string or is already initialized.
+ */
+static void
+init_mapping_volume_host_rec(url_mapping &mapping)
 {
-  int my_token = static_cast<int>((long)cookie);
+  char errbuf[256];
 
-  switch (my_token) {
-  case REVERSE_CHANGED:
-    if (auto table = rewrite_table.load(std::memory_order_acquire)) {
-      table->SetReverseFlag(data.rec_int);
+  if (!mapping.initVolumeHostRec(errbuf, sizeof(errbuf))) {
+    Error("Failed to initialize volume record for @volume=%s: %s", mapping.getVolume().c_str(), errbuf);
+  }
+}
+
+static void
+init_store_volume_host_records(UrlRewrite::MappingsStore &store)
+{
+  if (store.hash_lookup) {
+    for (auto &entry : *store.hash_lookup) {
+      UrlMappingPathIndex *path_index = entry.second;
+
+      if (path_index) {
+        path_index->foreach_mapping(init_mapping_volume_host_rec);
+      }
     }
-    break;
-
-  case TSNAME_CHANGED:
-  case FILE_CHANGED:
-  case HTTP_DEFAULT_REDIRECT_CHANGED:
-    eventProcessor.schedule_imm(new UR_UpdateContinuation(reconfig_mutex), ET_TASK);
-    break;
-
-  case URL_REMAP_MODE_CHANGED:
-    // You need to restart TS.
-    break;
-
-  default:
-    ink_assert(0);
-    break;
   }
 
+  for (UrlRewrite::RegexMapping *reg_map = store.regex_list.head; reg_map; reg_map = reg_map->link.next) {
+    if (reg_map->url_map) {
+      init_mapping_volume_host_rec(*reg_map->url_map);
+    }
+  }
+}
+
+static void
+init_table_volume_host_records(UrlRewrite &table)
+{
+  Dbg(dbg_ctl_url_rewrite, "Initializing volume_host_rec for all remap rules after cache init");
+
+  init_store_volume_host_records(table.forward_mappings);
+  init_store_volume_host_records(table.reverse_mappings);
+  init_store_volume_host_records(table.permanent_redirects);
+  init_store_volume_host_records(table.temporary_redirects);
+  init_store_volume_host_records(table.forward_mappings_with_recv_port);
+}
+
+// This is called after the cache is initialized, since we may need the volume_host_records.
+// Must only be called during startup before any remap reload can occur.
+void
+init_remap_volume_host_records()
+{
+  if (CacheProcessor::IsCacheEnabled() != CacheInitState::INITIALIZED) {
+    return;
+  }
+
+  auto table = rewrite_table.load(std::memory_order_acquire);
+
+  if (!table) {
+    return;
+  }
+
+  if (table->is_valid()) {
+    init_table_volume_host_records(*table);
+  }
+}
+
+int
+url_rewrite_CB(const char * /* name ATS_UNUSED */, RecDataT /* data_type ATS_UNUSED */, RecData data,
+               void * /* cookie ATS_UNUSED */)
+{
+  if (auto table = rewrite_table.load(std::memory_order_acquire); table != nullptr) {
+    table->SetReverseFlag(data.rec_int);
+  }
   return 0;
 }

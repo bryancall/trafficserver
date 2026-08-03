@@ -32,8 +32,10 @@
 #include "proxy/logging/LogFormat.h"
 #include "proxy/logging/LogBuffer.h"
 #include "records/RecHttp.h"
+#include "swoc/BufferWriter.h"
 #include "tscore/Encoding.h"
 #include "tscore/ink_inet.h"
+#include "tscore/ink_base64.h"
 
 char INVALID_STR[] = "!INVALID_STR!";
 
@@ -185,7 +187,8 @@ int
 LogAccess::marshal_config_int_var(char *config_var, char *buf)
 {
   if (buf) {
-    int64_t val = static_cast<int64_t>(REC_ConfigReadInteger(config_var));
+    int64_t val;
+    val = RecGetRecordInt(config_var).value_or(0);
     marshal_int(buf, val);
   }
   return INK_MIN_ALIGN;
@@ -197,13 +200,12 @@ LogAccess::marshal_config_int_var(char *config_var, char *buf)
 int
 LogAccess::marshal_config_str_var(char *config_var, char *buf)
 {
-  char *str = nullptr;
-  str       = REC_ConfigReadString(config_var);
-  int len   = LogAccess::padded_strlen(str);
+  auto str{RecGetRecordStringAlloc(config_var)};
+  auto c_str{ats_as_c_str(str)};
+  int  len = LogAccess::padded_strlen(c_str);
   if (buf) {
-    marshal_str(buf, str, len);
+    marshal_str(buf, c_str, len);
   }
-  ats_free(str);
   return len;
 }
 
@@ -269,10 +271,11 @@ LogAccess::marshal_record(char *record, char *buf)
       //
       ink_assert(max_chars > 21);
 
-      int64_t val = static_cast<int64_t>(LOG_INTEGER == stype ? REC_readInteger(record, &found) : REC_readCounter(record, &found));
+      auto tmp{LOG_INTEGER == stype ? RecGetRecordInt(record) : RecGetRecordCounter(record)};
+      auto found{tmp.has_value()};
 
       if (found) {
-        out_buf = int64_to_str(ascii_buf, max_chars, val, &num_chars);
+        out_buf = int64_to_str(ascii_buf, max_chars, tmp.value(), &num_chars);
         ink_assert(out_buf);
       } else {
         out_buf   = const_cast<char *>(record_not_found_msg);
@@ -285,14 +288,15 @@ LogAccess::marshal_record(char *record, char *buf)
       //
       ink_assert(sizeof(double) >= sizeof(RecFloat));
 
-      RecFloat val = REC_readFloat(record, &found);
+      auto val{RecGetRecordFloat(record)};
+      found = val.has_value();
 
       if (found) {
         // snprintf does not support "%e" in the format
         // and we want to use "%e" because it is the most concise
         // notation
 
-        num_chars = snprintf(ascii_buf, sizeof(ascii_buf), "%e", val) + 1; // include eos
+        num_chars = snprintf(ascii_buf, sizeof(ascii_buf), "%e", val.value()) + 1; // include eos
 
         // the "%e" field above should take 13 characters at most
         //
@@ -312,9 +316,9 @@ LogAccess::marshal_record(char *record, char *buf)
         num_chars = record_not_found_chars;
       }
     } else if (LOG_STRING == stype) {
-      if (RecGetRecordString(record, ascii_buf, sizeof(ascii_buf)) == REC_ERR_OKAY) {
-        if (strlen(ascii_buf) > 0) {
-          num_chars = ::strlen(ascii_buf) + 1;
+      if (auto sv{RecGetRecordString(record, ascii_buf, sizeof(ascii_buf))}; sv) {
+        if (sv.value().length() > 0) {
+          num_chars = sv.value().length() + 1;
           if (num_chars == max_chars) {
             // truncate string and write ellipsis at the end
             ascii_buf[max_chars - 1] = 0;
@@ -461,11 +465,37 @@ LogAccess::marshal_ip(char *dest, sockaddr const *ip)
 }
 
 int
-LogAccess::marshal_custom_field(char *buf, const LogField::CustomMarshalFunc &plugin_marshal_func)
+LogAccess::marshal_custom_field(char *buf, LogField::Type type, const LogField::CustomMarshalFunc &plugin_marshal_func)
 {
-  int len = plugin_marshal_func(m_data->http_sm_for_plugins(), buf);
+  void *sm = m_data->http_sm_for_plugins();
+  if (sm == nullptr) {
+    switch (type) {
+    case LogField::Type::sINT:
+      [[fallthrough]];
+    case LogField::Type::dINT:
+      if (buf) {
+        marshal_int(buf, 0);
+      }
+      return INK_MIN_ALIGN;
+    case LogField::Type::STRING: {
+      int len = LogAccess::padded_strlen(nullptr);
+      if (buf) {
+        marshal_str(buf, nullptr, len);
+      }
+      return len;
+    }
+    case LogField::Type::IP:
+      return marshal_ip(buf, nullptr);
+    case LogField::Type::N_TYPES:
+      [[fallthrough]];
+    case LogField::Type::INVALID:
+      break;
+    }
+  }
+  int len = plugin_marshal_func(sm, buf);
   return LogAccess::padded_length(len);
 }
+
 HTTPHdr *
 LogAccess::header_for_container(LogField::Container container) const
 {
@@ -499,7 +529,7 @@ bool
 LogAccess::has_http_header_field(LogField::Container container, const char *field) const
 {
   if (HTTPHdr const *header = header_for_container(container); header != nullptr) {
-    if (header->field_find(field, strlen(field)) != nullptr) {
+    if (header->field_find(std::string_view{field}) != nullptr) {
       return true;
     }
   }
@@ -658,6 +688,43 @@ LogAccess::unmarshal_int_to_str(char **buf, char *dest, int len)
   int64_t val     = unmarshal_int(buf);
   int     val_len = unmarshal_itoa(val, val_buf + 127);
 
+  if (val_len < len) {
+    memcpy(dest, val_buf + 128 - val_len, val_len);
+    return val_len;
+  }
+  DBG_UNMARSHAL_DEST_OVERRUN
+  return -1;
+}
+
+/*-------------------------------------------------------------------------
+  LogAccess::unmarshal_milestone_diff
+
+  Unmarshal a milestone difference value.  Returns "-" when the
+  marshalled value is -1 (the "missing" sentinel from difference_msec,
+  meaning one or both milestones were unset).  Other negative values
+  (reversed milestone order) are preserved as numeric output for
+  debugging.
+  -------------------------------------------------------------------------*/
+
+int
+LogAccess::unmarshal_milestone_diff(char **buf, char *dest, int len)
+{
+  ink_assert(buf != nullptr);
+  ink_assert(*buf != nullptr);
+  ink_assert(dest != nullptr);
+
+  int64_t val = unmarshal_int(buf);
+  if (val == -1) {
+    if (len >= 1) {
+      dest[0] = '-';
+      return 1;
+    }
+    DBG_UNMARSHAL_DEST_OVERRUN
+    return -1;
+  }
+
+  char val_buf[128];
+  int  val_len = unmarshal_itoa(val, val_buf + 127);
   if (val_len < len) {
     memcpy(dest, val_buf + 128 - val_len, val_len);
     return val_len;
@@ -1033,6 +1100,7 @@ LogAccess::unmarshal_http_version(char **buf, char *dest, int len)
     DBG_UNMARSHAL_DEST_OVERRUN
     return -1;
   }
+  p += res2;
 
   int val_len = p - val_buf;
   if (val_len < len) {
@@ -1041,42 +1109,6 @@ LogAccess::unmarshal_http_version(char **buf, char *dest, int len)
   }
   DBG_UNMARSHAL_DEST_OVERRUN
   return -1;
-}
-
-/*-------------------------------------------------------------------------
-  LogAccess::unmarshal_http_text
-
-  The http text is a reproduced HTTP/1.x request line. It's HTTP method (cqhm) + URL (pqu) + HTTP version.
-  This doesn't support HTTP/2 and HTTP/3 since those don't have a request line.
-  -------------------------------------------------------------------------*/
-
-int
-LogAccess::unmarshal_http_text(char **buf, char *dest, int len, LogSlice *slice, LogEscapeType escape_type)
-{
-  ink_assert(buf != nullptr);
-  ink_assert(*buf != nullptr);
-  ink_assert(dest != nullptr);
-
-  char *p = dest;
-
-  //    int res1 = unmarshal_http_method (buf, p, len);
-  int res1 = unmarshal_str(buf, p, len, nullptr, escape_type);
-  if (res1 < 0) {
-    return -1;
-  }
-  p        += res1;
-  *p++      = ' ';
-  int res2  = unmarshal_str(buf, p, len - res1 - 1, slice, escape_type);
-  if (res2 < 0) {
-    return -1;
-  }
-  p        += res2;
-  *p++      = ' ';
-  int res3  = unmarshal_http_version(buf, p, len - res1 - res2 - 2);
-  if (res3 < 0) {
-    return -1;
-  }
-  return res1 + res2 + res3 + 2;
 }
 
 /*-------------------------------------------------------------------------
@@ -1504,6 +1536,7 @@ LogAccess::marshal_client_host_ip_verified(char *buf)
 
   return marshal_client_host_ip(buf);
 }
+
 /*-------------------------------------------------------------------------
   -------------------------------------------------------------------------*/
 int
@@ -1708,6 +1741,7 @@ LogAccess::marshal_proxy_protocol_tls_group(char *buf)
   }
   return len;
 }
+
 /*-------------------------------------------------------------------------
   -------------------------------------------------------------------------*/
 int
@@ -1893,32 +1927,28 @@ LogAccess::marshal_client_req_timestamp_ms(char *buf)
 int
 LogAccess::marshal_client_req_http_method(char *buf)
 {
-  const char *str  = nullptr;
-  int         alen = 0;
-  int         plen = INK_MIN_ALIGN;
+  std::string_view str;
+  int              plen = INK_MIN_ALIGN;
 
   if (m_client_request) {
-    str = m_client_request->method_get(&alen);
+    str = m_client_request->method_get();
   }
 
-  // Fall back to m_data if no method from client request.
-  if (str == nullptr || alen == 0) {
-    std::string_view method_fallback = m_data->get_method();
-    if (!method_fallback.empty()) {
-      str  = method_fallback.data();
-      alen = static_cast<int>(method_fallback.length());
-    }
+  if (str.empty()) {
+    str = m_data->get_method();
   }
 
-  // Calculate the padded length only if the actual length is not zero. We
-  // don't want the padded length to be zero because marshal_mem should write
-  // the DEFAULT_STR to the buffer if str is nil, and we need room for this.
-  if (alen) {
-    plen = padded_length(alen + 1); // +1 for trailing 0
+  // calculate the padded length only if the actual length
+  // is not zero. We don't want the padded length to be zero
+  // because marshal_mem should write the DEFAULT_STR to the
+  // buffer if str is nil, and we need room for this.
+  //
+  if (!str.empty()) {
+    plen = padded_length(static_cast<int>(str.length()) + 1); // +1 for trailing 0
   }
 
   if (buf) {
-    marshal_mem(buf, str, alen, plen);
+    marshal_mem(buf, str.data(), static_cast<int>(str.length()), plen);
   }
   return plen;
 }
@@ -2193,6 +2223,37 @@ LogAccess::marshal_client_req_squid_len(char *buf)
 }
 
 /*-------------------------------------------------------------------------
+  Client request squid length plus TLS handshake bytes received for TLS connections.
+  For TLS 1.3 early data (0-RTT), we subtract the early data length from the
+  handshake bytes to avoid double-counting since the early data bytes are
+  already included in client_request_body_bytes.
+  -------------------------------------------------------------------------*/
+int
+LogAccess::marshal_client_req_squid_len_tls(char *buf)
+{
+  if (buf) {
+    int64_t val = 0;
+
+    if (m_client_request) {
+      val = m_client_request->length_get() + m_data->get_client_request_body_bytes();
+    }
+
+    if (!m_data->get_client_tcp_reused()) {
+      uint64_t handshake_rx   = m_data->get_client_tls_handshake_bytes_rx();
+      size_t   early_data_len = m_data->get_client_tls_early_data_len();
+
+      if (early_data_len > 0) {
+        handshake_rx -= std::min(handshake_rx, static_cast<uint64_t>(early_data_len));
+      }
+
+      val += handshake_rx;
+    }
+    marshal_int(buf, val);
+  }
+  return INK_MIN_ALIGN;
+}
+
+/*-------------------------------------------------------------------------
   -------------------------------------------------------------------------*/
 
 int
@@ -2411,6 +2472,43 @@ LogAccess::marshal_client_security_alpn(char *buf)
 }
 
 /*-------------------------------------------------------------------------
+  TLS Handshake Bytes - Bytes received from client during TLS handshake
+  -------------------------------------------------------------------------*/
+int
+LogAccess::marshal_client_tls_handshake_bytes_rx(char *buf)
+{
+  if (buf) {
+    marshal_int(buf, static_cast<int64_t>(m_data->get_client_tls_handshake_bytes_rx()));
+  }
+  return INK_MIN_ALIGN;
+}
+
+/*-------------------------------------------------------------------------
+  TLS Handshake Bytes - Bytes sent to client during TLS handshake
+  -------------------------------------------------------------------------*/
+int
+LogAccess::marshal_client_tls_handshake_bytes_tx(char *buf)
+{
+  if (buf) {
+    marshal_int(buf, static_cast<int64_t>(m_data->get_client_tls_handshake_bytes_tx()));
+  }
+  return INK_MIN_ALIGN;
+}
+
+/*-------------------------------------------------------------------------
+  TLS Handshake Bytes - Total bytes (rx + tx) during TLS handshake
+  -------------------------------------------------------------------------*/
+int
+LogAccess::marshal_client_tls_handshake_bytes(char *buf)
+{
+  if (buf) {
+    uint64_t total = m_data->get_client_tls_handshake_bytes_rx() + m_data->get_client_tls_handshake_bytes_tx();
+    marshal_int(buf, static_cast<int64_t>(total));
+  }
+  return INK_MIN_ALIGN;
+}
+
+/*-------------------------------------------------------------------------
   -------------------------------------------------------------------------*/
 
 int
@@ -2451,6 +2549,23 @@ LogAccess::marshal_proxy_resp_squid_len(char *buf)
 }
 
 /*-------------------------------------------------------------------------
+  Squid length plus TLS handshake bytes sent for TLS connections.
+  -------------------------------------------------------------------------*/
+int
+LogAccess::marshal_proxy_resp_squid_len_tls(char *buf)
+{
+  if (buf) {
+    int64_t val = m_data->get_client_response_hdr_bytes() + m_data->get_client_response_body_bytes();
+
+    if (!m_data->get_client_tcp_reused()) {
+      val += m_data->get_client_tls_handshake_bytes_tx();
+    }
+    marshal_int(buf, val);
+  }
+  return INK_MIN_ALIGN;
+}
+
+/*-------------------------------------------------------------------------
   -------------------------------------------------------------------------*/
 
 int
@@ -2480,10 +2595,10 @@ LogAccess::marshal_proxy_resp_status_code(char *buf)
       else if (m_proxy_response->valid()) {
         status = m_proxy_response->status_get();
       } else {
-        status = HTTP_STATUS_OK;
+        status = HTTPStatus::OK;
       }
     } else {
-      status = HTTP_STATUS_NONE;
+      status = HTTPStatus::NONE;
     }
     marshal_int(buf, static_cast<int64_t>(status));
   }
@@ -2752,7 +2867,7 @@ LogAccess::marshal_server_resp_status_code(char *buf)
     if (m_server_response) {
       status = m_server_response->status_get();
     } else {
-      status = HTTP_STATUS_NONE;
+      status = HTTPStatus::NONE;
     }
     marshal_int(buf, static_cast<int64_t>(status));
   }
@@ -2903,7 +3018,7 @@ LogAccess::marshal_cache_resp_status_code(char *buf)
     if (m_cache_response) {
       status = m_cache_response->status_get();
     } else {
-      status = HTTP_STATUS_NONE;
+      status = HTTPStatus::NONE;
     }
     marshal_int(buf, static_cast<int64_t>(status));
   }
@@ -3004,6 +3119,35 @@ LogAccess::marshal_cache_write_transform_code(char *buf)
   -------------------------------------------------------------------------*/
 
 int
+LogAccess::marshal_cache_key_hash(char *buf)
+{
+  const ts::CryptoHash *hash = m_data->get_cache_lookup_hash();
+
+  if (!hash || hash->is_zero()) {
+    if (buf) {
+      marshal_str(buf, "-", padded_length(2));
+    }
+    return padded_length(2);
+  }
+
+  constexpr size_t b64_bufsize = ats_base64_encode_dstlen(CRYPTO_HASH_SIZE);
+  char             b64_str[b64_bufsize];
+  size_t           b64_len = 0;
+
+  ats_base64_encode(reinterpret_cast<const char *>(hash->u8), CRYPTO_HASH_SIZE, b64_str, b64_bufsize, &b64_len);
+
+  int len = padded_length(b64_len + 1);
+
+  if (buf) {
+    marshal_str(buf, b64_str, len);
+  }
+  return len;
+}
+
+/*-------------------------------------------------------------------------
+  -------------------------------------------------------------------------*/
+
+int
 LogAccess::marshal_transfer_time_ms(char *buf)
 {
   if (buf) {
@@ -3036,7 +3180,7 @@ LogAccess::marshal_file_size(char *buf)
     MIMEField *fld;
     HTTPHdr   *hdr = m_server_response ? m_server_response : m_cache_response;
 
-    if (hdr && (fld = hdr->field_find(MIME_FIELD_CONTENT_RANGE, MIME_LEN_CONTENT_RANGE))) {
+    if (hdr && (fld = hdr->field_find(static_cast<std::string_view>(MIME_FIELD_CONTENT_RANGE)))) {
       auto  value{fld->value_get()};
       int   len = value.length();
       char *str = const_cast<char *>(value.data());
@@ -3143,8 +3287,8 @@ LogAccess::marshal_cache_collapsed_connection_success(char *buf)
     int          open_write_tries  = m_data->get_cache_open_write_tries();
     int          max_write_retries = m_data->get_max_cache_open_write_retries();
 
-    if ((open_write_tries > 0) && ((code == SQUID_LOG_TCP_HIT) || (code == SQUID_LOG_TCP_MEM_HIT) ||
-                                   (code == SQUID_LOG_TCP_DISK_HIT) || (code == SQUID_LOG_TCP_CF_HIT))) {
+    if ((open_write_tries > 0) && ((code == SquidLogCode::TCP_HIT) || (code == SquidLogCode::TCP_MEM_HIT) ||
+                                   (code == SquidLogCode::TCP_DISK_HIT) || (code == SquidLogCode::TCP_CF_HIT))) {
       id = 1;
     } else if (max_write_retries >= 0 && open_write_tries > max_write_retries) {
       id = -1;
@@ -3167,7 +3311,7 @@ LogAccess::marshal_http_header_field(LogField::Container container, char *field,
   HTTPHdr *header      = header_for_container(container);
 
   if (header) {
-    MIMEField *fld = header->field_find(field, static_cast<int>(::strlen(field)));
+    MIMEField *fld = header->field_find(std::string_view{field});
     if (fld) {
       valid_field = true;
 
@@ -3273,7 +3417,7 @@ LogAccess::marshal_http_header_field_escapify(LogField::Container container, cha
   HTTPHdr *header      = header_for_container(container);
 
   if (header) {
-    MIMEField *fld = header->field_find(field, static_cast<int>(::strlen(field)));
+    MIMEField *fld = header->field_find(std::string_view{field});
     if (fld) {
       valid_field = true;
 
@@ -3391,37 +3535,33 @@ LogAccess::marshal_milestones_csv(char *buf)
 {
   Dbg(dbg_ctl_log_unmarshal_data, "marshal_milestones_csv");
 
-  TransactionMilestones const *ms_ptr = m_data->get_milestones();
-  if (!ms_ptr) {
-    int len = LogAccess::padded_strlen("-");
-    if (buf) {
-      marshal_str(buf, "-", len);
-    }
-    return len;
-  }
-  auto const                  &milestones = *ms_ptr;
   swoc::LocalBufferWriter<256> bw;
 
-  bw.print("{}", milestones.difference_msec(TS_MILESTONE_TLS_HANDSHAKE_START, TS_MILESTONE_TLS_HANDSHAKE_END));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_BEGIN));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_FIRST_READ));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_READ_HEADER_DONE));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_READ_BEGIN));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_READ_END));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_WRITE_BEGIN));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_WRITE_END));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_DNS_LOOKUP_BEGIN));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_DNS_LOOKUP_END));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_CONNECT));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_CONNECT_END));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_FIRST_READ));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_READ_HEADER_DONE));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_CLOSE));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_BEGIN_WRITE));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_CLOSE));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_SM_FINISH));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_PLUGIN_ACTIVE));
-  bw.print(",{}", milestones.difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_PLUGIN_TOTAL));
+  TransactionMilestones const *milestones = m_data->get_milestones();
+  if (milestones == nullptr) {
+    return 0;
+  }
+
+  bw.print("{}", milestones->difference_msec(TS_MILESTONE_TLS_HANDSHAKE_START, TS_MILESTONE_TLS_HANDSHAKE_END));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_BEGIN));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_FIRST_READ));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_READ_HEADER_DONE));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_READ_BEGIN));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_READ_END));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_WRITE_BEGIN));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_CACHE_OPEN_WRITE_END));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_DNS_LOOKUP_BEGIN));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_DNS_LOOKUP_END));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_CONNECT));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_CONNECT_END));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_FIRST_READ));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_READ_HEADER_DONE));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_SERVER_CLOSE));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_BEGIN_WRITE));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_UA_CLOSE));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_SM_FINISH));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_PLUGIN_ACTIVE));
+  bw.print(",{}", milestones->difference_msec(TS_MILESTONE_SM_START, TS_MILESTONE_PLUGIN_TOTAL));
   bw.print("\0");
 
   auto const view = bw.view();
@@ -3432,6 +3572,7 @@ LogAccess::marshal_milestones_csv(char *buf)
   }
   return len;
 }
+
 void
 LogAccess::set_http_header_field(LogField::Container container, char *field, char *buf, int len)
 {
@@ -3469,7 +3610,7 @@ LogAccess::set_http_header_field(LogField::Container container, char *field, cha
   }
 
   if (header && buf) {
-    MIMEField *fld = header->field_find(field, static_cast<int>(::strlen(field)));
+    MIMEField *fld = header->field_find(std::string_view{field});
     if (fld) {
       // Loop over dups, update each of them
       //
@@ -3477,7 +3618,7 @@ LogAccess::set_http_header_field(LogField::Container container, char *field, cha
         // make sure to reuse header heaps as otherwise
         // coalesce logic in header heap may free up
         // memory pointed to by cquuc or other log fields
-        header->field_value_set(fld, buf, len, true);
+        header->field_value_set(fld, std::string_view{buf, static_cast<std::string_view::size_type>(len)}, true);
         fld = fld->m_next_dup;
       }
     }

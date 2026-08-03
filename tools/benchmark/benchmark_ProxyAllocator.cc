@@ -23,6 +23,7 @@ limitations under the License.
 
 #define CATCH_CONFIG_ENABLE_BENCHMARKING
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/benchmark/catch_benchmark.hpp>
 
 #include "iocore/eventsystem/Thread.h"
 #include "tscore/Allocator.h"
@@ -69,7 +70,7 @@ ClassAllocator<BItem, false> ioAllocator("io");
 
 TEST_CASE("ProxyAllocator", "[iocore]")
 {
-  Thread *bench_thread = new BThread();
+  auto bench_thread = std::make_unique<BThread>();
   bench_thread->set_specific();
   int count = 10000;
 
@@ -105,6 +106,4 @@ TEST_CASE("ProxyAllocator", "[iocore]")
     }
     return bench_thread->ioAllocator.allocated;
   };
-
-  delete bench_thread;
 }

@@ -32,6 +32,8 @@
 #include <cmath>
 #include <cstdlib>
 
+using namespace std::literals;
+
 CacheTestSM::CacheTestSM(RegressionTest *t, const char *name) : RegressionSM(t), cache_test_name(name)
 {
   SET_HANDLER(&CacheTestSM::event_handler);
@@ -295,7 +297,7 @@ CacheTestSM::complete(int event)
 
 EXCLUSIVE_REGRESSION_TEST(cache)(RegressionTest *t, int /* atype ATS_UNUSED */, int *pstatus)
 {
-  if (cacheProcessor.IsCacheEnabled() != CACHE_INITIALIZED) {
+  if (cacheProcessor.IsCacheEnabled() != CacheInitState::INITIALIZED) {
     rprintf(t, "cache not initialized");
     *pstatus = REGRESSION_TEST_FAILED;
     return;
@@ -430,16 +432,16 @@ force_link_CacheTest()
 
 REGRESSION_TEST(cache_disk_replacement_stability)(RegressionTest *t, int level, int *pstatus)
 {
-  static int const MAX_VOLS            = 26; // maximum values used in any test.
-  static uint64_t  DEFAULT_SKIP        = 8192;
-  static uint64_t  DEFAULT_STRIPE_SIZE = 1024ULL * 1024 * 1024 * 911; // 911G
-  CacheDisk        disk;                                              // Only need one because it's just checked for failure.
-  CacheHostRecord  hr1, hr2;
-  StripeSM        *sample;
-  static int const sample_idx = 16;
-  StripeSM        *stripes[MAX_VOLS];
-  StripeSM        *stripe_ptrs[MAX_VOLS]; // array of pointers.
-  char             buff[2048];
+  static int const                                MAX_VOLS            = 26; // maximum values used in any test.
+  static uint64_t                                 DEFAULT_SKIP        = 8192;
+  static uint64_t                                 DEFAULT_STRIPE_SIZE = 1024ULL * 1024 * 1024 * 911; // 911G
+  CacheDisk                                       disk; // Only need one because it's just checked for failure.
+  CacheHostRecord                                 hr1, hr2;
+  StripeSM                                       *sample;
+  static int const                                sample_idx = 16;
+  std::array<std::unique_ptr<StripeSM>, MAX_VOLS> stripes{};
+  StripeSM                                       *stripe_ptrs[MAX_VOLS]; // array of pointers.
+  char                                            buff[2048];
 
   // Only run at the highest levels.
   if (REGRESSION_TEST_EXTENDED > level) {
@@ -453,8 +455,8 @@ REGRESSION_TEST(cache_disk_replacement_stability)(RegressionTest *t, int level, 
   disk.hash_base_string = ats_strdup("placeholder");
 
   for (int i = 0; i < MAX_VOLS; ++i) {
-    stripes[i]     = new StripeSM{&disk, static_cast<off_t>(DEFAULT_STRIPE_SIZE / STORE_BLOCK_SIZE), 0};
-    stripe_ptrs[i] = stripes[i];
+    stripes[i]     = std::make_unique<StripeSM>(&disk, static_cast<off_t>(DEFAULT_STRIPE_SIZE / STORE_BLOCK_SIZE), 0);
+    stripe_ptrs[i] = stripes[i].get();
     snprintf(buff, sizeof(buff), "/dev/sd%c %" PRIu64 ":%" PRIu64, 'a' + i, DEFAULT_SKIP, stripes[i]->len);
     CryptoContext().hash_immediate(stripes[i]->hash_id, buff, strlen(buff));
   }
@@ -468,7 +470,7 @@ REGRESSION_TEST(cache_disk_replacement_stability)(RegressionTest *t, int level, 
   hr2.stripes        = stripe_ptrs;
   hr2.num_vols       = MAX_VOLS;
 
-  sample      = stripes[sample_idx];
+  sample      = stripes[sample_idx].get();
   sample->len = 1024ULL * 1024 * 1024 * (1024 + 128); // 1.1 TB
   snprintf(buff, sizeof(buff), "/dev/sd%c %" PRIu64 ":%" PRIu64, 'a' + sample_idx, DEFAULT_SKIP, sample->len);
   CryptoContext().hash_immediate(sample->hash_id, buff, strlen(buff));
@@ -500,9 +502,6 @@ REGRESSION_TEST(cache_disk_replacement_stability)(RegressionTest *t, int level, 
 
   hr1.stripes = nullptr;
   hr2.stripes = nullptr;
-  for (StripeSM *stripe : stripes) {
-    delete stripe;
-  }
 }
 
 static double  zipf_alpha       = 1.2;
@@ -556,7 +555,7 @@ test_RamCache(RegressionTest *t, RamCache *cache, const char *name, int64_t cach
 {
   bool                           pass = true;
   CacheKey                       key;
-  StripeSM                      *stripe = theCache->key_to_stripe(&key, "example.com", sizeof("example.com") - 1);
+  StripeSM                      *stripe = theCache->key_to_stripe(&key, "example.com"sv);
   std::vector<Ptr<IOBufferData>> data;
 
   cache->init(cache_size, stripe);
@@ -567,6 +566,7 @@ test_RamCache(RegressionTest *t, RamCache *cache, const char *name, int64_t cach
       CryptoHash    hash;
 
       d->alloc(BUFFER_SIZE_INDEX_16K);
+      memset(d->data(), 0, BUFFER_SIZE_FOR_INDEX(BUFFER_SIZE_INDEX_16K));
       data.push_back(make_ptr(d));
       hash.u64[0] = (static_cast<uint64_t>(i) << 32) + i;
       hash.u64[1] = (static_cast<uint64_t>(i) << 32) + i;
@@ -611,6 +611,7 @@ test_RamCache(RegressionTest *t, RamCache *cache, const char *name, int64_t cach
     if (!cache->get(&hash, &get_data)) {
       IOBufferData *d = THREAD_ALLOC(ioDataAllocator, this_thread());
       d->alloc(BUFFER_SIZE_INDEX_16K);
+      memset(d->data(), 0, d->block_size());
       data.push_back(make_ptr(d));
       cache->put(&hash, data.back().get(), 1 << 15);
       if (i >= sample_size / 2) {
@@ -631,6 +632,7 @@ test_RamCache(RegressionTest *t, RamCache *cache, const char *name, int64_t cach
     if (!cache->get(&hash, &get_data)) {
       IOBufferData *d = THREAD_ALLOC(ioDataAllocator, this_thread());
       d->alloc(BUFFER_SIZE_INDEX_8K + (r[i] % 3));
+      memset(d->data(), 0, d->block_size());
       data.push_back(make_ptr(d));
       cache->put(&hash, data.back().get(), d->block_size());
       if (i >= sample_size / 2) {
@@ -664,7 +666,7 @@ REGRESSION_TEST(ram_cache)(RegressionTest *t, int level, int *pstatus)
     return;
   }
 
-  if (cacheProcessor.IsCacheEnabled() != CACHE_INITIALIZED) {
+  if (cacheProcessor.IsCacheEnabled() != CacheInitState::INITIALIZED) {
     rprintf(t, "cache not initialized");
     *pstatus = REGRESSION_TEST_FAILED;
     return;
@@ -682,4 +684,99 @@ REGRESSION_TEST(ram_cache)(RegressionTest *t, int level, int *pstatus)
       *pstatus = REGRESSION_TEST_FAILED;
     }
   }
+
+  // Exercise the S3-FIFO tunables with valid non-default values: the policy must still pass the
+  // hit-rate floor and the size invariant, proving the records -> init() config plumbing is wired
+  // and that a non-default queue split, ghost bound, and promotion threshold remain correct.
+  // (Out-of-range values are rejected by the records.yaml RECC_INT validation, not here.)
+  {
+    int const     saved_main    = cache_config_ram_cache_s3fifo_main_percent;
+    int const     saved_gsize   = cache_config_ram_cache_s3fifo_ghost_size_percent;
+    int const     saved_gmem    = cache_config_ram_cache_s3fifo_ghost_mem_percent;
+    int const     saved_promote = cache_config_ram_cache_s3fifo_promote_threshold;
+    int64_t const cache_size    = 1LL << 24;
+
+    cache_config_ram_cache_s3fifo_main_percent       = 80; // valid, non-default
+    cache_config_ram_cache_s3fifo_ghost_size_percent = 50;
+    cache_config_ram_cache_s3fifo_ghost_mem_percent  = 15;
+    cache_config_ram_cache_s3fifo_promote_threshold  = 1;
+    if (!test_RamCache(t, new_RamCacheS3FIFO(), "S3-FIFO tuned", cache_size)) {
+      *pstatus = REGRESSION_TEST_FAILED;
+    }
+
+    cache_config_ram_cache_s3fifo_main_percent       = saved_main;
+    cache_config_ram_cache_s3fifo_ghost_size_percent = saved_gsize;
+    cache_config_ram_cache_s3fifo_ghost_mem_percent  = saved_gmem;
+    cache_config_ram_cache_s3fifo_promote_threshold  = saved_promote;
+  }
+}
+
+// Verifies the tiered LRU seen filter engages at the documented fill level. With
+// proxy.config.cache.ram_cache.use_seen_filter = N (> 1) the filter must turn on once the cache
+// is (N - 1)/N full (N = 2 -> 50%). An integer-division bug (1 / N == 0) made it turn on only at
+// 100% full, so a scan could pollute a half-full cache.
+REGRESSION_TEST(ram_cache_lru_seen_filter)(RegressionTest *t, int level, int *pstatus)
+{
+  if (REGRESSION_TEST_NIGHTLY > level) {
+    *pstatus = REGRESSION_TEST_PASSED;
+    return;
+  }
+  if (cacheProcessor.IsCacheEnabled() != CacheInitState::INITIALIZED) {
+    rprintf(t, "cache not initialized");
+    *pstatus = REGRESSION_TEST_FAILED;
+    return;
+  }
+
+  int const saved_filter                 = cache_config_ram_cache_use_seen_filter;
+  cache_config_ram_cache_use_seen_filter = 2; // engage once the cache is 50% full
+
+  CacheKey  key;
+  StripeSM *stripe     = theCache->key_to_stripe(&key, "example.com"sv);
+  int64_t   cache_size = 1LL << 21; // 2 MB
+  RamCache *cache      = new_RamCacheLRU();
+  cache->init(cache_size, stripe);
+
+  std::vector<Ptr<IOBufferData>> keep;
+  auto                           put = [&](uint64_t n) {
+    CryptoHash hash;
+    hash.u64[0]     = (n << 32) + n;
+    hash.u64[1]     = (n << 32) + n;
+    IOBufferData *d = THREAD_ALLOC(ioDataAllocator, this_thread());
+    d->alloc(BUFFER_SIZE_INDEX_16K);
+    memset(d->data(), 0, d->block_size());
+    keep.push_back(make_ptr(d));
+    cache->put(&hash, d, d->block_size());
+  };
+  auto resident = [&](uint64_t n) -> bool {
+    CryptoHash hash;
+    hash.u64[0] = (n << 32) + n;
+    hash.u64[1] = (n << 32) + n;
+    Ptr<IOBufferData> got;
+    return cache->get(&hash, &got);
+  };
+
+  // Fill to ~60% (above the 50% threshold). Put each key twice so it is admitted even once the
+  // filter is active (the first Put records "seen", the second admits).
+  int const obj    = BUFFER_SIZE_FOR_INDEX(BUFFER_SIZE_INDEX_16K);
+  int const fill_n = static_cast<int>((cache_size * 6 / 10) / obj);
+  for (int i = 0; i < fill_n; i++) {
+    put(1000 + i);
+    put(1000 + i);
+  }
+
+  // Above the threshold, single-Put (unseen) keys must be filtered, not admitted. Use a batch to
+  // be robust against the occasional seen-filter hash collision.
+  int admitted = 0;
+  for (int i = 0; i < 20; i++) {
+    put(900000 + i);
+    if (resident(900000 + i)) {
+      admitted++;
+    }
+  }
+
+  rprintf(t, "RamCache LRU seen filter: %d/20 single-seen keys admitted at ~60%% full (expect ~0)\n", admitted);
+
+  cache_config_ram_cache_use_seen_filter = saved_filter;
+  keep.clear();
+  *pstatus = (admitted <= 2) ? REGRESSION_TEST_PASSED : REGRESSION_TEST_FAILED;
 }

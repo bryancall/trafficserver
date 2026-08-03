@@ -34,9 +34,9 @@
 /// @internal These values are copied from pcre2.h, to avoid having to include it.  The values are checked (with
 /// static_assert) in Regex.cc against PCRE2 named constants, in case they change in future PCRE2 releases.
 enum REFlags {
-  RE_CASE_INSENSITIVE = 0x00000008u, ///< Ignore case (default: case sensitive).
-  RE_UNANCHORED       = 0x00000400u, ///< Unanchored (DFA defaults to anchored).
-  RE_ANCHORED         = 0x80000000u, ///< Anchored (Regex defaults to unanchored).
+  RE_CASE_INSENSITIVE = 0x00000008u, ///< Ignore case (by default, matches are case sensitive).
+  RE_UNANCHORED       = 0x00000400u, ///< Unanchored (@a DFA defaults to anchored).
+  RE_ANCHORED         = 0x80000000u, ///< Anchored (@a Regex defaults to unanchored).
   RE_ENDANCHORED      = 0x20000000u, ///< Anchored at the subject end; with RE_ANCHORED, requires a whole-subject match.
   RE_NOTEMPTY         = 0x00000004u, ///< Not empty (by default, matches may match empty string).
   /// Require the match to consume the entire subject. When set, a successful pcre2 match
@@ -100,25 +100,33 @@ private:
   _MatchDataPtr _match_data;
 };
 
-/// @brief Wrapper for PCRE2 match context.
+/// @brief Wrapper for PCRE2 match context
+///
+/// @internal This instance is not tied to any Regex and can be used with one of the Regex::exec overloads.
 class RegexMatchContext
 {
   friend class Regex;
 
 public:
+  /** Construct a new RegexMatchContext object.
+   */
   RegexMatchContext();
-  RegexMatchContext(RegexMatchContext const &orig);
-  RegexMatchContext &operator=(RegexMatchContext const &orig);
-  RegexMatchContext(RegexMatchContext &&that) noexcept;
-  RegexMatchContext &operator=(RegexMatchContext &&other) noexcept;
   ~RegexMatchContext();
 
+  /// uses pcre2_match_context_copy for a deep copy.
+  RegexMatchContext(RegexMatchContext const &orig);
+  RegexMatchContext &operator=(RegexMatchContext const &orig);
+
+  RegexMatchContext(RegexMatchContext &&)            = default;
+  RegexMatchContext &operator=(RegexMatchContext &&) = default;
+
   /** Limits the amount of backtracking that can take place.
-   * Any regex exec call that fails will return PCRE2_ERROR_MATCHLIMIT(-47).
+   * Any regex exec call that fails will return PCRE2_ERROR_MATCHLIMIT(-47)
    */
   void set_match_limit(uint32_t limit);
 
 private:
+  /// @internal This wraps a void* so to avoid requiring a pcre2 include.
   struct _MatchContext;
   struct _MatchContextPtr {
     void *_ptr = nullptr;
@@ -131,9 +139,26 @@ private:
 class Regex
 {
 public:
-  Regex()              = default;
-  Regex(Regex const &) = delete; // No copying.
+  Regex() = default;
+  /** Deep copy constructor.
+   *
+   * Creates a new Regex object with a deep copy of the compiled pattern.
+   * Uses pcre2_code_copy() to duplicate the compiled pattern without
+   * requiring the original pattern string.
+   *
+   * @param other The Regex object to copy from.
+   */
+  Regex(Regex const &other);
+  /** Deep copy assignment operator.
+   *
+   * Replaces the current compiled pattern with a deep copy of the other's pattern.
+   *
+   * @param other The Regex object to copy from.
+   * @return Reference to this object.
+   */
+  Regex &operator=(Regex const &other);
   Regex(Regex &&that) noexcept;
+  Regex &operator=(Regex &&other);
   ~Regex();
 
   /** Compile the @a pattern into a regular expression.
@@ -166,6 +191,15 @@ public:
    * It is safe to call this method concurrently on the same instance of @a this.
    */
   bool exec(std::string_view subject) const;
+
+  /** Execute the regular expression.
+   *
+   * @param subject String to match against.
+   * @param flags Match flags (e.g., RE_NOTEMPTY).
+   * @return @c true if the pattern matched, @a false if not.
+   *
+   * It is safe to call this method concurrently on the same instance of @a this.
+   */
   bool exec(std::string_view subject, uint32_t flags) const;
 
   /** Execute the regular expression.
@@ -179,11 +213,38 @@ public:
    * Each capture group takes 3 elements of @a ovector, therefore @a ovecsize must
    * be a multiple of 3 and at least three times the number of desired capture groups.
    */
-  int exec(std::string_view subject, RegexMatches &matches, uint32_t flags = 0) const;
-  int exec(std::string_view subject, RegexMatches &matches, uint32_t flags, RegexMatchContext const *matchContext) const;
+  int exec(std::string_view subject, RegexMatches &matches) const;
 
-  /// @return The number of capture groups in the compiled pattern.
-  int get_capture_count();
+  /** Execute the regular expression.
+   *
+   * @param subject String to match against.
+   * @param matches Place to store the capture groups.
+   * @param flags Match flags (e.g., RE_NOTEMPTY).
+   * @param optional context Match context (set matching limits).
+   * @return @c The number of capture groups. < 0 if an error occurred. 0 if the number of Matches is too small.
+   *
+   * It is safe to call this method concurrently on the same instance of @a this.
+   *
+   * Each capture group takes 3 elements of @a ovector, therefore @a ovecsize must
+   * be a multiple of 3 and at least three times the number of desired capture groups.
+   */
+  int exec(std::string_view subject, RegexMatches &matches, uint32_t flags,
+           RegexMatchContext const *const matchContext = nullptr) const;
+
+  /** Error string for exec failure.
+   *
+   * @param int return code from exec call.
+   */
+  static std::string get_error_string(int rc);
+
+  /// @return The number of capture groups in the compiled pattern, -1 for fail.
+  int32_t get_capture_count() const;
+
+  /// @return number of highest back references, -1 for fail.
+  int32_t get_backref_max() const;
+
+  /// @return Is the compiled pattern empty?
+  bool empty() const;
 
 private:
   /// @internal This effectively wraps a void* so that we can avoid requiring the pcre2.h include for the user of the Regex
@@ -197,7 +258,6 @@ private:
     void *_ptr = nullptr;
   };
   _CodePtr _code;
-  bool     _full_match = false;
 };
 
 /** Deterministic Finite state Automata container.

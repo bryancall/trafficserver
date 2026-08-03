@@ -16,7 +16,8 @@ A cache miss self-answers via INTERNAL_CACHE_NOOP (404); the body must be draine
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-import socket, sys
+import socket
+import sys
 
 addr, port, host = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 smug = f"GET /misspoison HTTP/1.1\r\nHost: {host}\r\n\r\n".encode()

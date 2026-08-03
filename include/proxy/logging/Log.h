@@ -43,7 +43,7 @@
   @section example Example usage of the API
 
   @code
-  // Populate a TransactionLogData, then:
+  // Populate a TransactionLogData source, then:
   LogAccess entry(data);
   int ret = Log::access(&entry);
   @endcode
@@ -156,6 +156,7 @@ public:
   // main interface
   static void init(int configFlags = 0);
   static void init_fields();
+  static void load_config();
 
   static bool
   transaction_logging_enabled()
@@ -172,6 +173,8 @@ public:
   static int access(LogAccess *lad);
   static int va_error(const char *format, va_list ap);
   static int error(const char *format, ...) TS_PRINTFLIKE(1, 2);
+
+  static void flush_all_objects();
 
   // public data members
   static LogObject *error_log;

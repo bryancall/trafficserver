@@ -22,7 +22,7 @@
  */
 
 #include "proxy/logging/TransactionLogData.h"
-#include "proxy/PreTransactionLogData.h"
+#include "proxy/NonHttpSmLogData.h"
 #include "proxy/http/HttpSM.h"
 #include "proxy/logging/LogAccess.h"
 #include "proxy/hdrs/MIME.h"
@@ -36,15 +36,15 @@ int
 convert_cache_write_code(HttpTransact::CacheWriteStatus_t t)
 {
   switch (t) {
-  case HttpTransact::NO_CACHE_WRITE:
+  case HttpTransact::CacheWriteStatus_t::NO_WRITE:
     return LOG_CACHE_WRITE_NONE;
-  case HttpTransact::CACHE_WRITE_LOCK_MISS:
+  case HttpTransact::CacheWriteStatus_t::LOCK_MISS:
     return LOG_CACHE_WRITE_LOCK_MISSED;
-  case HttpTransact::CACHE_WRITE_IN_PROGRESS:
+  case HttpTransact::CacheWriteStatus_t::IN_PROGRESS:
     return LOG_CACHE_WRITE_LOCK_ABORTED;
-  case HttpTransact::CACHE_WRITE_ERROR:
+  case HttpTransact::CacheWriteStatus_t::ERROR:
     return LOG_CACHE_WRITE_ERROR;
-  case HttpTransact::CACHE_WRITE_COMPLETE:
+  case HttpTransact::CacheWriteStatus_t::COMPLETE:
     return LOG_CACHE_WRITE_COMPLETE;
   default:
     ink_assert(!"bad cache write code");
@@ -92,7 +92,7 @@ TransactionLogData::TransactionLogData(HttpSM *sm) : m_http_sm(sm)
   ink_assert(sm != nullptr);
 }
 
-TransactionLogData::TransactionLogData(PreTransactionLogData const &pre_data) : m_pre_data(&pre_data) {}
+TransactionLogData::TransactionLogData(NonHttpSmLogData const &non_http_sm_data) : m_non_http_sm_data(&non_http_sm_data) {}
 
 void *
 TransactionLogData::http_sm_for_plugins() const
@@ -111,7 +111,7 @@ TransactionLogData::get_milestones() const
   if (likely(m_http_sm != nullptr)) {
     return &m_http_sm->milestones;
   }
-  return &m_pre_data->owned_milestones;
+  return &m_non_http_sm_data->owned_milestones;
 }
 
 // ===== Headers =====
@@ -127,8 +127,8 @@ TransactionLogData::get_client_request() const
     return nullptr;
   }
 
-  if (m_pre_data->owned_client_request.valid()) {
-    return const_cast<HTTPHdr *>(&m_pre_data->owned_client_request);
+  if (m_non_http_sm_data->owned_client_request.valid()) {
+    return const_cast<HTTPHdr *>(&m_non_http_sm_data->owned_client_request);
   }
   return nullptr;
 }
@@ -194,7 +194,9 @@ TransactionLogData::cache_url_strings() const
   HTTPHdr *client_request = get_client_request();
   if (client_request) {
     m_client_req_url_str      = client_request->url_string_get_ref(&m_client_req_url_len);
-    m_client_req_url_path_str = client_request->path_get(&m_client_req_url_path_len);
+    auto path_sv              = client_request->path_get();
+    m_client_req_url_path_str = path_sv.data();
+    m_client_req_url_path_len = static_cast<int>(path_sv.length());
   }
 }
 
@@ -205,7 +207,7 @@ TransactionLogData::get_client_req_url_str() const
     cache_url_strings();
     return m_client_req_url_str;
   }
-  return m_pre_data->owned_url.empty() ? nullptr : m_pre_data->owned_url.c_str();
+  return m_non_http_sm_data->owned_url.empty() ? nullptr : m_non_http_sm_data->owned_url.c_str();
 }
 
 int
@@ -215,7 +217,7 @@ TransactionLogData::get_client_req_url_len() const
     cache_url_strings();
     return m_client_req_url_len;
   }
-  return static_cast<int>(m_pre_data->owned_url.size());
+  return static_cast<int>(m_non_http_sm_data->owned_url.size());
 }
 
 const char *
@@ -225,7 +227,7 @@ TransactionLogData::get_client_req_url_path_str() const
     cache_url_strings();
     return m_client_req_url_path_str;
   }
-  return m_pre_data->owned_path.empty() ? nullptr : m_pre_data->owned_path.c_str();
+  return m_non_http_sm_data->owned_path.empty() ? nullptr : m_non_http_sm_data->owned_path.c_str();
 }
 
 int
@@ -235,7 +237,7 @@ TransactionLogData::get_client_req_url_path_len() const
     cache_url_strings();
     return m_client_req_url_path_len;
   }
-  return static_cast<int>(m_pre_data->owned_path.size());
+  return static_cast<int>(m_non_http_sm_data->owned_path.size());
 }
 
 // ===== Proxy response content-type / reason =====
@@ -250,20 +252,23 @@ TransactionLogData::cache_content_type() const
 
   HTTPHdr *proxy_response = get_proxy_response();
   if (proxy_response) {
-    MIMEField *field = proxy_response->field_find(MIME_FIELD_CONTENT_TYPE, MIME_LEN_CONTENT_TYPE);
+    MIMEField *field = proxy_response->field_find(static_cast<std::string_view>(MIME_FIELD_CONTENT_TYPE));
     if (field) {
       auto ct                       = field->value_get();
       m_proxy_resp_content_type_str = const_cast<char *>(ct.data());
       m_proxy_resp_content_type_len = ct.length();
     } else {
-      field = proxy_response->field_find("@Content-Type", 13);
+      constexpr std::string_view hidden_ct{"@Content-Type"};
+      field = proxy_response->field_find(hidden_ct);
       if (field) {
         auto ct                       = field->value_get();
         m_proxy_resp_content_type_str = const_cast<char *>(ct.data());
         m_proxy_resp_content_type_len = ct.length();
       }
     }
-    m_proxy_resp_reason_phrase_str = const_cast<char *>(proxy_response->reason_get(&m_proxy_resp_reason_phrase_len));
+    auto reason                    = proxy_response->reason_get();
+    m_proxy_resp_reason_phrase_str = const_cast<char *>(reason.data());
+    m_proxy_resp_reason_phrase_len = static_cast<int>(reason.length());
   }
 }
 
@@ -361,6 +366,16 @@ TransactionLogData::get_cache_lookup_url_len() const
   return 0;
 }
 
+const ts::CryptoHash *
+TransactionLogData::get_cache_lookup_hash() const
+{
+  if (likely(m_http_sm != nullptr)) {
+    return &(m_http_sm->get_cache_sm().get_cache_key().hash);
+  }
+
+  return nullptr;
+}
+
 // ===== Client addressing =====
 
 sockaddr const *
@@ -369,7 +384,7 @@ TransactionLogData::get_client_addr() const
   if (likely(m_http_sm != nullptr)) {
     return &m_http_sm->t_state.effective_client_addr.sa;
   }
-  return &m_pre_data->owned_client_addr.sa;
+  return &m_non_http_sm_data->owned_client_addr.sa;
 }
 
 sockaddr const *
@@ -378,7 +393,7 @@ TransactionLogData::get_client_src_addr() const
   if (likely(m_http_sm != nullptr)) {
     return &m_http_sm->t_state.client_info.src_addr.sa;
   }
-  return &m_pre_data->owned_client_src_addr.sa;
+  return &m_non_http_sm_data->owned_client_src_addr.sa;
 }
 
 sockaddr const *
@@ -387,12 +402,20 @@ TransactionLogData::get_client_dst_addr() const
   if (likely(m_http_sm != nullptr)) {
     return &m_http_sm->t_state.client_info.dst_addr.sa;
   }
-  return &m_pre_data->owned_client_dst_addr.sa;
+  return &m_non_http_sm_data->owned_client_dst_addr.sa;
 }
 
 sockaddr const *
 TransactionLogData::get_verified_client_addr() const
 {
+  if (likely(m_http_sm != nullptr)) {
+    if (auto txn = m_http_sm->get_ua_txn(); txn) {
+      sockaddr const *vaddr = txn->get_verified_client_addr();
+      if (vaddr && ats_is_ip(vaddr)) {
+        return vaddr;
+      }
+    }
+  }
   return nullptr;
 }
 
@@ -402,7 +425,7 @@ TransactionLogData::get_client_port() const
   if (likely(m_http_sm != nullptr)) {
     return m_http_sm->t_state.effective_client_addr.host_order_port();
   }
-  return m_pre_data->m_client_port;
+  return m_non_http_sm_data->m_client_port;
 }
 
 // ===== Server addressing =====
@@ -457,7 +480,7 @@ TransactionLogData::get_log_code() const
   if (likely(m_http_sm != nullptr)) {
     return m_http_sm->t_state.squid_codes.log_code;
   }
-  return m_pre_data->m_log_code;
+  return m_non_http_sm_data->m_log_code;
 }
 
 SquidSubcode
@@ -466,7 +489,7 @@ TransactionLogData::get_subcode() const
   if (likely(m_http_sm != nullptr)) {
     return m_http_sm->t_state.squid_codes.subcode;
   }
-  return SQUID_SUBCODE_EMPTY;
+  return SquidSubcode::EMPTY;
 }
 
 SquidHitMissCode
@@ -475,7 +498,7 @@ TransactionLogData::get_hit_miss_code() const
   if (likely(m_http_sm != nullptr)) {
     return m_http_sm->t_state.squid_codes.hit_miss_code;
   }
-  return m_pre_data->m_hit_miss_code;
+  return m_non_http_sm_data->m_hit_miss_code;
 }
 
 SquidHierarchyCode
@@ -484,7 +507,7 @@ TransactionLogData::get_hier_code() const
   if (likely(m_http_sm != nullptr)) {
     return m_http_sm->t_state.squid_codes.hier_code;
   }
-  return m_pre_data->m_hier_code;
+  return m_non_http_sm_data->m_hier_code;
 }
 
 // ===== Byte counters =====
@@ -569,7 +592,7 @@ TransactionLogData::get_connection_id() const
   if (likely(m_http_sm != nullptr)) {
     return m_http_sm->client_connection_id();
   }
-  return m_pre_data->m_connection_id;
+  return m_non_http_sm_data->m_connection_id;
 }
 
 int
@@ -578,7 +601,7 @@ TransactionLogData::get_transaction_id() const
   if (likely(m_http_sm != nullptr)) {
     return m_http_sm->client_transaction_id();
   }
-  return m_pre_data->m_transaction_id;
+  return m_non_http_sm_data->m_transaction_id;
 }
 
 int
@@ -627,7 +650,7 @@ TransactionLogData::get_client_protocol() const
   if (likely(m_http_sm != nullptr)) {
     return m_http_sm->get_user_agent().get_client_protocol();
   }
-  return m_pre_data->owned_client_protocol_str.empty() ? nullptr : m_pre_data->owned_client_protocol_str.c_str();
+  return m_non_http_sm_data->owned_client_protocol_str.empty() ? nullptr : m_non_http_sm_data->owned_client_protocol_str.c_str();
 }
 
 const char *
@@ -712,13 +735,40 @@ TransactionLogData::get_client_tcp_reused() const
   return false;
 }
 
+uint64_t
+TransactionLogData::get_client_tls_handshake_bytes_rx() const
+{
+  if (likely(m_http_sm != nullptr)) {
+    return m_http_sm->get_user_agent().get_client_tls_handshake_bytes_rx();
+  }
+  return 0;
+}
+
+uint64_t
+TransactionLogData::get_client_tls_handshake_bytes_tx() const
+{
+  if (likely(m_http_sm != nullptr)) {
+    return m_http_sm->get_user_agent().get_client_tls_handshake_bytes_tx();
+  }
+  return 0;
+}
+
+size_t
+TransactionLogData::get_client_tls_early_data_len() const
+{
+  if (likely(m_http_sm != nullptr)) {
+    return m_http_sm->get_user_agent().get_client_tls_early_data_len();
+  }
+  return 0;
+}
+
 bool
 TransactionLogData::get_client_connection_is_ssl() const
 {
   if (likely(m_http_sm != nullptr)) {
     return m_http_sm->get_user_agent().get_client_connection_is_ssl();
   }
-  return m_pre_data->m_client_connection_is_ssl;
+  return m_non_http_sm_data->m_client_connection_is_ssl;
 }
 
 bool
@@ -798,7 +848,7 @@ TransactionLogData::get_server_transact_count() const
   if (likely(m_http_sm != nullptr)) {
     return m_http_sm->server_transact_count;
   }
-  return m_pre_data->m_server_transact_count;
+  return m_non_http_sm_data->m_server_transact_count;
 }
 
 // ===== Finish status =====
@@ -1022,9 +1072,8 @@ TransactionLogData::get_pp_authority() const
 {
   if (likely(m_http_sm != nullptr)) {
     if (m_http_sm->t_state.pp_info.version != ProxyProtocolVersion::UNDEFINED) {
-      auto const &tlv = m_http_sm->t_state.pp_info.tlv;
-      if (auto it = tlv.find(PP2_TYPE_AUTHORITY); it != tlv.end()) {
-        return it->second;
+      if (auto authority_opt = m_http_sm->t_state.pp_info.get_tlv(PP2_TYPE_AUTHORITY); authority_opt) {
+        return *authority_opt;
       }
     }
   }
@@ -1034,12 +1083,26 @@ TransactionLogData::get_pp_authority() const
 std::string_view
 TransactionLogData::get_pp_tls_cipher() const
 {
+  if (likely(m_http_sm != nullptr)) {
+    if (m_http_sm->t_state.pp_info.version != ProxyProtocolVersion::UNDEFINED) {
+      if (auto cipher = m_http_sm->t_state.pp_info.get_tlv_ssl_cipher(); cipher) {
+        return *cipher;
+      }
+    }
+  }
   return {};
 }
 
 std::string_view
 TransactionLogData::get_pp_tls_version() const
 {
+  if (likely(m_http_sm != nullptr)) {
+    if (m_http_sm->t_state.pp_info.version != ProxyProtocolVersion::UNDEFINED) {
+      if (auto version = m_http_sm->t_state.pp_info.get_tlv_ssl_version(); version) {
+        return *version;
+      }
+    }
+  }
   return {};
 }
 
@@ -1060,7 +1123,7 @@ TransactionLogData::get_server_response_transfer_encoding() const
   return {};
 }
 
-// ===== Fallback fields for pre-transaction logging =====
+// ===== Fallback fields for non-HttpSM logging =====
 
 std::string_view
 TransactionLogData::get_method() const
@@ -1068,7 +1131,7 @@ TransactionLogData::get_method() const
   if (likely(m_http_sm != nullptr)) {
     return {};
   }
-  return m_pre_data->owned_method;
+  return m_non_http_sm_data->owned_method;
 }
 
 std::string_view
@@ -1077,7 +1140,7 @@ TransactionLogData::get_scheme() const
   if (likely(m_http_sm != nullptr)) {
     return {};
   }
-  return m_pre_data->owned_scheme;
+  return m_non_http_sm_data->owned_scheme;
 }
 
 std::string_view
@@ -1086,5 +1149,5 @@ TransactionLogData::get_client_protocol_str() const
   if (likely(m_http_sm != nullptr)) {
     return {};
   }
-  return m_pre_data->owned_client_protocol_str;
+  return m_non_http_sm_data->owned_client_protocol_str;
 }

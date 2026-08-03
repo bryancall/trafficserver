@@ -28,16 +28,37 @@
 #include "log.h"
 
 #include "common/client_hello_summary.h"
+
+#ifdef ENABLE_JAX_METHOD_JA4
 #include "ja4/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JA4H
 #include "ja4h/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3
 #include "ja3/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW
 #include "ja3_raw/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW_GREASE
 #include "ja3_raw_grease/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_V2
 #include "ja3_v2/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW_V2
 #include "ja3_raw_v2/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW_GREASE_V2
 #include "ja3_raw_grease_v2/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JAWS
 #include "jaws/method.h"
+#endif
+#ifdef ENABLE_JAX_METHOD_JAWSV2
 #include "jawsv2/method.h"
+#endif
 
 #include <ts/apidefs.h>
 #include <ts/ts.h>
@@ -59,8 +80,39 @@ DbgCtl dbg_ctl{PLUGIN_NAME};
 
 namespace
 {
-
-} // end anonymous namespace
+constexpr Method const *METHODS[] = {
+#ifdef ENABLE_JAX_METHOD_JA4
+  &ja4::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JA4H
+  &ja4h::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3
+  &ja3::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW
+  &ja3_raw::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW_GREASE
+  &ja3_raw_grease::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_V2
+  &ja3_v2::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW_V2
+  &ja3_raw_v2::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JA3_RAW_GREASE_V2
+  &ja3_raw_grease_v2::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JAWS
+  &jaws::method,
+#endif
+#ifdef ENABLE_JAX_METHOD_JAWSV2
+  &jawsv2::method,
+#endif
+};
+} // namespace
 
 static bool
 read_config_option(int argc, char const *argv[], PluginConfig &config)
@@ -68,10 +120,11 @@ read_config_option(int argc, char const *argv[], PluginConfig &config)
   const struct option longopts[] = {
     {"standalone",           no_argument,       nullptr, 's'},
     {"method",               required_argument, nullptr, 'M'},
-    {"mode",                 required_argument, nullptr, 'm'},
+    {"mode",                 required_argument, nullptr, 'm'}, // overwrite, keep, or append
     {"header",               required_argument, nullptr, 'h'},
     {"via-header",           required_argument, nullptr, 'v'},
     {"log-filename",         required_argument, nullptr, 'f'},
+    {"log-field",            required_argument, nullptr, 'l'},
     {"servernames",          required_argument, nullptr, 'S'},
     {"jaws-grease-tracking", no_argument,       nullptr, 'G'},
     {nullptr,                0,                 nullptr, 0  }
@@ -84,32 +137,20 @@ read_config_option(int argc, char const *argv[], PluginConfig &config)
     case '?':
       Dbg(dbg_ctl, "Unrecognized command argument.");
       break;
-    case 'M':
-      if (strcmp("JA4", optarg) == 0) {
-        config.method = ja4::method;
-      } else if (strcmp("JA4H", optarg) == 0) {
-        config.method = ja4h::method;
-      } else if (strcmp("JA3", optarg) == 0) {
-        config.method = ja3::method;
-      } else if (strcmp("JA3_RAW", optarg) == 0) {
-        config.method = ja3_raw::method;
-      } else if (strcmp("JA3_RAW_GREASE", optarg) == 0) {
-        config.method = ja3_raw_grease::method;
-      } else if (strcmp("JA3_V2", optarg) == 0) {
-        config.method = ja3_v2::method;
-      } else if (strcmp("JA3_RAW_V2", optarg) == 0) {
-        config.method = ja3_raw_v2::method;
-      } else if (strcmp("JA3_RAW_GREASE_V2", optarg) == 0) {
-        config.method = ja3_raw_grease_v2::method;
-      } else if (strcmp("JAWS", optarg) == 0) {
-        config.method = jaws::method;
-      } else if (strcmp("JAWSV2", optarg) == 0) {
-        config.method = jawsv2::method;
-      } else {
+    case 'M': {
+      bool found = false;
+      for (auto const *m : METHODS) {
+        if (m->name == optarg) {
+          config.method = *m;
+          found         = true;
+          break;
+        }
+      }
+      if (!found) {
         Dbg(dbg_ctl, "Unexpected method: %s", optarg);
         return false;
       }
-      break;
+    } break;
     case 'm':
       if (strcmp("overwrite", optarg) == 0) {
         config.mode = Mode::OVERWRITE;
@@ -143,6 +184,9 @@ read_config_option(int argc, char const *argv[], PluginConfig &config)
         config.servernames.emplace(input.substr(0, pos));
         input.remove_prefix(pos == std::string_view::npos ? input.size() : pos + 1);
       }
+      break;
+    case 'l':
+      config.log_symbol = {optarg, strlen(optarg)};
       break;
     case 0:
     case -1:
@@ -395,6 +439,28 @@ TSPluginInit(int argc, char const **argv)
     }
   }
 
+  if (!config->log_symbol.empty()) {
+    std::string name  = "jax_fingerprint-";
+    name             += config->method.name;
+    TSLogFieldRegister(
+      name.c_str(), config->log_symbol, TS_LOG_TYPE_STRING,
+      [config](TSHttpTxn txnp, char *buf) -> int {
+        void *container;
+        if (config->method.type == Method::Type::CONNECTION_BASED) {
+          container = TSHttpSsnClientVConnGet(TSHttpTxnSsnGet(txnp));
+        } else {
+          container = txnp;
+        }
+        JAxContext *ctx = get_user_arg(container, *config);
+        if (ctx) {
+          return TSLogStringMarshal(buf, ctx->get_fingerprint());
+        } else {
+          return TSLogStringMarshal(buf, "-");
+        }
+      },
+      TSLogIntUnmarshal);
+  }
+
   if (reserve_user_arg(*config) == TS_ERROR) {
     TSError("[%s] Failed to reserve user arg index.", PLUGIN_NAME);
     return;
@@ -435,6 +501,12 @@ TSRemapNewInstance(int argc, char *argv[], void **ih, char * /* errbuf ATS_UNUSE
   if (!read_config_option(argc - 1, const_cast<const char **>(argv + 1), *config)) {
     delete config;
     Dbg(dbg_ctl, "Bad arguments");
+    return TS_ERROR;
+  }
+
+  if (!config->log_symbol.empty()) {
+    TSError("[%s] --log-field is not supported in remap.config. Use it in plugin.config instead.", PLUGIN_NAME);
+    delete config;
     return TS_ERROR;
   }
 

@@ -45,8 +45,8 @@ autest:
 
   ats:
     name: 'ts-chunked-h2-fc'
-    enable_tls: true
     process_config:
+      enable_tls: true
       enable_cache: false
 
     records_config:
@@ -81,12 +81,9 @@ autest:
 sessions:
 
 - protocol:
-  - name: http
-    version: 2
-  - name: tls
-    sni: www.example.com
-  - name: tcp
-  - name: ip
+    stack: http2
+    tls:
+      sni: www.example.com
   transactions:
 
   # A sizable chunked response. The body is large enough to exceed

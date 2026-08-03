@@ -106,26 +106,26 @@ Http3HeaderVIOAdaptor::_on_qpack_decode_complete()
 {
   // Currently trailer support for h3 is not implemented.
   constexpr static bool NON_TRAILER = false;
-  if (!HeaderValidator::is_h2_h3_header_valid(this->_header, http_hdr_type_get(this->_header.m_http) == HTTP_TYPE_RESPONSE,
+  if (!HeaderValidator::is_h2_h3_header_valid(this->_header, http_hdr_type_get(this->_header.m_http) == HTTPType::RESPONSE,
                                               NON_TRAILER)) {
     Dbg(dbg_ctl_http3, "Header is invalid");
     if (this->_txn != nullptr) {
-      this->_txn->log_pre_transaction_access(&this->_header, "http/3");
+      this->_txn->log_non_http_sm_access(&this->_header, "http/3");
     }
     return -1;
   }
   int res = this->_hvc.convert(this->_header, 3, 1);
   if (res != 0) {
-    Dbg(dbg_ctl_http3, "PARSE_RESULT_ERROR");
+    Dbg(dbg_ctl_http3, "ParseResult::ERROR");
     if (this->_txn != nullptr) {
-      this->_txn->log_pre_transaction_access(&this->_header, "http/3");
+      this->_txn->log_non_http_sm_access(&this->_header, "http/3");
     }
     return -1;
   }
 
   // FIXME: response header might be delayed from first response body because of callback from QPACK
   // Workaround fix for mixed response header and body
-  if (http_hdr_type_get(this->_header.m_http) == HTTP_TYPE_RESPONSE) {
+  if (http_hdr_type_get(this->_header.m_http) == HTTPType::RESPONSE) {
     return 0;
   }
 
@@ -139,7 +139,8 @@ Http3HeaderVIOAdaptor::_on_qpack_decode_complete()
   //   or
   // c). Add interface to HttpSM to handle HTTPHdr directly
   int            bufindex;
-  int            dumpoffset = 0;
+  int            dumpoffset    = 0;
+  int64_t        header_length = 0;
   int            done, tmp;
   IOBufferBlock *block;
   do {
@@ -150,14 +151,19 @@ Http3HeaderVIOAdaptor::_on_qpack_decode_complete()
       writer->add_block();
       block = writer->get_current_block();
     }
-    done        = this->_header.print(block->end(), block->write_avail(), &bufindex, &tmp);
-    dumpoffset += bufindex;
+    done           = this->_header.print(block->end(), block->write_avail(), &bufindex, &tmp);
+    dumpoffset    += bufindex;
+    header_length += bufindex;
     writer->fill(bufindex);
     if (!done) {
       writer->add_block();
     }
   } while (!done);
 
-  this->_is_complete = true;
+  this->_sink_vio->ndone += header_length;
+  this->_is_complete      = true;
+  if (auto *transaction = dynamic_cast<Http3Transaction *>(this->_txn); transaction != nullptr) {
+    transaction->on_header_decode_complete();
+  }
   return 1;
 }

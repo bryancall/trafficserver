@@ -24,6 +24,10 @@
 #pragma once
 
 #include <cassert>
+#include <string_view>
+
+using namespace std::literals;
+
 #include "tscore/Arena.h"
 #include "tscore/CryptoHash.h"
 #include "tscore/HTTPVersion.h"
@@ -34,176 +38,178 @@
 
 class Http2HeaderTable;
 
-enum HTTPStatus {
-  HTTP_STATUS_NONE = 0,
+enum class HTTPStatus {
+  NONE = 0,
 
-  HTTP_STATUS_CONTINUE           = 100,
-  HTTP_STATUS_SWITCHING_PROTOCOL = 101,
-  HTTP_STATUS_EARLY_HINTS        = 103,
+  CONTINUE           = 100,
+  SWITCHING_PROTOCOL = 101,
+  PROCESSING         = 102,
+  EARLY_HINTS        = 103,
 
-  HTTP_STATUS_OK                            = 200,
-  HTTP_STATUS_CREATED                       = 201,
-  HTTP_STATUS_ACCEPTED                      = 202,
-  HTTP_STATUS_NON_AUTHORITATIVE_INFORMATION = 203,
-  HTTP_STATUS_NO_CONTENT                    = 204,
-  HTTP_STATUS_RESET_CONTENT                 = 205,
-  HTTP_STATUS_PARTIAL_CONTENT               = 206,
+  OK                            = 200,
+  CREATED                       = 201,
+  ACCEPTED                      = 202,
+  NON_AUTHORITATIVE_INFORMATION = 203,
+  NO_CONTENT                    = 204,
+  RESET_CONTENT                 = 205,
+  PARTIAL_CONTENT               = 206,
 
-  HTTP_STATUS_MULTIPLE_CHOICES   = 300,
-  HTTP_STATUS_MOVED_PERMANENTLY  = 301,
-  HTTP_STATUS_MOVED_TEMPORARILY  = 302,
-  HTTP_STATUS_SEE_OTHER          = 303,
-  HTTP_STATUS_NOT_MODIFIED       = 304,
-  HTTP_STATUS_USE_PROXY          = 305,
-  HTTP_STATUS_TEMPORARY_REDIRECT = 307,
-  HTTP_STATUS_PERMANENT_REDIRECT = 308,
+  MULTIPLE_CHOICES   = 300,
+  MOVED_PERMANENTLY  = 301,
+  MOVED_TEMPORARILY  = 302,
+  SEE_OTHER          = 303,
+  NOT_MODIFIED       = 304,
+  USE_PROXY          = 305,
+  TEMPORARY_REDIRECT = 307,
+  PERMANENT_REDIRECT = 308,
 
-  HTTP_STATUS_BAD_REQUEST                   = 400,
-  HTTP_STATUS_UNAUTHORIZED                  = 401,
-  HTTP_STATUS_PAYMENT_REQUIRED              = 402,
-  HTTP_STATUS_FORBIDDEN                     = 403,
-  HTTP_STATUS_NOT_FOUND                     = 404,
-  HTTP_STATUS_METHOD_NOT_ALLOWED            = 405,
-  HTTP_STATUS_NOT_ACCEPTABLE                = 406,
-  HTTP_STATUS_PROXY_AUTHENTICATION_REQUIRED = 407,
-  HTTP_STATUS_REQUEST_TIMEOUT               = 408,
-  HTTP_STATUS_CONFLICT                      = 409,
-  HTTP_STATUS_GONE                          = 410,
-  HTTP_STATUS_LENGTH_REQUIRED               = 411,
-  HTTP_STATUS_PRECONDITION_FAILED           = 412,
-  HTTP_STATUS_REQUEST_ENTITY_TOO_LARGE      = 413,
-  HTTP_STATUS_REQUEST_URI_TOO_LONG          = 414,
-  HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE        = 415,
-  HTTP_STATUS_RANGE_NOT_SATISFIABLE         = 416,
-  HTTP_STATUS_TOO_EARLY                     = 425,
+  BAD_REQUEST                   = 400,
+  UNAUTHORIZED                  = 401,
+  PAYMENT_REQUIRED              = 402,
+  FORBIDDEN                     = 403,
+  NOT_FOUND                     = 404,
+  METHOD_NOT_ALLOWED            = 405,
+  NOT_ACCEPTABLE                = 406,
+  PROXY_AUTHENTICATION_REQUIRED = 407,
+  REQUEST_TIMEOUT               = 408,
+  CONFLICT                      = 409,
+  GONE                          = 410,
+  LENGTH_REQUIRED               = 411,
+  PRECONDITION_FAILED           = 412,
+  REQUEST_ENTITY_TOO_LARGE      = 413,
+  REQUEST_URI_TOO_LONG          = 414,
+  UNSUPPORTED_MEDIA_TYPE        = 415,
+  RANGE_NOT_SATISFIABLE         = 416,
+  TOO_EARLY                     = 425,
 
-  HTTP_STATUS_INTERNAL_SERVER_ERROR = 500,
-  HTTP_STATUS_NOT_IMPLEMENTED       = 501,
-  HTTP_STATUS_BAD_GATEWAY           = 502,
-  HTTP_STATUS_SERVICE_UNAVAILABLE   = 503,
-  HTTP_STATUS_GATEWAY_TIMEOUT       = 504,
-  HTTP_STATUS_HTTPVER_NOT_SUPPORTED = 505
+  INTERNAL_SERVER_ERROR = 500,
+  NOT_IMPLEMENTED       = 501,
+  BAD_GATEWAY           = 502,
+  SERVICE_UNAVAILABLE   = 503,
+  GATEWAY_TIMEOUT       = 504,
+  HTTPVER_NOT_SUPPORTED = 505
 };
 
-enum HTTPKeepAlive {
-  HTTP_KEEPALIVE_UNDEFINED = 0,
-  HTTP_NO_KEEPALIVE,
-  HTTP_KEEPALIVE,
+enum class HTTPKeepAlive {
+  UNDEFINED = 0,
+  NO_KEEPALIVE,
+  KEEPALIVE,
 };
 
-enum HTTPWarningCode {
-  HTTP_WARNING_CODE_NONE = 0,
+enum class HTTPWarningCode {
+  NONE = 0,
 
-  HTTP_WARNING_CODE_RESPONSE_STALE         = 110,
-  HTTP_WARNING_CODE_REVALIDATION_FAILED    = 111,
-  HTTP_WARNING_CODE_DISCONNECTED_OPERATION = 112,
-  HTTP_WARNING_CODE_HERUISTIC_EXPIRATION   = 113,
-  HTTP_WARNING_CODE_TRANSFORMATION_APPLIED = 114,
-  HTTP_WARNING_CODE_MISC_WARNING           = 199
+  RESPONSE_STALE         = 110,
+  REVALIDATION_FAILED    = 111,
+  DISCONNECTED_OPERATION = 112,
+  HERUISTIC_EXPIRATION   = 113,
+  TRANSFORMATION_APPLIED = 114,
+  MISC_WARNING           = 199
 };
 
 /* squid log codes
    There is code (e.g. logstats) that depends on these errors coming at the end of this enum */
-enum SquidLogCode {
-  SQUID_LOG_EMPTY                     = '0',
-  SQUID_LOG_TCP_HIT                   = '1',
-  SQUID_LOG_TCP_DISK_HIT              = '2',
-  SQUID_LOG_TCP_MEM_HIT               = '.', // Don't want to change others codes
-  SQUID_LOG_TCP_MISS                  = '3',
-  SQUID_LOG_TCP_EXPIRED_MISS          = '4',
-  SQUID_LOG_TCP_REFRESH_HIT           = '5',
-  SQUID_LOG_TCP_REF_FAIL_HIT          = '6',
-  SQUID_LOG_TCP_REFRESH_MISS          = '7',
-  SQUID_LOG_TCP_CLIENT_REFRESH        = '8',
-  SQUID_LOG_TCP_IMS_HIT               = '9',
-  SQUID_LOG_TCP_IMS_MISS              = 'a',
-  SQUID_LOG_TCP_SWAPFAIL              = 'b',
-  SQUID_LOG_TCP_DENIED                = 'c',
-  SQUID_LOG_TCP_WEBFETCH_MISS         = 'd',
-  SQUID_LOG_TCP_FUTURE_2              = 'f',
-  SQUID_LOG_TCP_HIT_REDIRECT          = '[', // standard redirect
-  SQUID_LOG_TCP_MISS_REDIRECT         = ']', // standard redirect
-  SQUID_LOG_TCP_HIT_X_REDIRECT        = '<', // extended redirect
-  SQUID_LOG_TCP_MISS_X_REDIRECT       = '>', // extended redirect
-  SQUID_LOG_UDP_HIT                   = 'g',
-  SQUID_LOG_UDP_WEAK_HIT              = 'h',
-  SQUID_LOG_UDP_HIT_OBJ               = 'i',
-  SQUID_LOG_UDP_MISS                  = 'j',
-  SQUID_LOG_UDP_DENIED                = 'k',
-  SQUID_LOG_UDP_INVALID               = 'l',
-  SQUID_LOG_UDP_RELOADING             = 'm',
-  SQUID_LOG_UDP_FUTURE_1              = 'n',
-  SQUID_LOG_UDP_FUTURE_2              = 'o',
-  SQUID_LOG_ERR_READ_TIMEOUT          = 'p',
-  SQUID_LOG_ERR_LIFETIME_EXP          = 'q',
-  SQUID_LOG_ERR_POST_ENTITY_TOO_LARGE = 'L',
-  SQUID_LOG_ERR_NO_CLIENTS_BIG_OBJ    = 'r',
-  SQUID_LOG_ERR_READ_ERROR            = 's',
-  SQUID_LOG_ERR_CLIENT_ABORT          = 't', // Client side abort logging
-  SQUID_LOG_ERR_CONNECT_FAIL          = 'u',
-  SQUID_LOG_ERR_INVALID_REQ           = 'v',
-  SQUID_LOG_ERR_UNSUP_REQ             = 'w',
-  SQUID_LOG_ERR_INVALID_URL           = 'x',
-  SQUID_LOG_ERR_NO_FDS                = 'y',
-  SQUID_LOG_ERR_DNS_FAIL              = 'z',
-  SQUID_LOG_ERR_NOT_IMPLEMENTED       = 'A',
-  SQUID_LOG_ERR_CANNOT_FETCH          = 'B',
-  SQUID_LOG_ERR_NO_RELAY              = 'C',
-  SQUID_LOG_ERR_DISK_IO               = 'D',
-  SQUID_LOG_ERR_ZERO_SIZE_OBJECT      = 'E',
-  SQUID_LOG_TCP_CF_HIT                = 'F', // Collapsed forwarding HIT also known as Read while write hit
-  SQUID_LOG_ERR_PROXY_DENIED          = 'G',
-  SQUID_LOG_ERR_WEBFETCH_DETECTED     = 'H',
-  SQUID_LOG_ERR_FUTURE_1              = 'I',
-  SQUID_LOG_ERR_CLIENT_READ_ERROR     = 'J', // Client side abort logging
-  SQUID_LOG_ERR_LOOP_DETECTED         = 'K', // Loop or cycle detected, request came back to this server
-  SQUID_LOG_ERR_UNKNOWN               = 'Z'
+enum class SquidLogCode {
+  EMPTY                     = '0',
+  TCP_HIT                   = '1',
+  TCP_DISK_HIT              = '2',
+  TCP_MEM_HIT               = '.', // Don't want to change others codes
+  TCP_MISS                  = '3',
+  TCP_EXPIRED_MISS          = '4',
+  TCP_REFRESH_HIT           = '5',
+  TCP_REF_FAIL_HIT          = '6',
+  TCP_REFRESH_MISS          = '7',
+  TCP_CLIENT_REFRESH        = '8',
+  TCP_IMS_HIT               = '9',
+  TCP_IMS_MISS              = 'a',
+  TCP_SWAPFAIL              = 'b',
+  TCP_DENIED                = 'c',
+  TCP_WEBFETCH_MISS         = 'd',
+  TCP_FUTURE_2              = 'f',
+  TCP_HIT_REDIRECT          = '[', // standard redirect
+  TCP_MISS_REDIRECT         = ']', // standard redirect
+  TCP_HIT_X_REDIRECT        = '<', // extended redirect
+  TCP_MISS_X_REDIRECT       = '>', // extended redirect
+  UDP_HIT                   = 'g',
+  UDP_WEAK_HIT              = 'h',
+  UDP_HIT_OBJ               = 'i',
+  UDP_MISS                  = 'j',
+  UDP_DENIED                = 'k',
+  UDP_INVALID               = 'l',
+  UDP_RELOADING             = 'm',
+  UDP_FUTURE_1              = 'n',
+  UDP_FUTURE_2              = 'o',
+  ERR_READ_TIMEOUT          = 'p',
+  ERR_LIFETIME_EXP          = 'q',
+  ERR_POST_ENTITY_TOO_LARGE = 'L',
+  ERR_NO_CLIENTS_BIG_OBJ    = 'r',
+  ERR_READ_ERROR            = 's',
+  ERR_CLIENT_ABORT          = 't', // Client side abort logging
+  ERR_CONNECT_FAIL          = 'u',
+  ERR_INVALID_REQ           = 'v',
+  ERR_UNSUP_REQ             = 'w',
+  ERR_INVALID_URL           = 'x',
+  ERR_NO_FDS                = 'y',
+  ERR_DNS_FAIL              = 'z',
+  ERR_NOT_IMPLEMENTED       = 'A',
+  ERR_CANNOT_FETCH          = 'B',
+  ERR_NO_RELAY              = 'C',
+  ERR_DISK_IO               = 'D',
+  ERR_ZERO_SIZE_OBJECT      = 'E',
+  TCP_CF_HIT                = 'F', // Collapsed forwarding HIT also known as Read while write hit
+  ERR_PROXY_DENIED          = 'G',
+  ERR_WEBFETCH_DETECTED     = 'H',
+  ERR_FUTURE_1              = 'I',
+  ERR_CLIENT_READ_ERROR     = 'J', // Client side abort logging
+  ERR_LOOP_DETECTED         = 'K', // Loop or cycle detected, request came back to this server
+  ERR_TUN_ACTIVE_TIMEOUT    = 'T', // Tunnel (CONNECT) active timeout
+  ERR_UNKNOWN               = 'Z'
 };
 
 // squid log subcodes
-enum SquidSubcode {
-  SQUID_SUBCODE_EMPTY                     = '0',
-  SQUID_SUBCODE_NUM_REDIRECTIONS_EXCEEDED = '1',
+enum class SquidSubcode {
+  EMPTY                     = '0',
+  NUM_REDIRECTIONS_EXCEEDED = '1',
 };
 
 /* squid hierarchy codes */
-enum SquidHierarchyCode {
-  SQUID_HIER_EMPTY                           = '0',
-  SQUID_HIER_NONE                            = '1',
-  SQUID_HIER_DIRECT                          = '2',
-  SQUID_HIER_SIBLING_HIT                     = '3',
-  SQUID_HIER_PARENT_HIT                      = '4',
-  SQUID_HIER_DEFAULT_PARENT                  = '5',
-  SQUID_HIER_SINGLE_PARENT                   = '6',
-  SQUID_HIER_FIRST_UP_PARENT                 = '7',
-  SQUID_HIER_NO_PARENT_DIRECT                = '8',
-  SQUID_HIER_FIRST_PARENT_MISS               = '9',
-  SQUID_HIER_LOCAL_IP_DIRECT                 = 'a',
-  SQUID_HIER_FIREWALL_IP_DIRECT              = 'b',
-  SQUID_HIER_NO_DIRECT_FAIL                  = 'c',
-  SQUID_HIER_SOURCE_FASTEST                  = 'd',
-  SQUID_HIER_SIBLING_UDP_HIT_OBJ             = 'e',
-  SQUID_HIER_PARENT_UDP_HIT_OBJ              = 'f',
-  SQUID_HIER_PASSTHROUGH_PARENT              = 'g',
-  SQUID_HIER_SSL_PARENT_MISS                 = 'h',
-  SQUID_HIER_INVALID_CODE                    = 'i',
-  SQUID_HIER_TIMEOUT_DIRECT                  = 'j',
-  SQUID_HIER_TIMEOUT_SIBLING_HIT             = 'k',
-  SQUID_HIER_TIMEOUT_PARENT_HIT              = 'l',
-  SQUID_HIER_TIMEOUT_DEFAULT_PARENT          = 'm',
-  SQUID_HIER_TIMEOUT_SINGLE_PARENT           = 'n',
-  SQUID_HIER_TIMEOUT_FIRST_UP_PARENT         = 'o',
-  SQUID_HIER_TIMEOUT_NO_PARENT_DIRECT        = 'p',
-  SQUID_HIER_TIMEOUT_FIRST_PARENT_MISS       = 'q',
-  SQUID_HIER_TIMEOUT_LOCAL_IP_DIRECT         = 'r',
-  SQUID_HIER_TIMEOUT_FIREWALL_IP_DIRECT      = 's',
-  SQUID_HIER_TIMEOUT_NO_DIRECT_FAIL          = 't',
-  SQUID_HIER_TIMEOUT_SOURCE_FASTEST          = 'u',
-  SQUID_HIER_TIMEOUT_SIBLING_UDP_HIT_OBJ     = 'v',
-  SQUID_HIER_TIMEOUT_PARENT_UDP_HIT_OBJ      = 'w',
-  SQUID_HIER_TIMEOUT_PASSTHROUGH_PARENT      = 'x',
-  SQUID_HIER_TIMEOUT_TIMEOUT_SSL_PARENT_MISS = 'y',
-  SQUID_HIER_INVALID_ASSIGNED_CODE           = 'z'
+enum class SquidHierarchyCode {
+  EMPTY                           = '0',
+  NONE                            = '1',
+  DIRECT                          = '2',
+  SIBLING_HIT                     = '3',
+  PARENT_HIT                      = '4',
+  DEFAULT_PARENT                  = '5',
+  SINGLE_PARENT                   = '6',
+  FIRST_UP_PARENT                 = '7',
+  NO_PARENT_DIRECT                = '8',
+  FIRST_PARENT_MISS               = '9',
+  LOCAL_IP_DIRECT                 = 'a',
+  FIREWALL_IP_DIRECT              = 'b',
+  NO_DIRECT_FAIL                  = 'c',
+  SOURCE_FASTEST                  = 'd',
+  SIBLING_UDP_HIT_OBJ             = 'e',
+  PARENT_UDP_HIT_OBJ              = 'f',
+  PASSTHROUGH_PARENT              = 'g',
+  SSL_PARENT_MISS                 = 'h',
+  INVALID_CODE                    = 'i',
+  TIMEOUT_DIRECT                  = 'j',
+  TIMEOUT_SIBLING_HIT             = 'k',
+  TIMEOUT_PARENT_HIT              = 'l',
+  TIMEOUT_DEFAULT_PARENT          = 'm',
+  TIMEOUT_SINGLE_PARENT           = 'n',
+  TIMEOUT_FIRST_UP_PARENT         = 'o',
+  TIMEOUT_NO_PARENT_DIRECT        = 'p',
+  TIMEOUT_FIRST_PARENT_MISS       = 'q',
+  TIMEOUT_LOCAL_IP_DIRECT         = 'r',
+  TIMEOUT_FIREWALL_IP_DIRECT      = 's',
+  TIMEOUT_NO_DIRECT_FAIL          = 't',
+  TIMEOUT_SOURCE_FASTEST          = 'u',
+  TIMEOUT_SIBLING_UDP_HIT_OBJ     = 'v',
+  TIMEOUT_PARENT_UDP_HIT_OBJ      = 'w',
+  TIMEOUT_PASSTHROUGH_PARENT      = 'x',
+  TIMEOUT_TIMEOUT_SSL_PARENT_MISS = 'y',
+  INVALID_ASSIGNED_CODE           = 'z'
 };
 
 /* squid hit/miss codes */
@@ -244,10 +250,10 @@ constexpr std::string_view PSEUDO_HEADER_PATH      = ":path";
 constexpr std::string_view PSEUDO_HEADER_METHOD    = ":method";
 constexpr std::string_view PSEUDO_HEADER_STATUS    = ":status";
 
-enum HTTPType {
-  HTTP_TYPE_UNKNOWN,
-  HTTP_TYPE_REQUEST,
-  HTTP_TYPE_RESPONSE,
+enum class HTTPType {
+  UNKNOWN,
+  REQUEST,
+  RESPONSE,
 };
 
 struct HTTPHdrImpl : public HdrHeapObjImpl {
@@ -333,16 +339,16 @@ struct HTTPParser {
   MIMEParser m_mime_parser;
 };
 
-extern const char *HTTP_METHOD_CONNECT;
-extern const char *HTTP_METHOD_DELETE;
-extern const char *HTTP_METHOD_GET;
-extern const char *HTTP_METHOD_HEAD;
-extern const char *HTTP_METHOD_OPTIONS;
-extern const char *HTTP_METHOD_POST;
-extern const char *HTTP_METHOD_PURGE;
-extern const char *HTTP_METHOD_PUT;
-extern const char *HTTP_METHOD_TRACE;
-extern const char *HTTP_METHOD_PUSH;
+extern c_str_view HTTP_METHOD_CONNECT;
+extern c_str_view HTTP_METHOD_DELETE;
+extern c_str_view HTTP_METHOD_GET;
+extern c_str_view HTTP_METHOD_HEAD;
+extern c_str_view HTTP_METHOD_OPTIONS;
+extern c_str_view HTTP_METHOD_POST;
+extern c_str_view HTTP_METHOD_PURGE;
+extern c_str_view HTTP_METHOD_PUT;
+extern c_str_view HTTP_METHOD_TRACE;
+extern c_str_view HTTP_METHOD_PUSH;
 
 extern int HTTP_WKSIDX_CONNECT;
 extern int HTTP_WKSIDX_DELETE;
@@ -356,66 +362,31 @@ extern int HTTP_WKSIDX_TRACE;
 extern int HTTP_WKSIDX_PUSH;
 extern int HTTP_WKSIDX_METHODS_CNT;
 
-extern int HTTP_LEN_CONNECT;
-extern int HTTP_LEN_DELETE;
-extern int HTTP_LEN_GET;
-extern int HTTP_LEN_HEAD;
-extern int HTTP_LEN_OPTIONS;
-extern int HTTP_LEN_POST;
-extern int HTTP_LEN_PURGE;
-extern int HTTP_LEN_PUT;
-extern int HTTP_LEN_TRACE;
-extern int HTTP_LEN_PUSH;
-
-extern const char *HTTP_VALUE_BYTES;
-extern const char *HTTP_VALUE_CHUNKED;
-extern const char *HTTP_VALUE_CLOSE;
-extern const char *HTTP_VALUE_COMPRESS;
-extern const char *HTTP_VALUE_DEFLATE;
-extern const char *HTTP_VALUE_GZIP;
-extern const char *HTTP_VALUE_BROTLI;
-extern const char *HTTP_VALUE_IDENTITY;
-extern const char *HTTP_VALUE_KEEP_ALIVE;
-extern const char *HTTP_VALUE_MAX_AGE;
-extern const char *HTTP_VALUE_MAX_STALE;
-extern const char *HTTP_VALUE_MIN_FRESH;
-extern const char *HTTP_VALUE_MUST_REVALIDATE;
-extern const char *HTTP_VALUE_NONE;
-extern const char *HTTP_VALUE_NO_CACHE;
-extern const char *HTTP_VALUE_NO_STORE;
-extern const char *HTTP_VALUE_NO_TRANSFORM;
-extern const char *HTTP_VALUE_ONLY_IF_CACHED;
-extern const char *HTTP_VALUE_PRIVATE;
-extern const char *HTTP_VALUE_PROXY_REVALIDATE;
-extern const char *HTTP_VALUE_PUBLIC;
-extern const char *HTTP_VALUE_S_MAXAGE;
-extern const char *HTTP_VALUE_NEED_REVALIDATE_ONCE;
-extern const char *HTTP_VALUE_100_CONTINUE;
-
-extern int HTTP_LEN_BYTES;
-extern int HTTP_LEN_CHUNKED;
-extern int HTTP_LEN_CLOSE;
-extern int HTTP_LEN_COMPRESS;
-extern int HTTP_LEN_DEFLATE;
-extern int HTTP_LEN_GZIP;
-extern int HTTP_LEN_BROTLI;
-extern int HTTP_LEN_IDENTITY;
-extern int HTTP_LEN_KEEP_ALIVE;
-extern int HTTP_LEN_MAX_AGE;
-extern int HTTP_LEN_MAX_STALE;
-extern int HTTP_LEN_MIN_FRESH;
-extern int HTTP_LEN_MUST_REVALIDATE;
-extern int HTTP_LEN_NONE;
-extern int HTTP_LEN_NO_CACHE;
-extern int HTTP_LEN_NO_STORE;
-extern int HTTP_LEN_NO_TRANSFORM;
-extern int HTTP_LEN_ONLY_IF_CACHED;
-extern int HTTP_LEN_PRIVATE;
-extern int HTTP_LEN_PROXY_REVALIDATE;
-extern int HTTP_LEN_PUBLIC;
-extern int HTTP_LEN_S_MAXAGE;
-extern int HTTP_LEN_NEED_REVALIDATE_ONCE;
-extern int HTTP_LEN_100_CONTINUE;
+extern c_str_view HTTP_VALUE_BYTES;
+extern c_str_view HTTP_VALUE_CHUNKED;
+extern c_str_view HTTP_VALUE_CLOSE;
+extern c_str_view HTTP_VALUE_COMPRESS;
+extern c_str_view HTTP_VALUE_DEFLATE;
+extern c_str_view HTTP_VALUE_GZIP;
+extern c_str_view HTTP_VALUE_BROTLI;
+extern c_str_view HTTP_VALUE_ZSTD;
+extern c_str_view HTTP_VALUE_IDENTITY;
+extern c_str_view HTTP_VALUE_KEEP_ALIVE;
+extern c_str_view HTTP_VALUE_MAX_AGE;
+extern c_str_view HTTP_VALUE_MAX_STALE;
+extern c_str_view HTTP_VALUE_MIN_FRESH;
+extern c_str_view HTTP_VALUE_MUST_REVALIDATE;
+extern c_str_view HTTP_VALUE_NONE;
+extern c_str_view HTTP_VALUE_NO_CACHE;
+extern c_str_view HTTP_VALUE_NO_STORE;
+extern c_str_view HTTP_VALUE_NO_TRANSFORM;
+extern c_str_view HTTP_VALUE_ONLY_IF_CACHED;
+extern c_str_view HTTP_VALUE_PRIVATE;
+extern c_str_view HTTP_VALUE_PROXY_REVALIDATE;
+extern c_str_view HTTP_VALUE_PUBLIC;
+extern c_str_view HTTP_VALUE_S_MAXAGE;
+extern c_str_view HTTP_VALUE_NEED_REVALIDATE_ONCE;
+extern c_str_view HTTP_VALUE_100_CONTINUE;
 
 /* Private */
 void http_hdr_adjust(HTTPHdrImpl *hdrp, int32_t offset, int32_t length, int32_t delta);
@@ -434,17 +405,16 @@ void http_hdr_describe(HdrHeapObjImpl *obj, bool recurse = true);
 
 bool http_hdr_version_set(HTTPHdrImpl *hh, const HTTPVersion &ver);
 
-const char *http_hdr_method_get(HTTPHdrImpl *hh, int *length);
-void        http_hdr_method_set(HdrHeap *heap, HTTPHdrImpl *hh, const char *method, int16_t method_wks_idx, int method_length,
-                                bool must_copy);
+std::string_view http_hdr_method_get(HTTPHdrImpl *hh);
+void http_hdr_method_set(HdrHeap *heap, HTTPHdrImpl *hh, std::string_view method, int16_t method_wks_idx, bool must_copy);
 
 void http_hdr_url_set(HdrHeap *heap, HTTPHdrImpl *hh, URLImpl *url);
 
 // HTTPStatus             http_hdr_status_get (HTTPHdrImpl *hh);
-void        http_hdr_status_set(HTTPHdrImpl *hh, HTTPStatus status);
-const char *http_hdr_reason_get(HTTPHdrImpl *hh, int *length);
-void        http_hdr_reason_set(HdrHeap *heap, HTTPHdrImpl *hh, const char *value, int length, bool must_copy);
-const char *http_hdr_reason_lookup(unsigned status);
+void             http_hdr_status_set(HTTPHdrImpl *hh, HTTPStatus status);
+std::string_view http_hdr_reason_get(HTTPHdrImpl *hh);
+void             http_hdr_reason_set(HdrHeap *heap, HTTPHdrImpl *hh, std::string_view value, bool must_copy);
+const char      *http_hdr_reason_lookup(HTTPStatus status);
 
 void        http_parser_init(HTTPParser *parser);
 void        http_parser_clear(HTTPParser *parser);
@@ -452,7 +422,15 @@ ParseResult http_parser_parse_req(HTTPParser *parser, HdrHeap *heap, HTTPHdrImpl
                                   bool must_copy_strings, bool eof, int strict_uri_parsing, size_t max_request_line_size,
                                   size_t max_hdr_field_size);
 ParseResult validate_hdr_request_target(int method_wks_idx, URLImpl *url);
+
+// This calls http_parse_host_header internally to parse the Host field value
+// when present, so it enforces the same syntax rules and also validates the
+// port number when specified.
 ParseResult validate_hdr_host(HTTPHdrImpl *hh);
+
+// This parses and validates the Host field value.
+bool http_parse_host_header(std::string_view value, std::string_view &host, int &port, bool &has_port);
+
 ParseResult validate_hdr_content_length(HdrHeap *heap, HTTPHdrImpl *hh);
 ParseResult http_parser_parse_resp(HTTPParser *parser, HdrHeap *heap, HTTPHdrImpl *hh, const char **start, const char *end,
                                    bool must_copy_strings, bool eof);
@@ -475,13 +453,22 @@ bool is_http1_hdr_version_supported(const HTTPVersion &http_version);
 
 class IOBufferReader;
 
+/** HTTP Header class.
+ *
+ * @warning Changing the size of this class (adding/removing fields) will change
+ * the on-disk cache format and cause cache incompatibility. The HTTPCacheAlt
+ * structure contains embedded HTTPHdr objects, and the cache marshalling code
+ * uses sizeof(HTTPCacheAlt) to read/write cache entries. Any size change will
+ * cause "vector inconsistency" errors when reading cache entries written by a
+ * different version.
+ */
 class HTTPHdr : public MIMEHdr
 {
 public:
   HTTPHdrImpl       *m_http = nullptr;
   mutable URL        m_url_cached;
   mutable MIMEField *m_host_mime             = nullptr;
-  mutable int        m_host_length           = 0;     ///< Length of hostname.
+  mutable int        m_host_length           = 0;     ///< Length of hostname (parsed, excludes port).
   mutable int        m_port                  = 0;     ///< Target port.
   mutable bool       m_target_cached         = false; ///< Whether host name and port are cached.
   mutable bool       m_target_in_url         = false; ///< Whether host name and port are in the URL.
@@ -512,6 +499,23 @@ public:
 
   int print(char *buf, int bufsize, int *bufindex, int *dumpoffset) const;
 
+  /** Returns the serialized byte length of the HTTP header.
+   *
+   * The count includes the request-line (for requests) or status-line (for
+   * responses), all header fields, and the terminating blank line. The message
+   * body is not included.
+   *
+   * @note Internal fields whose names begin with @c '@' are counted here even
+   *       though @c print() omits them from its output, so this length may
+   *       exceed the number of bytes @c print() actually writes.
+   *
+   * @return Serialized byte length of the header.
+   *
+   * @pre The header must be initialized.
+   *
+   * @par Thread Safety
+   *   Not thread-safe.
+   */
   int length_get() const;
 
   HTTPType type_get() const;
@@ -519,9 +523,9 @@ public:
   HTTPVersion version_get() const;
   void        version_set(HTTPVersion version);
 
-  const char *method_get(int *length);
-  int         method_get_wksidx() const;
-  void        method_set(const char *value, int length);
+  std::string_view method_get();
+  int              method_get_wksidx() const;
+  void             method_set(std::string_view value);
 
   URL *url_create(URL *url);
 
@@ -564,31 +568,28 @@ public:
 
   /** Get the URL path.
       This is a reference, not allocated.
-      @return A pointer to the path or @c NULL if there is no valid URL.
+      @return A string_view to the path or an empty string_view if there is no valid URL.
   */
-  const char *path_get(int *length ///< Storage for path length.
-  );
+  std::string_view path_get();
 
   /** Get the URL query.
       This is a reference, not allocated.
-      @return A pointer to the query or @c NULL if there is no valid URL.
+      @return A string_view to the query or an empty string_view if there is no valid URL.
   */
-  const char *query_get(int *length ///< Storage for query length.
-  );
+  std::string_view query_get();
 
   /** Get the URL fragment.
       This is a reference, not allocated.
-      @return A pointer to the fragment or @c NULL if there is no valid URL.
+      @return A string_view to the fragment or an empty string_view if there is no valid URL.
   */
-  const char *fragment_get(int *length ///< Storage for fragment length.
-  );
+  std::string_view fragment_get();
 
   /** Get the target host name.
       The length is returned in @a length if non-NULL.
       @note The results are cached so this is fast after the first call.
-      @return A pointer to the host name.
+      @return A string_view to the host name.
   */
-  const char *host_get(int *length = nullptr) const;
+  std::string_view host_get() const;
 
   /** Get the target port.
       If the target port is not found then it is adjusted to the
@@ -600,12 +601,11 @@ public:
 
   /** Get the URL scheme.
       This is a reference, not allocated.
-      @return A pointer to the scheme or @c NULL if there is no valid URL.
+      @return A string_view to the scheme or an empty string_view if there is no valid URL.
   */
-  const char *scheme_get(int *length ///< Storage for path length.
-  );
-  void        url_set(URL *url);
-  void        url_set(const char *str, int length);
+  std::string_view scheme_get();
+  void             url_set(URL *url);
+  void             url_set(std::string_view value);
 
   /// Check location of target host.
   /// @return @c true if the host was in the URL, @c false otherwise.
@@ -630,16 +630,76 @@ public:
   HTTPStatus status_get() const;
   void       status_set(HTTPStatus status);
 
-  const char *reason_get(int *length);
-  void        reason_set(const char *value, int length);
+  std::string_view reason_get();
+  void             reason_set(std::string_view value);
 
   void mark_early_data(bool flag = true) const;
   bool is_early_data() const;
 
+  /** Parse an HTTP/1.x request header incrementally from a raw buffer.
+   *
+   * Parses input data into the header's request fields. Call repeatedly with the same @p parser
+   * until a result other than @c ParseResult::CONT is returned. When @c ParseResult::DONE is
+   * returned, the request method, URL, version, and header fields are set on this header.
+   *
+   * @param[in,out] parser                Parser state. Must be the same object on each call for a given message.
+   * @param[in,out] start                 On entry, points to the first unparsed byte; on return,
+   *                                       advanced past all consumed bytes.
+   * @param[in]     end                   One past the last available byte of input.
+   * @param[in]     eof                   @c true if no more data will follow @p end.
+   * @param[in]     strict_uri_parsing    URI compliance level: @c 0 performs no compliance check; @c 1 rejects
+   *                                       the URI unless every character is a valid RFC 3986 URI character; @c 2
+   *                                       is more permissive, rejecting the URI only if it contains whitespace or
+   *                                       non-printable characters. Other values behave like @c 0.
+   * @param[in]     max_request_line_size Maximum byte length of the request line; exceeding it returns
+   *                                       @c ParseResult::ERROR.
+   * @param[in]     max_hdr_field_size    Maximum byte length of a single header field; exceeding it
+   *                                       returns @c ParseResult::ERROR.
+   *
+   * @return @c ParseResult::DONE if a complete valid request header has been parsed;
+   *         @c ParseResult::CONT if more data is required;
+   *         @c ParseResult::ERROR on a protocol error or exceeded limit.
+   *
+   * @pre The header must be initialized with @c HTTPType::REQUEST polarity.
+   *
+   * @par Thread Safety
+   *   Not thread-safe.
+   */
   ParseResult parse_req(HTTPParser *parser, const char **start, const char *end, bool eof, int strict_uri_parsing = 0,
                         size_t max_request_line_size = UINT16_MAX, size_t max_hdr_field_size = 131070);
   ParseResult parse_resp(HTTPParser *parser, const char **start, const char *end, bool eof);
 
+  /** Parse an HTTP/1.x request header incrementally from an @c IOBufferReader.
+   *
+   * Reads and consumes data from @p r, parsing it into the header's request fields. Call
+   * repeatedly with the same @p parser until a result other than @c ParseResult::CONT is
+   * returned. When @c ParseResult::DONE is returned, the request method, URL, version, and
+   * header fields are set on this header.
+   *
+   * @param[in,out] parser                Parser state. Must be the same object on each call for a given message.
+   * @param[in,out] r                     Source of input data; bytes consumed by the parser are removed from
+   *                                       the reader.
+   * @param[out]    bytes_used            Must be non-null; set to the number of bytes consumed from @p r.
+   * @param[in]     eof                   @c true if no more data will be provided after what is currently
+   *                                       available on @p r.
+   * @param[in]     strict_uri_parsing    URI compliance level: @c 0 performs no compliance check; @c 1 rejects
+   *                                       the URI unless every character is a valid RFC 3986 URI character; @c 2
+   *                                       is more permissive, rejecting the URI only if it contains whitespace or
+   *                                       non-printable characters. Other values behave like @c 0.
+   * @param[in]     max_request_line_size Maximum byte length of the request line; exceeding it returns
+   *                                       @c ParseResult::ERROR.
+   * @param[in]     max_hdr_field_size    Maximum byte length of a single header field; exceeding it
+   *                                       returns @c ParseResult::ERROR.
+   *
+   * @return @c ParseResult::DONE if a complete valid request header has been parsed;
+   *         @c ParseResult::CONT if more data is required;
+   *         @c ParseResult::ERROR on a protocol error or exceeded limit.
+   *
+   * @pre The header must be initialized with @c HTTPType::REQUEST polarity.
+   *
+   * @par Thread Safety
+   *   Not thread-safe.
+   */
   ParseResult parse_req(HTTPParser *parser, IOBufferReader *r, int *bytes_used, bool eof, int strict_uri_parsing = 0,
                         size_t max_request_line_size = UINT16_MAX, size_t max_hdr_field_size = UINT16_MAX);
   ParseResult parse_resp(HTTPParser *parser, IOBufferReader *r, int *bytes_used, bool eof);
@@ -727,7 +787,7 @@ HTTPHdr::_reset_local_fields()
 inline void
 HTTPHdr::_reset_local_state()
 {
-  if (m_http && m_http->m_polarity == HTTP_TYPE_REQUEST) {
+  if (m_http && m_http->m_polarity == HTTPType::REQUEST) {
     m_url_cached.clear();
   }
   _reset_local_fields();
@@ -784,7 +844,7 @@ HTTPHdr::copy_shallow(const HTTPHdr *hdr)
   m_http = hdr->m_http;
   m_mime = hdr->m_mime;
 
-  if (hdr->type_get() == HTTP_TYPE_REQUEST && m_url_cached.valid())
+  if (hdr->type_get() == HTTPType::REQUEST && m_url_cached.valid())
     m_url_cached.copy_shallow(&hdr->m_url_cached);
 }
 
@@ -837,21 +897,17 @@ HTTPHdr::_test_and_fill_target_cache() const
 /*-------------------------------------------------------------------------
   -------------------------------------------------------------------------*/
 
-inline const char *
-HTTPHdr::host_get(int *length) const
+inline std::string_view
+HTTPHdr::host_get() const
 {
   this->_test_and_fill_target_cache();
   if (m_target_in_url) {
-    return url_get()->host_get(length);
+    return url_get()->host_get();
   } else if (m_host_mime) {
-    if (length)
-      *length = m_host_length;
-    return m_host_mime->m_ptr_value;
+    return std::string_view{m_host_mime->m_ptr_value, static_cast<std::string_view::size_type>(m_host_length)};
   }
 
-  if (length)
-    *length = 0;
-  return nullptr;
+  return std::string_view{};
 }
 
 /*-------------------------------------------------------------------------
@@ -927,35 +983,35 @@ HTTPHdr::version_get() const
 inline static HTTPKeepAlive
 is_header_keep_alive(const HTTPVersion &http_version, const MIMEField *con_hdr)
 {
-  enum {
-    CON_TOKEN_NONE = 0,
-    CON_TOKEN_KEEP_ALIVE,
-    CON_TOKEN_CLOSE,
+  enum class ConToken {
+    NONE = 0,
+    KEEP_ALIVE,
+    CLOSE,
   };
 
-  int           con_token  = CON_TOKEN_NONE;
-  HTTPKeepAlive keep_alive = HTTP_NO_KEEPALIVE;
+  auto          con_token  = ConToken::NONE;
+  HTTPKeepAlive keep_alive = HTTPKeepAlive::NO_KEEPALIVE;
   //    *unknown_tokens = false;
 
   if (con_hdr) {
-    if (con_hdr->value_get_index("keep-alive", 10) >= 0)
-      con_token = CON_TOKEN_KEEP_ALIVE;
-    else if (con_hdr->value_get_index("close", 5) >= 0)
-      con_token = CON_TOKEN_CLOSE;
+    if (con_hdr->value_get_index("keep-alive"sv) >= 0)
+      con_token = ConToken::KEEP_ALIVE;
+    else if (con_hdr->value_get_index("close"sv) >= 0)
+      con_token = ConToken::CLOSE;
   }
 
   if (HTTP_1_0 == http_version) {
-    keep_alive = (con_token == CON_TOKEN_KEEP_ALIVE) ? (HTTP_KEEPALIVE) : (HTTP_NO_KEEPALIVE);
+    keep_alive = (con_token == ConToken::KEEP_ALIVE) ? (HTTPKeepAlive::KEEPALIVE) : (HTTPKeepAlive::NO_KEEPALIVE);
   } else if (HTTP_1_1 == http_version) {
     // We deviate from the spec here.  If the we got a response where
     //   where there is no Connection header and the request 1.0 was
     //   1.0 don't treat this as keep-alive since Netscape-Enterprise/3.6 SP1
     //   server doesn't
-    keep_alive = ((con_token == CON_TOKEN_KEEP_ALIVE) || (con_token == CON_TOKEN_NONE && HTTP_1_1 == http_version)) ?
-                   (HTTP_KEEPALIVE) :
-                   (HTTP_NO_KEEPALIVE);
+    keep_alive = ((con_token == ConToken::KEEP_ALIVE) || (con_token == ConToken::NONE && HTTP_1_1 == http_version)) ?
+                   (HTTPKeepAlive::KEEPALIVE) :
+                   (HTTPKeepAlive::NO_KEEPALIVE);
   } else {
-    keep_alive = HTTP_NO_KEEPALIVE;
+    keep_alive = HTTPKeepAlive::NO_KEEPALIVE;
   }
   return (keep_alive);
 }
@@ -963,12 +1019,12 @@ is_header_keep_alive(const HTTPVersion &http_version, const MIMEField *con_hdr)
 inline HTTPKeepAlive
 HTTPHdr::keep_alive_get() const
 {
-  HTTPKeepAlive    retval = HTTP_NO_KEEPALIVE;
-  const MIMEField *pc     = this->field_find(MIME_FIELD_PROXY_CONNECTION, MIME_LEN_PROXY_CONNECTION);
+  HTTPKeepAlive    retval = HTTPKeepAlive::NO_KEEPALIVE;
+  const MIMEField *pc     = this->field_find(static_cast<std::string_view>(MIME_FIELD_PROXY_CONNECTION));
   if (pc != nullptr) {
     retval = is_header_keep_alive(this->version_get(), pc);
   } else {
-    const MIMEField *c = this->field_find(MIME_FIELD_CONNECTION, MIME_LEN_CONNECTION);
+    const MIMEField *c = this->field_find(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
     retval             = is_header_keep_alive(this->version_get(), c);
   }
   return retval;
@@ -977,7 +1033,7 @@ HTTPHdr::keep_alive_get() const
 inline bool
 HTTPHdr::is_keep_alive_set() const
 {
-  return this->keep_alive_get() == HTTP_KEEPALIVE;
+  return this->keep_alive_get() == HTTPKeepAlive::KEEPALIVE;
 }
 
 /**
@@ -990,8 +1046,8 @@ inline bool
 HTTPHdr::expect_final_response() const
 {
   switch (this->status_get()) {
-  case HTTP_STATUS_CONTINUE:
-  case HTTP_STATUS_EARLY_HINTS:
+  case HTTPStatus::CONTINUE:
+  case HTTPStatus::EARLY_HINTS:
     return true;
   default:
     return false;
@@ -1011,20 +1067,20 @@ HTTPHdr::version_set(HTTPVersion version)
 /*-------------------------------------------------------------------------
   -------------------------------------------------------------------------*/
 
-inline const char *
-HTTPHdr::method_get(int *length)
+inline std::string_view
+HTTPHdr::method_get()
 {
   ink_assert(valid());
-  ink_assert(m_http->m_polarity == HTTP_TYPE_REQUEST);
+  ink_assert(m_http->m_polarity == HTTPType::REQUEST);
 
-  return http_hdr_method_get(m_http, length);
+  return http_hdr_method_get(m_http);
 }
 
 inline int
 HTTPHdr::method_get_wksidx() const
 {
   ink_assert(valid());
-  ink_assert(m_http->m_polarity == HTTP_TYPE_REQUEST);
+  ink_assert(m_http->m_polarity == HTTPType::REQUEST);
 
   return (m_http->u.req.m_method_wks_idx);
 }
@@ -1033,13 +1089,13 @@ HTTPHdr::method_get_wksidx() const
   -------------------------------------------------------------------------*/
 
 inline void
-HTTPHdr::method_set(const char *value, int length)
+HTTPHdr::method_set(std::string_view value)
 {
   ink_assert(valid());
-  ink_assert(m_http->m_polarity == HTTP_TYPE_REQUEST);
+  ink_assert(m_http->m_polarity == HTTPType::REQUEST);
 
-  int method_wks_idx = hdrtoken_tokenize(value, length);
-  http_hdr_method_set(m_heap, m_http, value, method_wks_idx, length, true);
+  int method_wks_idx = hdrtoken_tokenize(value.data(), static_cast<int>(value.length()));
+  http_hdr_method_set(m_heap, m_http, value, method_wks_idx, true);
 }
 
 /*-------------------------------------------------------------------------
@@ -1049,7 +1105,7 @@ inline URL *
 HTTPHdr::url_create(URL *u)
 {
   ink_assert(valid());
-  ink_assert(m_http->m_polarity == HTTP_TYPE_REQUEST);
+  ink_assert(m_http->m_polarity == HTTPType::REQUEST);
 
   u->set(this);
   u->create(m_heap);
@@ -1063,7 +1119,7 @@ inline URL *
 HTTPHdr::url_get() const
 {
   ink_assert(valid());
-  ink_assert(m_http->m_polarity == HTTP_TYPE_REQUEST);
+  ink_assert(m_http->m_polarity == HTTPType::REQUEST);
 
   // It's entirely possible that someone changed URL in our impl
   // without updating the cached copy in the C++ layer.  Check
@@ -1085,7 +1141,7 @@ inline URL *
 HTTPHdr::url_get(URL *url)
 {
   ink_assert(valid());
-  ink_assert(m_http->m_polarity == HTTP_TYPE_REQUEST);
+  ink_assert(m_http->m_polarity == HTTPType::REQUEST);
 
   url->set(this); // attach refcount
   url->m_url_impl = m_http->u.req.m_url_impl;
@@ -1099,7 +1155,7 @@ inline void
 HTTPHdr::url_set(URL *url)
 {
   ink_assert(valid());
-  ink_assert(m_http->m_polarity == HTTP_TYPE_REQUEST);
+  ink_assert(m_http->m_polarity == HTTPType::REQUEST);
 
   URLImpl *url_impl = m_http->u.req.m_url_impl;
   ::url_copy_onto(url->m_url_impl, url->m_heap, url_impl, m_heap, true);
@@ -1109,16 +1165,17 @@ HTTPHdr::url_set(URL *url)
   -------------------------------------------------------------------------*/
 
 inline void
-HTTPHdr::url_set(const char *str, int length)
+HTTPHdr::url_set(std::string_view value)
 {
   URLImpl *url_impl;
 
   ink_assert(valid());
-  ink_assert(m_http->m_polarity == HTTP_TYPE_REQUEST);
+  ink_assert(m_http->m_polarity == HTTPType::REQUEST);
 
   url_impl = m_http->u.req.m_url_impl;
   ::url_clear(url_impl);
-  ::url_parse(m_heap, url_impl, &str, str + length, true);
+  const char *str{value.data()};
+  ::url_parse(m_heap, url_impl, &str, str + value.length(), true);
 }
 
 /*-------------------------------------------------------------------------
@@ -1127,7 +1184,7 @@ HTTPHdr::url_set(const char *str, int length)
 inline HTTPStatus
 http_hdr_status_get(HTTPHdrImpl const *hh)
 {
-  ink_assert(hh->m_polarity == HTTP_TYPE_RESPONSE);
+  ink_assert(hh->m_polarity == HTTPType::RESPONSE);
   return (HTTPStatus)hh->u.resp.m_status;
 }
 
@@ -1140,11 +1197,11 @@ HTTPHdr::status_get() const
   ink_assert(valid());
 
   if (m_http) {
-    ink_assert(m_http->m_polarity == HTTP_TYPE_RESPONSE);
+    ink_assert(m_http->m_polarity == HTTPType::RESPONSE);
     return http_hdr_status_get(m_http);
   }
 
-  return HTTP_STATUS_NONE;
+  return HTTPStatus::NONE;
 }
 
 /*-------------------------------------------------------------------------
@@ -1154,7 +1211,7 @@ inline void
 HTTPHdr::status_set(HTTPStatus status)
 {
   ink_assert(valid());
-  ink_release_assert(m_http->m_polarity == HTTP_TYPE_RESPONSE);
+  ink_release_assert(m_http->m_polarity == HTTPType::RESPONSE);
 
   http_hdr_status_set(m_http, status);
 }
@@ -1162,25 +1219,25 @@ HTTPHdr::status_set(HTTPStatus status)
 /*-------------------------------------------------------------------------
   -------------------------------------------------------------------------*/
 
-inline const char *
-HTTPHdr::reason_get(int *length)
+inline std::string_view
+HTTPHdr::reason_get()
 {
   ink_assert(valid());
-  ink_assert(m_http->m_polarity == HTTP_TYPE_RESPONSE);
+  ink_assert(m_http->m_polarity == HTTPType::RESPONSE);
 
-  return http_hdr_reason_get(m_http, length);
+  return http_hdr_reason_get(m_http);
 }
 
 /*-------------------------------------------------------------------------
   -------------------------------------------------------------------------*/
 
 inline void
-HTTPHdr::reason_set(const char *value, int length)
+HTTPHdr::reason_set(std::string_view value)
 {
   ink_assert(valid());
-  ink_release_assert(m_http->m_polarity == HTTP_TYPE_RESPONSE);
+  ink_release_assert(m_http->m_polarity == HTTPType::RESPONSE);
 
-  http_hdr_reason_set(m_heap, m_http, value, length, true);
+  http_hdr_reason_set(m_heap, m_http, value, true);
 }
 
 /*-------------------------------------------------------------------------
@@ -1211,7 +1268,7 @@ HTTPHdr::parse_req(HTTPParser *parser, const char **start, const char *end, bool
                    size_t max_request_line_size, size_t max_hdr_field_size)
 {
   ink_assert(valid());
-  ink_assert(m_http->m_polarity == HTTP_TYPE_REQUEST);
+  ink_assert(m_http->m_polarity == HTTPType::REQUEST);
 
   return http_parser_parse_req(parser, m_heap, m_http, start, end, true, eof, strict_uri_parsing, max_request_line_size,
                                max_hdr_field_size);
@@ -1224,7 +1281,7 @@ inline ParseResult
 HTTPHdr::parse_resp(HTTPParser *parser, const char **start, const char *end, bool eof)
 {
   ink_assert(valid());
-  ink_assert(m_http->m_polarity == HTTP_TYPE_RESPONSE);
+  ink_assert(m_http->m_polarity == HTTPType::RESPONSE);
 
   return http_parser_parse_resp(parser, m_heap, m_http, start, end, true, eof);
 }
@@ -1239,7 +1296,7 @@ HTTPHdr::is_cache_control_set(const char *cc_directive_wks)
   ink_assert(hdrtoken_is_wks(cc_directive_wks));
 
   const HdrTokenHeapPrefix *prefix = hdrtoken_wks_to_prefix(cc_directive_wks);
-  ink_assert(prefix->wks_token_type == HDRTOKEN_TYPE_CACHE_CONTROL);
+  ink_assert(prefix->wks_token_type == HdrTokenType::CACHE_CONTROL);
 
   uint32_t cc_mask = prefix->wks_type_specific.u.cache_control.cc_mask;
   if (get_cooked_cc_mask() & cc_mask)
@@ -1264,41 +1321,53 @@ HTTPHdr::url_string_get_ref(int *length)
   return this->url_string_get(USE_HDR_HEAP_MAGIC, length);
 }
 
-inline const char *
-HTTPHdr::path_get(int *length)
+inline std::string_view
+HTTPHdr::path_get()
 {
   URL *url = this->url_get();
-  return url ? url->path_get(length) : nullptr;
+  if (url) {
+    return url->path_get();
+  }
+  return {};
 }
 
-inline const char *
-HTTPHdr::query_get(int *length)
+inline std::string_view
+HTTPHdr::query_get()
 {
   URL *url = this->url_get();
-  return url ? url->query_get(length) : nullptr;
+  if (url) {
+    return url->query_get();
+  }
+  return std::string_view{};
 }
 
-inline const char *
-HTTPHdr::fragment_get(int *length)
+inline std::string_view
+HTTPHdr::fragment_get()
 {
   URL *url = this->url_get();
-  return url ? url->fragment_get(length) : nullptr;
+  if (url) {
+    return url->fragment_get();
+  }
+  return std::string_view{};
 }
 
-inline const char *
-HTTPHdr::scheme_get(int *length)
+inline std::string_view
+HTTPHdr::scheme_get()
 {
   URL *url = this->url_get();
-  return url ? url->scheme_get(length) : nullptr;
+  if (url) {
+    return url->scheme_get();
+  }
+  return std::string_view{};
 }
 
 /*-------------------------------------------------------------------------
   -------------------------------------------------------------------------*/
 
-enum {
-  CACHE_ALT_MAGIC_ALIVE     = 0xabcddeed,
-  CACHE_ALT_MAGIC_MARSHALED = 0xdcbadeed,
-  CACHE_ALT_MAGIC_DEAD      = 0xdeadeed,
+enum class CacheAltMagic : uint32_t {
+  ALIVE     = 0xabcddeed,
+  MARSHALED = 0xdcbadeed,
+  DEAD      = 0xdeadeed,
 };
 
 // struct HTTPCacheAlt
@@ -1308,7 +1377,7 @@ struct HTTPCacheAlt {
   void copy_frag_offsets_from(HTTPCacheAlt *src);
   void destroy();
 
-  uint32_t m_magic = CACHE_ALT_MAGIC_ALIVE;
+  CacheAltMagic m_magic = CacheAltMagic::ALIVE;
 
   // Writeable is set to true is we reside
   //  in a buffer owned by this structure.

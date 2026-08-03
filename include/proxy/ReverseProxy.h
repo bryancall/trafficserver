@@ -32,6 +32,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "records/RecProcess.h"
 
 #include "tscore/ink_defs.h"
@@ -39,6 +41,7 @@
 #include "proxy/http/remap/RemapPluginInfo.h"
 #include "proxy/http/remap/UrlRewrite.h"
 #include "proxy/http/remap/UrlMapping.h"
+#include "mgmt/config/ConfigContext.h"
 
 #include "tsutil/AtomicSharedPtr.h"
 
@@ -56,8 +59,10 @@ mapping_type request_url_remap_redirect(HTTPHdr *request_header, URL *redirect_u
 bool         response_url_remap(HTTPHdr *response_header, UrlRewrite *table);
 
 // Reload Functions
-bool reloadUrlRewrite();
+bool reloadUrlRewrite(ConfigContext ctx);
 bool urlRewriteVerify();
+
+void init_remap_volume_host_records();
 
 // Synchronously drops rewrite_table.  Call from a Continuation context
 // before TSSystemState::shut_down_event_system() so plugin doneInstance()

@@ -40,8 +40,6 @@
 #include "swoc/swoc_ip.h"
 #include "swoc/Errata.h"
 
-// forward declare in name only so it can be a friend.
-struct IpAllowUpdate;
 namespace YAML
 {
 class Node;
@@ -91,7 +89,7 @@ public:
   using IpCategories  = std::unordered_map<std::string, swoc::IPSpace<bool>>;
 
   // indicator for whether we should be checking the acl record for src ip or dest ip
-  enum match_key_t { SRC_ADDR, DST_ADDR };
+  enum class match_key_t { SRC_ADDR, DST_ADDR };
 
   /// Token strings for configuration
   static constexpr swoc::TextView OPT_MATCH_SRC{"src_ip"};
@@ -147,7 +145,7 @@ public:
 
   static constexpr const char *MODULE_NAME = "IPAllow";
 
-  enum Subject { PEER, PROXY, MAX_SUBJECTS };
+  enum Subject { PEER, PROXY, PLUGIN, MAX_SUBJECTS };
 
   /** An access control record and support data.
    * The primary point of this is to hold the backing configuration in memory while the ACL
@@ -206,7 +204,7 @@ public:
   static ACL match(sockaddr const *sa, match_key_t key);
 
   static void startup();
-  static void reconfigure();
+  static void reconfigure(ConfigContext ctx = {});
   /// @return The global instance.
   static IpAllow *acquire();
   /// Release the configuration.

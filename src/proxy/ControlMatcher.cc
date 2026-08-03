@@ -31,6 +31,7 @@
 #include "swoc/bwf_ip.h"
 #include "swoc/swoc_file.h"
 
+#include "mgmt/config/ConfigContextDiags.h"
 #include "tscore/MatcherUtils.h"
 #include "tscore/Tokenizer.h"
 #include "proxy/ControlMatcher.h"
@@ -88,13 +89,10 @@ HttpRequestData::get_client_ip()
 template <class Data, class MatchResult>
 HostMatcher<Data, MatchResult>::HostMatcher(const char *name, const char *filename) : BaseMatcher<Data>(name, filename)
 {
-  host_lookup = new HostLookup(name);
+  host_lookup = std::make_unique<HostLookup>(name);
 }
 
-template <class Data, class MatchResult> HostMatcher<Data, MatchResult>::~HostMatcher()
-{
-  delete host_lookup;
-}
+template <class Data, class MatchResult> HostMatcher<Data, MatchResult>::~HostMatcher() {}
 
 //
 // template <class Data,class MatchResult>
@@ -155,9 +153,8 @@ HostMatcher<Data, MatchResult>::Match(RequestData *rdata, MatchResult *result) c
   Data *data_ptr;
   bool  r;
 
-  // Check to see if there is any work to do before making
-  //   the string copy
-  if (num_el <= 0) {
+  // Check to see if there is any work to do before making the string copy
+  if (this->num_el <= 0) {
     return;
   }
 
@@ -338,8 +335,7 @@ UrlMatcher<Data, MatchResult>::Match(RequestData *rdata, MatchResult *result) co
 {
   char *url_str;
 
-  // Check to see there is any work to before we copy the
-  //   URL
+  // Check to see there is any work to before we copy the URL
   if (num_el <= 0) {
     return;
   }
@@ -369,19 +365,6 @@ RegexMatcher<Data, MatchResult>::RegexMatcher(const char *name, const char *file
 }
 
 //
-// RegexMatcher<Data,MatchResult>::~RegexMatcher()
-//
-template <class Data, class MatchResult> RegexMatcher<Data, MatchResult>::~RegexMatcher()
-{
-  for (int i = 0; i < num_el; i++) {
-    pcre_free(re_array[i]);
-    ats_free(re_str[i]);
-  }
-  delete[] re_str;
-  ats_free(re_array);
-}
-
-//
 // void RegexMatcher<Data,MatchResult>::Print() const
 //
 //   Debugging function
@@ -392,7 +375,7 @@ RegexMatcher<Data, MatchResult>::Print() const
 {
   printf("\tRegex Matcher with %d elements\n", num_el);
   for (int i = 0; i < num_el; i++) {
-    printf("\t\tRegex: %s\n", re_str[i]);
+    printf("\t\tRegex: %s\n", regex_strings[i].c_str());
     data_array[i].Print();
   }
 }
@@ -407,13 +390,10 @@ RegexMatcher<Data, MatchResult>::AllocateSpace(int num_entries)
   // Should not have been allocated before
   ink_assert(array_len == -1);
 
-  re_array = static_cast<pcre **>(ats_malloc(sizeof(pcre *) * num_entries));
-  memset(re_array, 0, sizeof(pcre *) * num_entries);
+  regex_array.resize(num_entries);
+  regex_strings.resize(num_entries);
 
   data_array = new Data[num_entries];
-
-  re_str = new char *[num_entries];
-  memset(re_str, 0, sizeof(char *) * num_entries);
 
   array_len = num_entries;
   num_el    = 0;
@@ -428,7 +408,7 @@ RegexMatcher<Data, MatchResult>::NewEntry(matcher_line *line_info)
 {
   Data       *cur_d;
   char       *pattern;
-  const char *errptr;
+  std::string error_msg;
   int         erroffset;
   Result      error = Result::ok();
 
@@ -445,12 +425,12 @@ RegexMatcher<Data, MatchResult>::NewEntry(matcher_line *line_info)
   ink_assert(pattern != nullptr);
 
   // Create the compiled regular expression
-  re_array[num_el] = pcre_compile(pattern, 0, &errptr, &erroffset, nullptr);
-  if (!re_array[num_el]) {
+  regex_array[num_el].compile(pattern, error_msg, erroffset);
+  if (regex_array[num_el].empty()) {
     return Result::failure("%s regular expression error at line %d position %d : %s", matcher_name, line_info->line_num, erroffset,
-                           errptr);
+                           error_msg.c_str());
   }
-  re_str[num_el] = ats_strdup(pattern);
+  regex_strings[num_el] = pattern;
 
   // Remove our consumed label from the parsed line
   line_info->line[0][line_info->dest_entry] = nullptr;
@@ -462,10 +442,7 @@ RegexMatcher<Data, MatchResult>::NewEntry(matcher_line *line_info)
 
   if (error.failed()) {
     // There was a problem so undo the effects this function
-    ats_free(re_str[num_el]);
-    re_str[num_el] = nullptr;
-    pcre_free(re_array[num_el]);
-    re_array[num_el] = nullptr;
+    regex_strings[num_el] = ""; // reset the string
   } else {
     num_el++;
   }
@@ -476,23 +453,19 @@ RegexMatcher<Data, MatchResult>::NewEntry(matcher_line *line_info)
 //
 // void RegexMatcher<Data,MatchResult>::Match(RequestData* rdata, MatchResult* result)
 //
-//   Coduncts a linear search through the regex array and
+//   Conducts a linear search through the regex array and
 //     updates arg result for each regex that matches arg URL
 //
 template <class Data, class MatchResult>
 void
 RegexMatcher<Data, MatchResult>::Match(RequestData *rdata, MatchResult *result) const
 {
-  char *url_str;
-  int   r;
-
-  // Check to see there is any work to before we copy the
-  //   URL
+  // Check to see there is any work to before we copy the URL
   if (num_el <= 0) {
     return;
   }
 
-  url_str = rdata->get_string();
+  char *url_str = rdata->get_string();
 
   // Can't do a regex match with a NULL string so
   //  use an empty one instead
@@ -503,16 +476,16 @@ RegexMatcher<Data, MatchResult>::Match(RequestData *rdata, MatchResult *result) 
   // INKqa12980
   // The function unescapifyStr() is already called in
   // HttpRequestData::get_string(); therefore, no need to call again here.
-
   for (int i = 0; i < num_el; i++) {
-    r = pcre_exec(re_array[i], nullptr, url_str, strlen(url_str), 0, 0, nullptr, 0);
-    if (r > -1) {
+    RegexMatches matches;
+    int          r = regex_array[i].exec(url_str, matches);
+    if (r >= 0) {
       Dbg(dbg_ctl_matcher, "%s Matched %s with regex at line %d", matcher_name, url_str, data_array[i].line_num);
       data_array[i].UpdateMatch(result, rdata);
-    } else if (r < -1) {
+    } else if (r != RE_ERROR_NOMATCH) {
       // An error has occurred
-      Warning("Error [%d] matching regex at line %d.", r, data_array[i].line_num);
-    } // else it's -1 which means no match was found.
+      Warning("Error matching regex for url: %s:%d (%d)", file_name ? file_name : "unknown", data_array[i].line_num, r);
+    } // else: RE_ERROR_NOMATCH
   }
   ats_free(url_str);
 }
@@ -537,10 +510,8 @@ void
 HostRegexMatcher<Data, MatchResult>::Match(RequestData *rdata, MatchResult *result) const
 {
   const char *url_str;
-  int         r;
 
-  // Check to see there is any work to before we copy the
-  //   URL
+  // Check to see there is any work to before we copy the URL
   if (this->num_el <= 0) {
     return;
   }
@@ -552,16 +523,18 @@ HostRegexMatcher<Data, MatchResult>::Match(RequestData *rdata, MatchResult *resu
   if (url_str == nullptr) {
     url_str = "";
   }
-  for (int i = 0; i < this->num_el; i++) {
-    r = pcre_exec(this->re_array[i], nullptr, url_str, strlen(url_str), 0, 0, nullptr, 0);
-    if (r != -1) {
+  for (int i = 0; i < num_el; i++) {
+    RegexMatches matches;
+    int          r = this->regex_array[i].exec(url_str, matches);
+    if (r >= 0) {
       Dbg(dbg_ctl_matcher, "%s Matched %s with regex at line %d", const_cast<char *>(this->matcher_name), url_str,
           this->data_array[i].line_num);
       this->data_array[i].UpdateMatch(result, rdata);
-    } else {
+    } else if (r != RE_ERROR_NOMATCH) {
       // An error has occurred
-      Warning("error matching regex at line %d", this->data_array[i].line_num);
-    }
+      Warning("Error matching regex for host: %s:%d (%d)", this->file_name ? this->file_name : "unknown",
+              this->data_array[i].line_num, r);
+    } // else: RE_ERROR_NOMATCH
   }
 }
 
@@ -667,7 +640,8 @@ IpMatcher<Data, MatchResult>::Print() const
 }
 
 template <class Data, class MatchResult>
-ControlMatcher<Data, MatchResult>::ControlMatcher(const char *file_var, const char *name, const matcher_tags *tags, int flags_in)
+ControlMatcher<Data, MatchResult>::ControlMatcher(const char *file_var, const char *name, const matcher_tags *tags, int flags_in,
+                                                  ConfigContext ctx)
 {
   flags = flags_in;
   ink_assert(flags & (ALLOW_HOST_TABLE | ALLOW_REGEX_TABLE | ALLOW_URL_TABLE | ALLOW_IP_TABLE));
@@ -692,20 +666,13 @@ ControlMatcher<Data, MatchResult>::ControlMatcher(const char *file_var, const ch
   hrMatch   = nullptr;
 
   if (!(flags & DONT_BUILD_TABLE)) {
-    m_numEntries = this->BuildTable();
+    m_numEntries = this->BuildTable(ctx);
   } else {
     m_numEntries = 0;
   }
 }
 
-template <class Data, class MatchResult> ControlMatcher<Data, MatchResult>::~ControlMatcher()
-{
-  delete reMatch;
-  delete urlMatch;
-  delete hostMatch;
-  delete ipMatch;
-  delete hrMatch;
-}
+template <class Data, class MatchResult> ControlMatcher<Data, MatchResult>::~ControlMatcher() {}
 
 // void ControlMatcher<Data, MatchResult>::Print()
 //
@@ -766,7 +733,7 @@ ControlMatcher<Data, MatchResult>::Match(RequestData *rdata, MatchResult *result
 //
 template <class Data, class MatchResult>
 int
-ControlMatcher<Data, MatchResult>::BuildTableFromString(char *file_buf)
+ControlMatcher<Data, MatchResult>::BuildTableFromString(char *file_buf, ConfigContext ctx)
 {
   // Table build locals
   Tokenizer      bufTok("\n");
@@ -811,7 +778,7 @@ ControlMatcher<Data, MatchResult>::BuildTableFromString(char *file_buf)
         if (config_tags != &socks_server_tags) {
           Result error =
             Result::failure("%s discarding %s entry at line %d : %s", matcher_name, config_file_path, line_num, errptr);
-          Error("%s", error.message());
+          CfgLoadLog(ctx, DL_Error, "%s", error.message());
         }
         ats_free(current);
       } else {
@@ -861,27 +828,27 @@ ControlMatcher<Data, MatchResult>::BuildTableFromString(char *file_buf)
   }
   // Now allocate space for the record pointers
   if ((flags & ALLOW_REGEX_TABLE) && regex > 0) {
-    reMatch = new RegexMatcher<Data, MatchResult>(matcher_name, config_file_path);
+    reMatch = std::make_unique<RegexMatcher<Data, MatchResult>>(matcher_name, config_file_path);
     reMatch->AllocateSpace(regex);
   }
 
   if ((flags & ALLOW_URL_TABLE) && url > 0) {
-    urlMatch = new UrlMatcher<Data, MatchResult>(matcher_name, config_file_path);
+    urlMatch = std::make_unique<UrlMatcher<Data, MatchResult>>(matcher_name, config_file_path);
     urlMatch->AllocateSpace(url);
   }
 
   if ((flags & ALLOW_HOST_TABLE) && hostDomain > 0) {
-    hostMatch = new HostMatcher<Data, MatchResult>(matcher_name, config_file_path);
+    hostMatch = std::make_unique<HostMatcher<Data, MatchResult>>(matcher_name, config_file_path);
     hostMatch->AllocateSpace(hostDomain);
   }
 
   if ((flags & ALLOW_IP_TABLE) && ip > 0) {
-    ipMatch = new IpMatcher<Data, MatchResult>(matcher_name, config_file_path);
+    ipMatch = std::make_unique<IpMatcher<Data, MatchResult>>(matcher_name, config_file_path);
     ipMatch->AllocateSpace(ip);
   }
 
   if ((flags & ALLOW_HOST_REGEX_TABLE) && hostregex > 0) {
-    hrMatch = new HostRegexMatcher<Data, MatchResult>(matcher_name, config_file_path);
+    hrMatch = std::make_unique<HostRegexMatcher<Data, MatchResult>>(matcher_name, config_file_path);
     hrMatch->AllocateSpace(hostregex);
   }
   // Traverse the list and build the records table
@@ -909,7 +876,7 @@ ControlMatcher<Data, MatchResult>::BuildTableFromString(char *file_buf)
 
     // Check to see if there was an error in creating the NewEntry
     if (error.failed()) {
-      Error("%s", error.message());
+      CfgLoadLog(ctx, DL_Error, "%s", error.message());
     }
 
     // Deallocate the parsing structure
@@ -928,22 +895,23 @@ ControlMatcher<Data, MatchResult>::BuildTableFromString(char *file_buf)
 
 template <class Data, class MatchResult>
 int
-ControlMatcher<Data, MatchResult>::BuildTable()
+ControlMatcher<Data, MatchResult>::BuildTable(ConfigContext ctx)
 {
   std::error_code ec;
   std::string     content{swoc::file::load(swoc::file::path{config_file_path}, ec)};
+
   if (ec) {
     switch (ec.value()) {
     case ENOENT:
-      Warning("ControlMatcher - Cannot open config file: %s - %s", config_file_path, strerror(ec.value()));
+      CfgLoadLog(ctx, DL_Warning, "ControlMatcher - Cannot open config file: %s - %s", config_file_path, strerror(ec.value()));
       break;
     default:
-      Error("ControlMatcher - %s failed to load: %s", config_file_path, strerror(ec.value()));
+      CfgLoadFail(ctx, "ControlMatcher - %s failed to load: %s", config_file_path, strerror(ec.value()));
       return 1;
     }
   }
 
-  return BuildTableFromString(content.data());
+  return BuildTableFromString(content.data(), ctx);
 }
 
 /****************************************************************

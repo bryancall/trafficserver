@@ -23,10 +23,12 @@
 
 #include <deque>
 #include <utility>
+#include <iostream>
 
 #include "records/RecDefs.h"
 #include "swoc/swoc_file.h"
 
+#include "ts/apidefs.h"
 #include "tscore/ink_platform.h"
 #include "tscore/ink_memory.h"
 #include "tscore/ink_string.h"
@@ -264,9 +266,11 @@ RecCoreInit(Diags *_diags)
 RecErrT
 RecLinkConfigInt(const char *name, RecInt *rec_int)
 {
-  if (RecGetRecordInt(name, rec_int) == REC_ERR_FAIL) {
+  auto tmp{RecGetRecordInt(name)};
+  if (!tmp) {
     return REC_ERR_FAIL;
   }
+  *rec_int = tmp.value();
   return RecRegisterConfigUpdateCb(name, link_int, (void *)rec_int);
 }
 
@@ -285,26 +289,34 @@ RecLinkConfigUInt32(const char *name, uint32_t *p_uint32)
 RecErrT
 RecLinkConfigFloat(const char *name, RecFloat *rec_float)
 {
-  if (RecGetRecordFloat(name, rec_float) == REC_ERR_FAIL) {
+  auto tmp{RecGetRecordFloat(name)};
+  if (!tmp) {
     return REC_ERR_FAIL;
   }
+  *rec_float = tmp.value();
   return RecRegisterConfigUpdateCb(name, link_float, (void *)rec_float);
 }
 
 RecErrT
 RecLinkConfigCounter(const char *name, RecCounter *rec_counter)
 {
-  if (RecGetRecordCounter(name, rec_counter) == REC_ERR_FAIL) {
+  auto tmp{RecGetRecordCounter(name)};
+  if (!tmp) {
     return REC_ERR_FAIL;
   }
+  *rec_counter = tmp.value();
   return RecRegisterConfigUpdateCb(name, link_counter, (void *)rec_counter);
 }
 
 RecErrT
 RecLinkConfigString(const char *name, RecString *rec_string)
 {
-  if (RecGetRecordString_Xmalloc(name, rec_string) == REC_ERR_FAIL) {
-    return REC_ERR_FAIL;
+  {
+    auto tmp{RecGetRecordStringAlloc(name)};
+    if (!tmp) {
+      return REC_ERR_FAIL;
+    }
+    *rec_string = ats_stringdup(tmp);
   }
   return RecRegisterConfigUpdateCb(name, link_string_alloc, (void *)rec_string);
 }
@@ -312,9 +324,11 @@ RecLinkConfigString(const char *name, RecString *rec_string)
 RecErrT
 RecLinkConfigByte(const char *name, RecByte *rec_byte)
 {
-  if (RecGetRecordByte(name, rec_byte) == REC_ERR_FAIL) {
+  auto tmp{RecGetRecordInt(name)};
+  if (!tmp) {
     return REC_ERR_FAIL;
   }
+  *rec_byte = tmp.value();
   return RecRegisterConfigUpdateCb(name, link_byte, (void *)rec_byte);
 }
 
@@ -400,34 +414,34 @@ Enable_Config_Var(std::string_view const &name, RecContextCb record_cb, RecConfi
 //-------------------------------------------------------------------------
 // RecGetRecordXXX
 //-------------------------------------------------------------------------
-RecErrT
-RecGetRecordInt(const char *name, RecInt *rec_int, bool lock)
+std::optional<RecInt>
+RecGetRecordInt(const char *name, bool lock)
 {
-  RecErrT err;
-  RecData data;
+  RecData               data;
+  std::optional<RecInt> rec_int;
 
-  if ((err = RecGetRecord_Xmalloc(name, RECD_INT, &data, lock)) == REC_ERR_OKAY) {
-    *rec_int = data.rec_int;
+  if (RecGetRecord_Xmalloc(name, RECD_INT, &data, lock) == REC_ERR_OKAY) {
+    rec_int = data.rec_int;
   }
-  return err;
+  return rec_int;
 }
 
-RecErrT
-RecGetRecordFloat(const char *name, RecFloat *rec_float, bool lock)
+std::optional<RecFloat>
+RecGetRecordFloat(const char *name, bool lock)
 {
-  RecErrT err;
-  RecData data;
+  RecData                 data;
+  std::optional<RecFloat> rec_float;
 
-  if ((err = RecGetRecord_Xmalloc(name, RECD_FLOAT, &data, lock)) == REC_ERR_OKAY) {
-    *rec_float = data.rec_float;
+  if (RecGetRecord_Xmalloc(name, RECD_FLOAT, &data, lock) == REC_ERR_OKAY) {
+    rec_float = data.rec_float;
   }
-  return err;
+  return rec_float;
 }
 
-RecErrT
+std::optional<std::string_view>
 RecGetRecordString(const char *name, char *buf, int buf_len, bool lock)
 {
-  RecErrT err = REC_ERR_OKAY;
+  std::optional<std::string_view> ret;
 
   if (lock) {
     ink_rwlock_rdlock(&g_records_rwlock);
@@ -436,71 +450,63 @@ RecGetRecordString(const char *name, char *buf, int buf_len, bool lock)
     RecRecord *r = it->second;
 
     rec_mutex_acquire(&(r->lock));
-    if (!r->registered || (r->data_type != RECD_STRING)) {
-      err = REC_ERR_FAIL;
-    } else {
+    if (r->registered && r->data_type == RECD_STRING) {
       if (r->data.rec_string == nullptr) {
         buf[0] = '\0';
       } else {
         ink_strlcpy(buf, r->data.rec_string, buf_len);
       }
+      ret = std::string_view{buf};
     }
     rec_mutex_release(&(r->lock));
-  } else {
-    err = REC_ERR_FAIL;
   }
   if (lock) {
     ink_rwlock_unlock(&g_records_rwlock);
   }
-  return err;
+  return ret;
 }
 
-RecErrT
-RecGetRecordString_Xmalloc(const char *name, RecString *rec_string, bool lock)
+std::optional<std::string>
+RecGetRecordStringAlloc(const char *name, bool lock)
 {
-  RecErrT err;
-  RecData data;
+  // Must use this indirection because the API requires a pure function, therefore no values can
+  // be bound in the lambda.
+  using Context = std::optional<std::string>;
+  Context ret{};
 
-  if ((err = RecGetRecord_Xmalloc(name, RECD_STRING, &data, lock)) == REC_ERR_OKAY) {
-    *rec_string = data.rec_string;
-  }
-  return err;
+  RecLookupRecord(
+    name,
+    [](RecRecord const *r, void *ctx) -> void {
+      auto &&str = *static_cast<Context *>(ctx);
+      if (r->registered && r->data_type == RECD_STRING) {
+        if (auto rec_str{r->data.rec_string}; rec_str) {
+          auto len{strlen(rec_str)};
+          if (len) {
+            // Chop trailing spaces
+            auto end{rec_str + len - 1};
+            while (end >= rec_str && isspace(*end)) {
+              end--;
+            }
+            len = static_cast<std::string::size_type>(end + 1 - rec_str);
+          }
+          str = len ? std::string{rec_str, len} : std::string{};
+        }
+      }
+    },
+    &ret, lock);
+  return ret;
 }
 
-RecErrT
-RecGetRecordCounter(const char *name, RecCounter *rec_counter, bool lock)
+std::optional<RecCounter>
+RecGetRecordCounter(const char *name, bool lock)
 {
-  RecErrT err;
-  RecData data;
+  RecData                   data;
+  std::optional<RecCounter> rec_counter;
 
-  if ((err = RecGetRecord_Xmalloc(name, RECD_COUNTER, &data, lock)) == REC_ERR_OKAY) {
-    *rec_counter = data.rec_counter;
+  if (RecGetRecord_Xmalloc(name, RECD_COUNTER, &data, lock) == REC_ERR_OKAY) {
+    rec_counter = data.rec_counter;
   }
-  return err;
-}
-
-RecErrT
-RecGetRecordByte(const char *name, RecByte *rec_byte, bool lock)
-{
-  RecErrT err;
-  RecData data;
-
-  if ((err = RecGetRecord_Xmalloc(name, RECD_INT, &data, lock)) == REC_ERR_OKAY) {
-    *rec_byte = data.rec_int;
-  }
-  return err;
-}
-
-RecErrT
-RecGetRecordBool(const char *name, RecBool *rec_bool, bool lock)
-{
-  RecErrT err;
-  RecData data;
-
-  if ((err = RecGetRecord_Xmalloc(name, RECD_INT, &data, lock)) == REC_ERR_OKAY) {
-    *rec_bool = 0 != data.rec_int;
-  }
-  return err;
+  return rec_counter;
 }
 
 //-------------------------------------------------------------------------
@@ -542,6 +548,23 @@ RecLookupRecord(const char *name, void (*callback)(const RecRecord *, void *), v
     if (lock) {
       ink_rwlock_unlock(&g_records_rwlock);
     }
+
+    // Also check for StaticString metrics
+    if (err == REC_ERR_FAIL) {
+      auto &strings = ts::Metrics::StaticString::instance();
+
+      if (auto m = strings.lookup(std::string{name}); m) {
+        RecRecord r;
+        r.rec_type                = RECT_PLUGIN;
+        r.data_type               = RECD_STRING;
+        r.name                    = name;
+        r.data.rec_string         = const_cast<char *>(m->data());
+        r.data_default.rec_string = const_cast<char *>(m->data());
+
+        callback(&r, data);
+        err = REC_ERR_OKAY;
+      }
+    }
   }
 
   return err;
@@ -551,8 +574,7 @@ RecErrT
 RecLookupMatchingRecords(unsigned rec_type, const char *match, void (*callback)(const RecRecord *, void *), void *data,
                          bool /* lock ATS_UNUSED */)
 {
-  int num_records;
-  DFA regex;
+  Regex regex;
 
   if (!regex.compile(match, RE_CASE_INSENSITIVE | RE_UNANCHORED)) {
     return REC_ERR_FAIL;
@@ -561,22 +583,36 @@ RecLookupMatchingRecords(unsigned rec_type, const char *match, void (*callback)(
   if ((rec_type & (RECT_PROCESS | RECT_NODE | RECT_PLUGIN))) {
     // First find the new metrics, this is a bit of a hack, because we still use the old
     // librecords callback with a "pseudo" record.
-    RecRecord tmp;
-
-    tmp.rec_type = RECT_PROCESS;
-
     for (auto &&[name, type, val] : ts::Metrics::instance()) {
-      if (regex.match(name.data()) >= 0) {
+      if (regex.exec(name.data())) {
+        RecRecord tmp;
+
+        tmp.rec_type = RECT_PROCESS;
+
         tmp.name         = name.data();
         tmp.data_type    = type == ts::Metrics::MetricType::COUNTER ? RECD_COUNTER : RECD_INT;
         tmp.data.rec_int = val;
         callback(&tmp, data);
       }
     }
-    // Fall through to return any matching string metrics
+    // Finally check string metrics
+    ts::Metrics::StaticString::instance().for_each([&](const std::string &name, const std::string &value) {
+      if (regex.exec(name)) {
+        RecRecord tmp;
+
+        tmp.rec_type = RECT_PROCESS;
+
+        tmp.name      = name.data();
+        tmp.data_type = RECD_STRING;
+        // NOTE(cmcfarlen): unfortunate relic here that the callbacks expect a non-const rec_string
+        // This should be temp until traffic_ctl uses ts::Metrics directly
+        tmp.data.rec_string = const_cast<char *>(value.c_str());
+        callback(&tmp, data);
+      }
+    });
   }
 
-  num_records = g_num_records;
+  int num_records = g_num_records;
   for (int i = 0; i < num_records; i++) {
     RecRecord *r = &(g_records[i]);
 
@@ -584,7 +620,7 @@ RecLookupMatchingRecords(unsigned rec_type, const char *match, void (*callback)(
       continue;
     }
 
-    if (regex.match(r->name) < 0) {
+    if (!regex.exec(r->name)) {
       continue;
     }
 
@@ -905,6 +941,12 @@ RecDumpRecords(RecT rec_type, RecDumpEntryCb callback, void *edata)
     callback(RECT_PLUGIN, edata, true, name.data(),
              type == Metrics::MetricType::COUNTER ? TS_RECORDDATATYPE_COUNTER : TS_RECORDDATATYPE_INT, &datum);
   }
+
+  ts::Metrics::StaticString::instance().for_each([&](const std::string &name, const std::string &value) {
+    datum.rec_string = const_cast<char *>(value.c_str());
+
+    callback(RECT_PLUGIN, edata, true, name.data(), TS_RECORDDATATYPE_STRING, &datum);
+  });
 }
 
 void
@@ -912,88 +954,6 @@ RecDumpRecordsHt(RecT rec_type)
 {
   RecDebug(DL_Note, "Dumping Records:");
   RecDumpRecords(rec_type, debug_record_callback, nullptr);
-}
-
-//-------------------------------------------------------------------------
-// Backwards compatibility ... TODO: Should eliminate these
-//-------------------------------------------------------------------------
-RecInt
-REC_ConfigReadInteger(const char *name)
-{
-  RecInt t = 0;
-  RecGetRecordInt(name, &t);
-  return t;
-}
-
-char *
-REC_ConfigReadString(const char *name)
-{
-  char *t = nullptr;
-  RecGetRecordString_Xmalloc(name, static_cast<RecString *>(&t));
-  return t;
-}
-
-RecFloat
-REC_ConfigReadFloat(const char *name)
-{
-  RecFloat t = 0;
-  RecGetRecordFloat(name, &t);
-  return t;
-}
-
-//-------------------------------------------------------------------------
-// Backwards compatibility. TODO: Should remove these.
-//-------------------------------------------------------------------------
-RecInt
-REC_readInteger(const char *name, bool *found, bool lock)
-{
-  ink_assert(name);
-  RecInt _tmp   = 0;
-  bool   _found = (RecGetRecordInt(name, &_tmp, lock) == REC_ERR_OKAY);
-
-  if (found) {
-    *found = _found;
-  }
-  return _tmp;
-}
-
-RecFloat
-REC_readFloat(char *name, bool *found, bool lock)
-{
-  ink_assert(name);
-  RecFloat _tmp   = 0.0;
-  bool     _found = (RecGetRecordFloat(name, &_tmp, lock) == REC_ERR_OKAY);
-
-  if (found) {
-    *found = _found;
-  }
-  return _tmp;
-}
-
-RecCounter
-REC_readCounter(char *name, bool *found, bool lock)
-{
-  ink_assert(name);
-  RecCounter _tmp   = 0;
-  bool       _found = (RecGetRecordCounter(name, &_tmp, lock) == REC_ERR_OKAY);
-
-  if (found) {
-    *found = _found;
-  }
-  return _tmp;
-}
-
-RecString
-REC_readString(const char *name, bool *found, bool lock)
-{
-  ink_assert(name);
-  RecString _tmp   = nullptr;
-  bool      _found = (RecGetRecordString_Xmalloc(name, &_tmp, lock) == REC_ERR_OKAY);
-
-  if (found) {
-    *found = _found;
-  }
-  return _tmp;
 }
 
 //-------------------------------------------------------------------------
@@ -1119,16 +1079,20 @@ RecConfigReadPersistentStatsPath()
 //-------------------------------------------------------------------------
 /// Generate a warning if the record is a configuration name/value but is not registered.
 void
-RecConfigWarnIfUnregistered()
+RecConfigWarnIfUnregistered(ConfigContext ctx)
 {
   RecDumpRecords(
     RECT_CONFIG,
-    [](RecT, void *, int registered_p, const char *name, int, RecData *) -> void {
+    [](RecT, void *edata, int registered_p, const char *name, int, RecData *) -> void {
       if (!registered_p) {
-        Warning("Unrecognized configuration value '%s'", name);
+        std::string err;
+        swoc::bwprint(err, "Unrecognized configuration value '{}'", name);
+        Warning("%s", err.c_str());
+        auto *ctx_ptr = static_cast<ConfigContext *>(edata);
+        ctx_ptr->log(err);
       }
     },
-    nullptr);
+    &ctx);
 }
 
 //-------------------------------------------------------------------------
