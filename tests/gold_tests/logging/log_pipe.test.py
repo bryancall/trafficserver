@@ -30,6 +30,10 @@ ts_counter = 1
 def get_ts(logging_config: list[str], disable_log_checks: bool = False) -> 'Process':
     """
     Create a Traffic Server process.
+
+    :param disable_log_checks: Whether to disable the default diagnostics log
+        checks on systems where the kernel may reject increasing the pipe
+        buffer size for an unprivileged Traffic Server process.
     """
     global ts_counter
     ts = Test.MakeATSProcess("ts{}".format(ts_counter), disable_log_checks=disable_log_checks)
@@ -127,7 +131,7 @@ logging:
 
 pipe_path = os.path.join(ts.Variables.LOGDIR, pipe_name)
 
-ts.Disk.diags_log.Content = Testers.ExcludesExpression(
+ts.Disk.diags_log.Content += Testers.ExcludesExpression(
     r"ERROR:(?! Set pipe size failed for pipe .*: Operation not permitted)", "The diagnostics should contain no unexpected errors.")
 ts.Disk.diags_log.Content += Testers.ExcludesExpression("FATAL:", "The diagnostics should contain no fatal errors.")
 
