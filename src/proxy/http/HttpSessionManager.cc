@@ -211,8 +211,10 @@ ServerSessionPool::acquireSession(sockaddr const *addr, CryptoHash const &hostna
     // Note the port is matched as part of the address key so it doesn't need to be checked again.
     if (match_style & (~TS_SERVER_SESSION_SHARING_MATCH_MASK_IP)) {
       while (iter != end) {
+#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wstringop-overread"
+#endif
         // Work around a GCC 11 compiler bug that incorrectly warns about a string overread:
         // https://gcc.gnu.org/bugzilla/show_bug.cgi?id=101361
         // This impacted ylinux edge 1.1 builds.
@@ -224,7 +226,9 @@ ServerSessionPool::acquireSession(sockaddr const *addr, CryptoHash const &hostna
           zret = HSMresult_t::DONE;
           break;
         }
+#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
+#endif
         ++iter;
       }
     } else {

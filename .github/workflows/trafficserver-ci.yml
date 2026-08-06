@@ -47,6 +47,7 @@ jobs:
     name: License audit (RAT)
     runs-on:
       group: yahoo-enterprise-runners
+      labels: x64
     timeout-minutes: 180
     container:
       image: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
@@ -95,6 +96,7 @@ jobs:
     name: Formatting
     runs-on:
       group: yahoo-enterprise-runners
+      labels: x64
     timeout-minutes: 180
     container:
       image: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
@@ -133,6 +135,7 @@ jobs:
     name: Unit and regression tests
     runs-on:
       group: yahoo-enterprise-runners
+      labels: x64
     timeout-minutes: 180
     container:
       image: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
@@ -186,6 +189,7 @@ jobs:
     name: AuTests
     runs-on:
       group: yahoo-enterprise-runners
+      labels: x64
     timeout-minutes: 180
     env:
       AUTEST_IMAGE: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest

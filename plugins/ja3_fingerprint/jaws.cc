@@ -31,7 +31,6 @@
 #include <cstddef>
 #include <iterator>
 #include <stdexcept>
-#include <utility>
 
 #include "token_stream.h"
 
@@ -194,8 +193,8 @@ get_JAWS_parts(std::string_view JA3_string)
   TokenStream tokens{JA3_string, JA3_part_delimiter};
   // The first JA3 token is the TLS version.
   tokens.skip();
-  return JAWSParts{std::move(get_ciphers_score(tokens.consume())), std::move(get_extensions_score(tokens.consume())),
-                   std::move(get_elliptic_curves_score(tokens.consume()))};
+  return JAWSParts{get_ciphers_score(tokens.consume()), get_extensions_score(tokens.consume()),
+                   get_elliptic_curves_score(tokens.consume())};
 }
 
 static std::string
