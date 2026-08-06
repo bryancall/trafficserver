@@ -132,7 +132,8 @@ def _get_bound_ports() -> Set[int]:
     try:
         connections = psutil.net_connections(kind='all')
         for conn in connections:
-            if conn.laddr and (conn.status == psutil.CONN_LISTEN or conn.type == socket.SOCK_DGRAM):
+            if (conn.family in (socket.AF_INET, socket.AF_INET6) and conn.laddr and
+                (conn.status == psutil.CONN_LISTEN or conn.type == socket.SOCK_DGRAM)):
                 ports.add(conn.laddr.port)
     except psutil.AccessDenied:
         # Mac OS X doesn't allow net_connections() to be called without root.
@@ -142,7 +143,8 @@ def _get_bound_ports() -> Set[int]:
             except (psutil.AccessDenied, psutil.NoSuchProcess):
                 continue
             for conn in connections:
-                if conn.laddr and (conn.status == psutil.CONN_LISTEN or conn.type == socket.SOCK_DGRAM):
+                if (conn.family in (socket.AF_INET, socket.AF_INET6) and conn.laddr and
+                    (conn.status == psutil.CONN_LISTEN or conn.type == socket.SOCK_DGRAM)):
                     ports.add(conn.laddr.port)
     return ports
 
