@@ -31,5 +31,6 @@ remap/remap_load_missing_failure.test.py
 # parallel runner load.
 timeout/default_inactivity_timeout.test.py
 
-# Must run after tls_conn_timeout and starts 14 ATS instances at once.
+# Each must run after tls_conn_timeout and starts 14 ATS instances at once.
+next_hop/zzz_strategies_peer/zzz_strategies_peer.test.py
 next_hop/zzz_strategies_peer2/zzz_strategies_peer2.test.py
