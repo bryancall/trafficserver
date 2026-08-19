@@ -112,6 +112,24 @@ get_at_header_source_metric(HttpTransact::AtHeaderSource source)
 
   return nullptr;
 }
+
+void
+log_stripped_at_headers(HttpTransact::AtHeaderSource source, std::int64_t sm_id, std::uint64_t stripped_count)
+{
+  auto const source_name = get_at_header_source_name(source);
+
+  switch (source) {
+  case HttpTransact::AtHeaderSource::CLIENT_REQUEST:
+    SiteThrottledWarning("[%" PRId64 "] stripped %" PRIu64 " internal @ headers from client request", sm_id, stripped_count);
+    return;
+  case HttpTransact::AtHeaderSource::ORIGIN_RESPONSE:
+    SiteThrottledWarning("[%" PRId64 "] stripped %" PRIu64 " internal @ headers from origin response", sm_id, stripped_count);
+    return;
+  }
+
+  SiteThrottledWarning("[%" PRId64 "] stripped %" PRIu64 " internal @ headers from %.*s", sm_id, stripped_count,
+                       static_cast<int>(source_name.size()), source_name.data());
+}
 } // namespace
 
 /**
@@ -124,19 +142,21 @@ get_at_header_source_metric(HttpTransact::AtHeaderSource source)
 void
 HttpTransact::strip_at_headers(HTTPHdr &header, AtHeaderSource source, std::int64_t sm_id)
 {
-  auto const metric      = get_at_header_source_metric(source);
-  auto const source_name = get_at_header_source_name(source);
+  std::uint64_t stripped_count{0};
 
   for (auto field = header.begin(); field != header.end();) {
     auto current = field++;
     auto name    = current->name_get();
 
     if (!name.empty() && name[0] == '@') {
-      Metrics::Counter::increment(metric);
-      Error("[%" PRId64 "] stripped internal @ header from %.*s: %.*s", sm_id, static_cast<int>(source_name.size()),
-            source_name.data(), static_cast<int>(name.size()), name.data());
+      ++stripped_count;
       header.field_delete(&*current, false);
     }
+  }
+
+  if (stripped_count > 0) {
+    Metrics::Counter::increment(get_at_header_source_metric(source), stripped_count);
+    log_stripped_at_headers(source, sm_id, stripped_count);
   }
 }
 
