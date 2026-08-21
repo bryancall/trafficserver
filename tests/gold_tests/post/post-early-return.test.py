@@ -62,7 +62,7 @@ ts.Disk.records_config.update(
     })
 
 mock_origin = os.path.join(Test.Variables.AtsTestToolsDir, 'mock_origin.py')
-mock_origin_args = '--status 420 --reason "Be Calm"'
+mock_origin_args = '--status 420 --reason "Be Calm" --header "Connection: close"'
 
 server1 = Test.Processes.Process(
     "server1", f"python3 {mock_origin} {Test.Variables.upstream_port1} {mock_origin_args} --output outserver1")

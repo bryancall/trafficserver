@@ -1799,6 +1799,10 @@ HTTP Redirection
 
    .. note:: In previous versions proxy.config.http.redirection_enabled had to be set to 1 before this setting was evaluated.  Now setting :ts:cv:`proxy.config.http.number_of_redirections` to a value greater than zero is sufficient to cause |TS| to follow redirects.
 
+   .. note:: For POST requests, if this is set to a positive value, then you should also consider
+             :ts:cv:`proxy.config.http.post_copy_size`, because a larger POST body may force |TS|
+             to disable the redirect.
+
 .. ts:cv:: CONFIG proxy.config.http.redirect_host_no_port INT 1
    :reloadable:
 
