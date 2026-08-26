@@ -1229,18 +1229,42 @@ uds-group
    ``host``      Re-use server sessions, checking that the fully qualified
                  domain name matches. In addition, if the session uses TLS, it also
                  checks that the current transaction's host header value matches the session's SNI.
-   ``both``      Equivalent to ``host,ip``.
+   ``both``      Equivalent to ``host,ip,cert``.
    ``hostonly``  Check that the fully qualified domain name matches.
    ``sni``       Check that the SNI of the session matches the SNI that would be used to
                  create a new session.  Only applicable for TLS sessions.
-   ``cert``      Check that the certificate file name used for the server session matches the
-                 certificate file name that would be used for the new server session.  Only
-                 applicable for TLS sessions.
+   ``cert``      Check that the client certificate |TS| would present when opening a
+                 new connection to the origin matches the one the pooled session
+                 authenticated with, as selected by
+                 :ts:cv:`proxy.config.ssl.client.cert.filename`.  This is the certificate
+                 |TS| sends to the origin, not the certificate the origin sends back.
+                 Only applicable for TLS sessions.
    ============= ===================================================================
 
    The setting must contain at least one of ``ip``, ``host``, ``hostonly`` or ``both``
    for session reuse to operate.  The other values may be used for greater control
    with TLS session reuse.
+
+   ``both`` includes ``cert`` because the outbound client certificate is
+   overridable per transaction, so a pooled TLS session that authenticated with
+   one client certificate must not be reused for a transaction configured to
+   present a different one.  The origin authorizes the connection on the
+   certificate presented during the handshake, and reuse performs no second
+   handshake.  See :ref:`admin-mtls` for the configurations this applies to.
+
+   ``cert`` compares only the value of
+   :ts:cv:`proxy.config.ssl.client.cert.filename`, including its per-transaction
+   overrides.  A certificate selected by a :file:`sni.yaml` ``client_cert`` entry
+   is not visible to it, and because those entries are keyed on the outbound SNI,
+   ``sni`` is the value that separates the identities they select.
+
+   Including ``cert`` makes sessions less shareable for deployments that
+   configure a client certificate, which increases the number of outbound
+   handshakes.  Deployments that configure no client certificate are unaffected,
+   because the comparison is skipped entirely for non-TLS origins and compares
+   two empty values otherwise.  A deployment that needs the previous behavior can
+   set ``ip,host`` explicitly, which selects the same validators ``both`` did
+   before ``cert`` was added.
 
 .. note::
 
@@ -1799,8 +1823,9 @@ HTTP Redirection
 
    .. note:: In previous versions proxy.config.http.redirection_enabled had to be set to 1 before this setting was evaluated.  Now setting :ts:cv:`proxy.config.http.number_of_redirections` to a value greater than zero is sufficient to cause |TS| to follow redirects.
 
-   .. note:: POST request. If this is set to a positive value, then :ts:cv:`proxy.config.http.post_copy_size` should also
-             be considered as having a larger POST body may force |TS| to disable the redirect.
+   .. note:: For POST requests, if this is set to a positive value, then you should also consider
+             :ts:cv:`proxy.config.http.post_copy_size`, because a larger POST body may force |TS|
+             to disable the redirect.
 
 .. ts:cv:: CONFIG proxy.config.http.redirect_host_no_port INT 1
    :reloadable:
@@ -2010,6 +2035,94 @@ Origin Server Connect Attempts
    the connection. Useful when the origin supports keep-alive, removing the time needed to set up a
    new connection from the next request at the expense of added (inactive) connections.
 
+.. ts:cv:: CONFIG proxy.config.http.per_server.connection.metric_enabled INT 0
+   :reloadable:
+   :overridable:
+
+   Enable per upstream server connection metrics. These metrics are dynamically named, one set per
+   upstream server group, so the number of them scales with the number of distinct upstream servers
+   seen. See :ref:`per-server-connection-metrics`.
+
+   ===== ======================================================================================
+   Value Effect
+   ===== ======================================================================================
+   ``0`` No per server connection metrics.
+   ``1`` Per server connection metrics are collected for each upstream server group.
+   ===== ======================================================================================
+
+   What is published from them is controlled separately by
+   :ts:cv:`proxy.config.http.per_server.connection.metric_aggregate`, which by default publishes the
+   per group metrics themselves.
+
+   Because this is overridable, metrics can be enabled for the upstreams of interest and left off
+   for the rest, for example with :ref:`admin-plugins-conf-remap` on a specific mapping.
+
+   The value is applied when a connection group is created. Where two mappings that disagree about
+   this setting resolve to the same group -- that is, the same key under
+   :ts:cv:`proxy.config.http.per_server.connection.match` -- the transaction that creates the group
+   determines its metrics, and later transactions do not change them. A group is discarded once its
+   connection count reaches zero, so *raising* the level of publication is picked up the next time
+   that upstream is reopened: enabling metrics, or enabling the aggregates, takes effect as upstreams
+   reconnect. Lowering it does not. Metrics are never retired once published, so disabling this
+   setting, or switching
+   :ts:cv:`proxy.config.http.per_server.connection.metric_aggregate` to ``2``, leaves the names that
+   are already published in place, frozen at their last sampled value, until |TS| is restarted. This
+   affects only which metrics exist; enforcement of
+   :ts:cv:`proxy.config.http.per_server.connection.max` uses the group's own connection count and is
+   unaffected.
+
+.. ts:cv:: CONFIG proxy.config.http.per_server.connection.metric_aggregate INT 0
+   :reloadable:
+   :overridable:
+
+   Control what is published from the per server connection metrics enabled by
+   :ts:cv:`proxy.config.http.per_server.connection.metric_enabled`. Has no effect when that setting
+   is ``0``.
+
+   A per hostname aggregate sums a counter across every group belonging to that hostname that has
+   aggregation enabled, and exists only for
+   :ts:cv:`match type <proxy.config.http.per_server.connection.match>` ``both``, since that is the
+   only match type whose group key carries the hostname. See :ref:`per-server-connection-metrics`.
+
+   ===== ======================================================================================
+   Value Effect
+   ===== ======================================================================================
+   ``0`` No aggregates. The per group metrics are published under their own names.
+   ``1`` Publish the per hostname aggregates and the per group metrics.
+   ``2`` Publish only the per hostname aggregates. The per group metrics from which they are
+         computed are collected but not published, which keeps the number of published metrics
+         proportional to hostnames rather than to groups.
+   ===== ======================================================================================
+
+   With value ``2``, a group that has no aggregate to belong to -- any match type other than
+   ``both`` -- has its per group metrics published anyway, since otherwise nothing at all would be
+   reported for it.
+
+   Values ``0`` and ``1`` can produce a very large number of metrics when the match type includes the
+   address or port, since there is then one set per address and port rather than one per hostname.
+
+   Like :ts:cv:`proxy.config.http.per_server.connection.metric_enabled`, this is applied when a
+   connection group is created, with the same consequence for mappings that disagree and resolve to
+   the same group. A group joins its hostname's aggregate only if the mapping that first opened that
+   upstream had aggregation enabled, so mappings that disagree for one hostname produce an aggregate
+   that covers only part of it.
+
+   The reload is one-directional for the same reason given under
+   :ts:cv:`proxy.config.http.per_server.connection.metric_enabled`. Raising the value takes effect
+   as upstreams reconnect, but moving to ``2`` does not hide per group metrics that are already
+   published, and moving from ``1`` to ``0`` does not stop the hostname aggregates from publishing.
+   Reducing the number of published metrics therefore requires a restart, which matters most for
+   ``2``, the value chosen specifically to bound that number.
+
+.. ts:cv:: CONFIG proxy.config.http.per_server.connection.metric_prefix STRING NULL
+   :reloadable:
+
+   An optional prefix inserted into the per server connection metric names, between the fixed
+   ``proxy.process.http.per_server.<counter>.`` portion of the name and the upstream server group
+   or hostname. Useful to distinguish metrics from separate
+   :ts:cv:`match <proxy.config.http.per_server.connection.match>` configurations sharing the same
+   upstream. See :ref:`per-server-connection-metrics`.
+
 .. ts:cv:: CONFIG proxy.config.http.connect_attempts_rr_retries INT 3
    :reloadable:
    :overridable:
@@ -2029,6 +2142,20 @@ Origin Server Connect Attempts
 .. ts:cv:: CONFIG proxy.config.http.post.check.content_length.enabled INT 1
 
     Enables (``1``) or disables (``0``) checking the Content-Length: Header for a POST request.
+
+.. ts:cv:: CONFIG proxy.config.http.reject_head_with_content INT 1
+   :reloadable:
+   :overridable:
+
+   Rejects (``1``) HEAD requests that carry non-empty content, declared via a
+   non-zero ``Content-Length`` or a chunked ``Transfer-Encoding``, with a
+   ``400 Bad Request`` response.
+
+   RFC 9110 § 9.3.2 states that a client *SHOULD NOT* send content in a HEAD
+   request.  Enabling this setting enforces that recommendation.
+
+   Setting this to ``0`` allows HEAD requests with a body to be forwarded to
+   the origin.  Disabling this setting may introduce security risks.
 
 .. ts:cv:: CONFIG proxy.config.http.down_server.cache_time INT 60
    :reloadable:
@@ -4104,6 +4231,42 @@ Reverse Proxy
 
    The URL to which to redirect requests with no host headers (reverse
    proxy).
+
+Operator Regex Rules
+====================
+
+.. ts:cv:: CONFIG proxy.config.regex.anchor_policy_rules INT 0
+   :reloadable:
+
+   Require operator-authored regex rules that drive policy decisions to match
+   the whole subject, instead of matching any subject that merely contains a
+   match.
+
+   Applies to ``map_with_referer``, the ``*_regex`` rules in
+   :file:`cache.config`, :file:`parent.config` and :file:`splitdns.config`, and
+   to the ``url_sig``, ``access_control``, ``geoip_acl``, ``maxmind_acl`` and
+   ``tls_bridge`` plugins. ``regex_map`` always requires a whole-host match and
+   is unaffected.
+
+   With the default of ``0``, matching is unchanged and each rule not anchored to
+   the whole subject is reported at config load with a ``[regex-anchor]``
+   warning. A rule already written as ``^...$`` is not reported, so the report
+   shrinks as patterns are rewritten and reaches empty when enforcement is safe
+   to enable. With ``1`` each pattern the policy had to anchor is reported at
+   ``NOTE`` severity instead, so a rule added later is not silent.
+
+   Patterns compile when a configuration is loaded and this record moves no
+   file's modification time, so :program:`traffic_ctl` ``config reload``
+   recompiles nothing by itself — touch the affected configuration files too, or
+   restart. ``tls_bridge`` picks the setting up only on restart.
+
+   Enabling this makes substring-style patterns such as ``\.pdf`` match nothing,
+   which turns their rule into a no-op. It also affects patterns already written
+   as ``^...$``, because a trailing ``$`` still permits a final newline while
+   enforcement does not. ``geoip_acl`` inverts its ACL rather than going inert.
+   Audit the warnings first.
+
+   .. seealso:: :ref:`admin-regex-best-practices`
 
 URL Remap Rules
 ===============
