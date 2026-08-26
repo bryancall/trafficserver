@@ -2140,7 +2140,7 @@ HttpSM::state_read_server_response_header(int event, void *data)
 
     // POST body tunnel management on early server response.
     //
-    // Design table (source of truth):
+    // Design table:
     //
     //                1xx       2xx       3xx/4xx/5xx
     // Keep-Alive    open *1   open *1   open *2
@@ -2154,19 +2154,37 @@ HttpSM::state_read_server_response_header(int event, void *data)
     // "open"  = keep POST body tunnel alive, send body completely.
     // "CLOSE" = abort tunnel immediately, mark connections NO_KEEPALIVE.
     //
+    // HEAD is CLOSE in every cell; see below.
+    //
     // If the tunnel is kept open, the request body should be sent out completely
     // unless the client stops sending it.
+    //
+    // The table applies to methods whose content carries meaning.  Content in a HEAD request
+    // cannot alter the meaning or target of the request, so holding the response back until that
+    // body completes changes nothing and can stall the transaction.  Abort instead, and reuse
+    // neither connection because the request is framed ambiguously for the next hop.  Reachable
+    // only when reject_head_with_content is disabled.
     if (tunnel.is_tunnel_alive()) {
       SMDbg(dbg_ctl_http_tproxy, "Tunnel alive");
       HTTPStatus status_code = t_state.hdr_info.server_response.status_get();
 
       // Check if Connection: close header is present
       bool const connection_close = !t_state.hdr_info.server_response.is_keep_alive_set();
+      bool const request_is_head  = t_state.hdr_info.server_request.method_get_wksidx() == HTTP_WKSIDX_HEAD;
 
-      // Abort tunnel only if Connection: close is present AND status is error (3xx/4xx/5xx)
-      if (connection_close && status_code >= HTTPStatus::MULTIPLE_CHOICES && status_code <= HTTPStatus::HTTPVER_NOT_SUPPORTED) {
-        SMDbg(dbg_ctl_http_tproxy, "Aborting tunnel. Connection: close header present and status is %d (3xx/4xx/5xx)",
-              static_cast<int>(status_code));
+      // Abort tunnel for HEAD, or if Connection: close is present AND status is error (3xx/4xx/5xx).
+      // The upper bound is numeric because an origin may send a code that HTTPStatus does not
+      // enumerate; the enum stops at 505, so codes such as 508 or 599 would otherwise be missed.
+      bool const should_abort = request_is_head || (connection_close && status_code >= HTTPStatus::MULTIPLE_CHOICES &&
+                                                    static_cast<int>(status_code) <= 599);
+
+      if (should_abort) {
+        if (request_is_head) {
+          SMDbg(dbg_ctl_http_tproxy, "Aborting tunnel. Content in a HEAD request has no defined semantics");
+        } else {
+          SMDbg(dbg_ctl_http_tproxy, "Aborting tunnel. Connection: close header present and status is %d (3xx/4xx/5xx)",
+                static_cast<int>(status_code));
+        }
         tunnel.abort_tunnel();
 
         // Close connections for cleanup
@@ -2272,10 +2290,8 @@ HttpSM::state_read_server_response_header(int event, void *data)
       // tunnel_handler_post() resumes response processing.
       //
       // Set nbytes = INT64_MAX so the iocore doesn't fire a premature
-      // READ_COMPLETE (header parse capped nbytes at ndone).  Route any
-      // arriving events to state_server_response_defer_read which absorbs
-      // them; we deliberately don't reenable so TCP backpressure throttles
-      // the origin until the POST tunnel completes.
+      // READ_COMPLETE.  Route any arriving events to
+      // state_server_response_defer_read which absorbs them.
       SMDbg(dbg_ctl_http_seq, "Defer processing response until post body is processed (status %d)", static_cast<int>(status_code));
       server_entry->read_vio->nbytes = INT64_MAX;
       server_entry->vc_read_handler  = &HttpSM::state_server_response_defer_read;
@@ -2305,8 +2321,7 @@ HttpSM::state_read_server_response_header(int event, void *data)
 }
 
 // Absorb server read events while the POST body tunnel is still running and we
-// already parsed the response header.  Bytes stay in the server read buffer for
-// the response tunnel once tunnel_handler_post() runs do_api_callout().
+// already parsed the response header.
 int
 HttpSM::state_server_response_defer_read(int event, void *data)
 {
@@ -6005,7 +6020,7 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
 
   // See if the outbound connection tracker data is needed. If so, get it here for consistency.
   if (t_state.txn_conf->connection_tracker_config.server_max > 0 || t_state.txn_conf->connection_tracker_config.server_min > 0 ||
-      t_state.http_config_param->global_connection_tracker_config.metric_enabled) {
+      t_state.txn_conf->connection_tracker_config.metric_enabled) {
     t_state.outbound_conn_track_state =
       ConnectionTracker::obtain_outbound(t_state.txn_conf->connection_tracker_config,
                                          std::string_view{t_state.current.server->name}, t_state.current.server->dst_addr);
@@ -6033,9 +6048,11 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
 
     ct_state.update_max_count(ccount);
   } else if (t_state.txn_conf->connection_tracker_config.server_min > 0 ||
-             t_state.http_config_param->global_connection_tracker_config.metric_enabled) {
+             t_state.txn_conf->connection_tracker_config.metric_enabled) {
     auto &ct_state = t_state.outbound_conn_track_state;
-    ct_state.reserve();
+    // Feed the count through as well, otherwise the group's peak stays at zero whenever metrics
+    // are enabled without a configured maximum.
+    ct_state.update_max_count(ct_state.reserve());
   }
 
   // We did not manage to get an existing session and need to open a new connection
@@ -7372,12 +7389,8 @@ HttpSM::setup_100_continue_transfer()
     //
     // We cannot call tunnel.reset() — it asserts active == false.
     // Write the 1xx directly to the UA VC using the same pattern as the
-    // auto-send (line ~787).  state_watch_for_client_abort handles
-    // WRITE_READY (reenable) and WRITE_COMPLETE (free buffer).
+    // auto-send.
     //
-    // Do NOT call setup_server_read_response_header() or change the
-    // default handler — tunnel_handler_post() handles both after the
-    // body tunnel finishes (it checks milestones for the 1xx status).
     SMDbg(dbg_ctl_http, "Tunnel active, writing 1xx directly to UA VC");
 
     if (_ua.get_entry()->write_buffer) {
@@ -7411,8 +7424,7 @@ HttpSM::setup_100_continue_transfer()
 
   // Not calling setup_server_read_response_header() here.
   // If we set up the read here the 200 OK can arrive before client_response is destroyed in
-  // tunnel_handler_100_continue(), causing an assertion failure(HttpTransactHeaders.cc:~220)
-  // The response header read will be set up after the tunnel completes(tunnel_handler_post)
+  // tunnel_handler_100_continue(), causing an assertion failure(HttpTransactHeaders.cc)
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -8653,6 +8665,20 @@ HttpSM::set_next_state()
         t_state.hdr_info.client_response.create(HTTPType::RESPONSE);
         t_state.hdr_info.client_response.copy(&t_state.hdr_info.transform_response);
       }
+    }
+
+    // The origin may answer before it has read the request body, for instance a POST carrying
+    // Expect: 100-continue that is answered immediately. Whatever the origin never read is still
+    // queued on the client connection and would otherwise be framed as the next request, so drain
+    // it here, or drop keep-alive when it cannot be drained. Do this after deciding whether to
+    // bypass the response transform so the header selected for the client is marked for close.
+    bool const    is_chunked_body     = t_state.client_info.transfer_encoding == HttpTransact::TransferEncoding_t::CHUNKED;
+    int64_t const declared_body_bytes = t_state.hdr_info.client_request.get_content_length();
+    bool const    was_body_forwarded =
+      is_chunked_body ? client_request_body_bytes > 0 : client_request_body_bytes >= declared_body_bytes;
+
+    if (_ua.get_txn() != nullptr && (is_chunked_body || declared_body_bytes > 0) && !was_body_forwarded) {
+      do_drain_request_body(transform_info.vc ? t_state.hdr_info.transform_response : t_state.hdr_info.client_response);
     }
 
     if (transform_info.vc) {

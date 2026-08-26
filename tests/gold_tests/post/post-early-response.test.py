@@ -292,14 +292,18 @@ test_run_200.Processes.Default.StartBefore(server_200)
 test_run_200.Processes.Default.StartBefore(ts_200)
 
 test_run_200.Command = f"for i in {{{{1..2}}}}; do curl --limit-rate 500k -H \"Expect:\" -d @large_post_body \"http://127.0.0.1:{ts_200.Variables.port}/200_unbuf/?i=$$i\" -H \"Content-Type: text/plain\" -sSv ; done"
-# nginx `return 200` doesn't drain the POST body, so the tunnel times out (408 to client).
-# Verify that ATS received and deferred the 200 per the table behavior.
+# nginx `return 200` doesn't drain the POST body.  ATS holds the response until the body
+# completes and then delivers it, so the client receives the 200 rather than a timeout.
 ts_200.Disk.traffic_out.Content += Testers.ContainsExpression("status 200", "ATS should receive and defer the 200 response")
 ts_200.Disk.traffic_out.Content += Testers.ContainsExpression("Tunnel alive", "Tunnel should be alive when 200 arrives")
 ts_200.Disk.traffic_out.Content += Testers.ExcludesExpression(
     "Aborting tunnel", "Tunnel should NOT be aborted for 2xx with Keep-Alive")
 ts_200.Disk.traffic_out.Content += Testers.ExcludesExpression(
     "HTTP/1.1 400 Bad Request", "Should all be OK, well, at least no 400 Bad Request.")
+test_run_200.Processes.Default.Streams.stderr += Testers.ContainsExpression(
+    "HTTP/1.1 200 OK", "Client should receive the deferred 200 response")
+test_run_200.Processes.Default.Streams.stderr += Testers.ExcludesExpression(
+    "HTTP/1.1 408", "Client should not receive a request timeout")
 test_run_200.StillRunningAfter = server_200
 test_run_200.StillRunningAfter = ts_200
 test_run_200.Processes.Default.ReturnCode = 0
@@ -311,14 +315,18 @@ test_run_400.Processes.Default.StartBefore(server_400)
 test_run_400.Processes.Default.StartBefore(ts_400)
 
 test_run_400.Command = f"for i in {{{{1..2}}}}; do curl --limit-rate 500k -H \"Expect:\" -d @large_post_body \"http://127.0.0.1:{ts_400.Variables.port}/400/?i=$$i\" -H \"Content-Type: text/plain\" -sSv ; done"
-# nginx `return 420` doesn't read the POST body, so the tunnel times out (408 to client).
-# Verify that ATS received and deferred the 420 per the table behavior.
+# nginx `return 420` doesn't read the POST body.  ATS holds the response until the body
+# completes and then delivers it, so the client receives the 420 rather than a timeout.
 ts_400.Disk.traffic_out.Content += Testers.ContainsExpression("status 420", "ATS should receive and defer the 420 response")
 ts_400.Disk.traffic_out.Content += Testers.ContainsExpression("Tunnel alive", "Tunnel should be alive when 420 arrives")
 ts_400.Disk.traffic_out.Content += Testers.ExcludesExpression(
     "Aborting tunnel", "Tunnel should NOT be aborted due to Connection: keep-alive")
 ts_400.Disk.traffic_out.Content += Testers.ExcludesExpression(
     "HTTP/1.1 400 Bad Request", "Should all be OK, well, at least no 400 Bad Request.")
+test_run_400.Processes.Default.Streams.stderr += Testers.ContainsExpression(
+    "HTTP/1.1 420", "Client should receive the deferred 420 response")
+test_run_400.Processes.Default.Streams.stderr += Testers.ExcludesExpression(
+    "HTTP/1.1 408", "Client should not receive a request timeout")
 test_run_400.StillRunningAfter = server_400
 test_run_400.StillRunningAfter = ts_400
 test_run_400.Processes.Default.ReturnCode = 0
@@ -353,14 +361,18 @@ test_run_307.Processes.Default.StartBefore(server_307)
 test_run_307.Processes.Default.StartBefore(ts_307)
 
 test_run_307.Command = f"for i in {{{{1..2}}}}; do curl --limit-rate 500k -H \"Expect:\" -d @large_post_body \"http://127.0.0.1:{ts_307.Variables.port}/307/?i=$$i\" -H \"Content-Type: text/plain\" -sSv ; done"
-# nginx `return 307` doesn't read the POST body, so the tunnel times out (408 to client).
-# Verify that ATS received and deferred the 307 per the table behavior.
+# nginx `return 307` doesn't read the POST body.  ATS holds the response until the body
+# completes and then delivers it, so the client receives the 307 rather than a timeout.
 ts_307.Disk.traffic_out.Content += Testers.ContainsExpression("status 307", "ATS should receive and defer the 307 response")
 ts_307.Disk.traffic_out.Content += Testers.ContainsExpression("Tunnel alive", "Tunnel should be alive when 307 arrives")
 ts_307.Disk.traffic_out.Content += Testers.ExcludesExpression(
     "Aborting tunnel", "Tunnel should NOT be aborted due to Connection: keep-alive")
 ts_307.Disk.traffic_out.Content += Testers.ExcludesExpression(
     "HTTP/1.1 400 Bad Request", "Should all be OK, well, at least no 400 Bad Request.")
+test_run_307.Processes.Default.Streams.stderr += Testers.ContainsExpression(
+    "HTTP/1.1 307 Temporary Redirect", "Client should receive the deferred 307 response")
+test_run_307.Processes.Default.Streams.stderr += Testers.ExcludesExpression(
+    "HTTP/1.1 408", "Client should not receive a request timeout")
 test_run_307.StillRunningAfter = server_307
 test_run_307.StillRunningAfter = ts_307
 test_run_307.Processes.Default.ReturnCode = 0
@@ -405,14 +417,18 @@ test_run_500.Processes.Default.StartBefore(server_500)
 test_run_500.Processes.Default.StartBefore(ts_500)
 
 test_run_500.Command = f"for i in {{{{1..2}}}}; do curl --limit-rate 500k -H \"Expect:\" -d @large_post_body \"http://127.0.0.1:{ts_500.Variables.port}/500/?i=$$i\" -H \"Content-Type: text/plain\" -sSv ; done"
-# nginx `return 500` doesn't read the POST body, so the tunnel times out (408 to client).
-# Verify that ATS received and deferred the 500 per the table behavior.
+# nginx `return 500` doesn't read the POST body.  ATS holds the response until the body
+# completes and then delivers it, so the client receives the 500 rather than a timeout.
 ts_500.Disk.traffic_out.Content += Testers.ContainsExpression("status 500", "ATS should receive and defer the 500 response")
 ts_500.Disk.traffic_out.Content += Testers.ContainsExpression("Tunnel alive", "Tunnel should be alive when 500 arrives")
 ts_500.Disk.traffic_out.Content += Testers.ExcludesExpression(
     "Aborting tunnel", "Tunnel should NOT be aborted due to Connection: keep-alive")
 ts_500.Disk.traffic_out.Content += Testers.ExcludesExpression(
     "HTTP/1.1 400 Bad Request", "Should all be OK, well, at least no 400 Bad Request.")
+test_run_500.Processes.Default.Streams.stderr += Testers.ContainsExpression(
+    "HTTP/1.1 500 Internal Server Error", "Client should receive the deferred 500 response")
+test_run_500.Processes.Default.Streams.stderr += Testers.ExcludesExpression(
+    "HTTP/1.1 408", "Client should not receive a request timeout")
 test_run_500.StillRunningAfter = server_500
 test_run_500.StillRunningAfter = ts_500
 test_run_500.Processes.Default.ReturnCode = 0
@@ -447,14 +463,18 @@ test_run_200_close.Processes.Default.StartBefore(ts_200_close)
 
 test_run_200_close.Command = f"for i in {{{{1..2}}}}; do curl --limit-rate 500k -H \"Expect:\" -d @large_post_body \"http://127.0.0.1:{ts_200_close.Variables.port}/200/?i=$$i\" -H \"Content-Type: text/plain\" -sSv ; done"
 # nginx `return 200` + Connection: close doesn't drain the POST body.  Per the table (*3),
-# ATS keeps the tunnel open, but since the server closed the connection the body can't be sent
-# and the tunnel eventually times out.  Verify that ATS deferred correctly.
+# Connection: close is not a request for immediate abort, so ATS keeps the tunnel open, lets the
+# body finish, and then delivers the 200 to the client.
 ts_200_close.Disk.traffic_out.Content += Testers.ContainsExpression("status 200", "ATS should receive and defer the 200 response")
 ts_200_close.Disk.traffic_out.Content += Testers.ContainsExpression("Tunnel alive", "Tunnel should be alive when 200 arrives")
 ts_200_close.Disk.traffic_out.Content += Testers.ExcludesExpression(
     "Aborting tunnel", "Tunnel should NOT be aborted for 2xx even with Connection: close")
 ts_200_close.Disk.traffic_out.Content += Testers.ExcludesExpression(
     "HTTP/1.1 400 Bad Request", "Should all be OK, well, at least no 400 Bad Request.")
+test_run_200_close.Processes.Default.Streams.stderr += Testers.ContainsExpression(
+    "HTTP/1.1 200 OK", "Client should receive the deferred 200 response")
+test_run_200_close.Processes.Default.Streams.stderr += Testers.ExcludesExpression(
+    "HTTP/1.1 408", "Client should not receive a request timeout")
 test_run_200_close.StillRunningAfter = server_200_close
 test_run_200_close.StillRunningAfter = ts_200_close
 test_run_200_close.Processes.Default.ReturnCode = 0

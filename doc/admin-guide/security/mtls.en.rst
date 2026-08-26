@@ -17,6 +17,8 @@
 
 .. include:: ../../common.defs
 
+.. _admin-mtls:
+
 Mututal TLS
 ***********
 
@@ -98,6 +100,29 @@ Then you would set :ts:cv:`proxy.config.ssl.CA.cert.filename` to client_CA_bundl
           verify_client_ca_certs: partners_bundle.pem
           verify_client: STRICT
 
+Session resumption across co-hosted SNIs
+----------------------------------------
+TLS session resumption never asks the client for its certificate again, so a resumed session
+carries forward whatever peer certificate the original handshake produced.  |TS| therefore
+re-evaluates that certificate against the current SNI's policy as the handshake completes, and
+rejects the handshake when it does not satisfy it: either because the session carries no client
+certificate and the current SNI requires one, or because the certificate it does carry is not
+trusted by the certificate authorities configured for that SNI.  Rejections increment
+:ts:stat:`proxy.process.ssl.user_agent_resumed_cert_rejected`.
+
+Note that the certificate is re-validated rather than trusted on the strength of the result
+cached when the session was created.  That cached result was reached against whichever CA bundle
+applied to the SNI that issued the session, so relying on it would let two tenants sharing a
+listener at the same ``verify_client`` level accept each other's client certificates.
+
+Two caveats follow.  First, a session restored from a ticket may not carry the intermediate
+certificates the client originally presented, so a client certificate issued by an intermediate
+CA needs that intermediate present in the applicable ``verify_client_ca_certs`` bundle (or in
+:ts:cv:`proxy.config.ssl.CA.cert.filename`) for its sessions to survive resumption.  Second,
+|TS| cannot bind a ticket to the SNI it was issued under, so resumption between two SNIs that
+both use ``verify_client: NONE`` is still accepted.  Where tenants have genuinely different
+security postures, prefer giving them separate listeners rather than co-hosting them on one.
+
 Guidance for testing
 --------------------
 If you use curl to test your SNI-based Traffic Server configuration, you must make sure the
@@ -149,7 +174,29 @@ starts with /pci will use the pci.pem certificate. ::
 
    map /case1 https://server.com/case1 @plugin=conf_remap.so @pparam=proxy.config.ssl.client.cert.filename=customer-case1.pem
    map /case2 https://server.com/case2 @plugin=conf_remap.so @pparam=proxy.config.ssl.client.cert.filename=customer-case2.pem
-   map https://bank.example.com/pci https://pci.server.com/ @plugin=conf_remap.so @param=proxy.config.ss.client.cert.filename=pci.pem
+   map https://bank.example.com/pci https://pci.server.com/ @plugin=conf_remap.so @pparam=proxy.config.ssl.client.cert.filename=pci.pem
+
+Outbound session reuse and client certificates
+----------------------------------------------
+Two remap rules that present different client certificates can reach the same
+origin, so a pooled outbound session has to be matched on the certificate as
+well as the address and hostname.  Otherwise a keep-alive session that
+authenticated with one certificate can serve a transaction configured for
+another, and the origin continues to authorize it as the first identity because
+reuse performs no second handshake.
+
+:ts:cv:`proxy.config.http.server_session_sharing.match` covers this by default:
+its default value of ``both`` includes ``cert``.  If you set that record
+explicitly, include ``cert`` whenever a remap rule or a plugin overrides
+:ts:cv:`proxy.config.ssl.client.cert.filename`, for example ``ip,host,cert``.  A
+value that omits ``cert``, such as ``ip`` or ``ip,host``, disables the check.
+
+``cert`` tracks only :ts:cv:`proxy.config.ssl.client.cert.filename` and its
+per-transaction overrides.  It does not see a client certificate selected by a
+:file:`sni.yaml` ``client_cert`` entry, because that path picks the outbound
+context directly rather than through the overridable record.  Those entries are
+keyed on the outbound SNI, so ``sni`` is the value that separates the identities
+they select; include it when :file:`sni.yaml` chooses the certificate.
 
 Guidance for testing
 --------------------

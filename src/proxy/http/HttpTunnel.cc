@@ -1555,16 +1555,18 @@ HttpTunnel::producer_handler(int event, HttpTunnelProducer *p)
 
     // Kick off the consumers if appropriate.
     // Guard: the SM callback above may have aborted/killed the tunnel
-    // (e.g. abort_tunnel() → reset()) which zeroes the consumer list.
+    // (e.g. abort_tunnel() -> reset()) which zeroes the consumer list.
     // If the tunnel is no longer active, skip the reenable loop to
     // avoid dereferencing stale consumer pointers (use-after-free on
     // a PluginVC that was freed during early response processing).
+    // Had reports of use-after-free on PluginVCs during prod testing.
     if (this->is_tunnel_active()) {
       for (c = p->consumer_list.head; c; c = c->link.next) {
         if (c->alive && c->write_vio) {
           if (c->write_vio->nbytes == INT64_MAX) {
             c->write_vio->nbytes = p->bytes_consumed - c->skip_bytes;
           }
+          Dbg(dbg_ctl_http_tunnel, "re-enable %s write_vio", c->name);
           c->write_vio->reenable();
         }
       }
@@ -1706,21 +1708,6 @@ HttpTunnel::_should_reenable_for_tunnel_chain_fc(HttpTunnelConsumer *c)
     }
   }
 
-  // Defensive: when the producer is already dead but the consumer's write
-  // VIO still has bytes to flush, explicitly reenable the write VIO.
-  //
-  // Exposed by the deferred-response mechanism in
-  // state_read_server_response_header which keeps the POST tunnel alive
-  // longer, giving the producer time to die inline before the
-  // consumer's write VIO is fully drained.
-  if (p && !p->alive && p->read_success && c->write_vio && c->write_vio->ntodo() > 0) {
-    if (dbg_ctl_http_tunnel.on()) {
-      Dbg(dbg_ctl_http_tunnel, "[%" PRId64 "] consumer_reenable [%s] producer done, reenable write_vio %" PRId64 "/%" PRId64,
-          sm->sm_id, c->name, c->write_vio->ndone, c->write_vio->nbytes);
-    }
-    c->write_vio->reenable();
-  }
-
   return false;
 }
 
@@ -1758,6 +1745,27 @@ HttpTunnel::consumer_handler(int event, HttpTunnelConsumer *c)
       if (p->is_handling_chunked_content() && p->chunked_handler.is_read_avail()) {
         this->producer_handler(VC_EVENT_READ_READY, p);
       }
+    }
+
+    // Defensive: when the producer is already dead but the consumer's write
+    // VIO still has bytes to flush, explicitly reenable the write VIO.
+    //
+    // Exposed by the deferred-response mechanism in
+    // state_read_server_response_header which keeps the POST tunnel alive
+    // longer, giving the producer time to die inline before the
+    // consumer's write VIO is fully drained.
+    //
+    // The reader must have data available.  This handler runs because the write
+    // VIO signalled ready, so reenabling it with an empty buffer makes no
+    // progress and simply signals ready again, which spun the CPU and let
+    // CLOSE_WAIT accumulate in production.
+    if (p && !p->alive && p->read_success && c->write_vio && c->write_vio->ntodo() > 0 && c->buffer_reader &&
+        c->buffer_reader->read_avail() > 0) {
+      if (dbg_ctl_http_tunnel.on()) {
+        Dbg(dbg_ctl_http_tunnel, "[%" PRId64 "] consumer_handler [%s] producer done, reenable write_vio %" PRId64 "/%" PRId64,
+            sm->sm_id, c->name, c->write_vio->ndone, c->write_vio->nbytes);
+      }
+      c->write_vio->reenable();
     }
 
     // Once we get a write ready from the origin, we can assume the connect to some degree succeeded
