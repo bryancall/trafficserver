@@ -35,7 +35,6 @@ env:
   LC_ALL: C.UTF-8
   LANG: C.UTF-8
   CCACHE_DIR: /tmp/ats-ccache
-  NPROC: 12
   AUTEST_NPROC: 4
 
 defaults:
@@ -111,7 +110,7 @@ jobs:
         run: cmake --preset ci-fedora
 
       - name: Format
-        run: cmake --build build-ci --target format --parallel "${NPROC}" -v
+        run: cmake --build build-ci --target format --parallel "$(nproc)" -v
 
       - name: Verify formatting
         run: git diff --exit-code
@@ -150,13 +149,13 @@ jobs:
         run: cmake -B build --preset ci-fedora-cxx20
 
       - name: Build
-        run: cmake --build build --parallel "${NPROC}" -v
+        run: cmake --build build --parallel "$(nproc)" -v
 
       - name: Install
         run: cmake --install build
 
       - name: Run unit tests
-        run: ctest --test-dir build -j"${NPROC}" --output-on-failure --no-compress-output -T Test
+        run: ctest --test-dir build -j"$(nproc)" --output-on-failure --no-compress-output -T Test
 
       - name: Fix runtime permissions
         run: |
@@ -216,7 +215,6 @@ jobs:
             --env GITHUB_WORKSPACE=/workspace \
             --env LANG \
             --env LC_ALL \
-            --env NPROC \
             --volume "${GITHUB_WORKSPACE}:/workspace:rw" \
             --volume "${HOME}/ccache:/tmp/ccache:rw" \
             --workdir /workspace \
@@ -253,7 +251,7 @@ jobs:
           CPU_REPORT
 
       - name: Build
-        run: docker exec "${AUTEST_CONTAINER}" cmake --build build --parallel "${NPROC}" -v
+        run: docker exec "${AUTEST_CONTAINER}" bash -c 'cmake --build build --parallel "$(nproc)" -v'
 
       - name: Install
         run: docker exec "${AUTEST_CONTAINER}" cmake --install build
