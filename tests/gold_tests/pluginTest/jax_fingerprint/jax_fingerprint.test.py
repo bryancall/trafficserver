@@ -480,16 +480,16 @@ class AllMethodsTest:
         # Load all 10 methods - mirrors production plugin.config
         self._ts.Disk.plugin_config.AddLines(
             [
-                'jax_fingerprint.so --method JA3 --header x-ja3 --standalone',
-                'jax_fingerprint.so --method JA3_RAW --header x-ja3-raw --standalone',
-                'jax_fingerprint.so --method JA3_RAW_GREASE --header x-ja3-raw-grease --standalone',
-                'jax_fingerprint.so --method JA3_V2 --header x-ja3-v2 --standalone',
-                'jax_fingerprint.so --method JA3_RAW_V2 --header x-ja3-raw-v2 --standalone',
-                'jax_fingerprint.so --method JA3_RAW_GREASE_V2 --header x-ja3-raw-grease-v2 --standalone',
-                'jax_fingerprint.so --method JAWS --header x-jaws --standalone',
-                'jax_fingerprint.so --method JAWSV2 --header x-jaws-v2 --jaws-grease-tracking --standalone',
-                'jax_fingerprint.so --method JA4 --header x-ja4 --standalone',
-                'jax_fingerprint.so --method JA4H --header x-ja4h --standalone',
+                'jax_fingerprint.so --method JA3 --header x-ja3 --standalone --export test.jax.registry',
+                'jax_fingerprint.so --method JA3_RAW --header x-ja3-raw --standalone --export test.jax.registry',
+                'jax_fingerprint.so --method JA3_RAW_GREASE --header x-ja3-raw-grease --standalone --export test.jax.registry',
+                'jax_fingerprint.so --method JA3_V2 --header x-ja3-v2 --standalone --export test.jax.registry',
+                'jax_fingerprint.so --method JA3_RAW_V2 --header x-ja3-raw-v2 --standalone --export test.jax.registry',
+                'jax_fingerprint.so --method JA3_RAW_GREASE_V2 --header x-ja3-raw-grease-v2 --standalone --export test.jax.registry',
+                'jax_fingerprint.so --method JAWS --header x-jaws --standalone --export test.jax.registry',
+                'jax_fingerprint.so --method JAWSV2 --header x-jaws-v2 --jaws-grease-tracking --standalone --export test.jax.registry',
+                'jax_fingerprint.so --method JA4 --header x-ja4 --standalone --export test.jax.registry',
+                'jax_fingerprint.so --method JA4H --header x-ja4h --standalone --export test.jax.registry',
             ])
 
         self._ts.Disk.remap_config.AddLine(f'map https://jax.server.test https://jax.backend.test:{server_port}')
@@ -497,27 +497,33 @@ class AllMethodsTest:
         # Each of the following pairs makes sure that the expression exists
         # exactly once.
         self._ts.Disk.traffic_out.Content += Testers.ContainsExpression(
-            r'Reserved shared user_arg slot: type=vconn, index=\d+', 'Verify a shared vconn user arg slot was reserved.')
+            r'Reserved shared user_arg slot: type=vconn, name=test.jax.registry, index=\d+',
+            'Verify a shared vconn user arg slot was reserved.')
         self._ts.Disk.traffic_out.Content += Testers.ExcludesExpression(
-            r'Reserved shared user_arg slot: type=vconn, index=\d+.*Reserved shared user_arg slot: type=vconn, index=\d+',
+            r'Reserved shared user_arg slot: type=vconn, name=test.jax.registry, index=\d+.*'
+            r'Reserved shared user_arg slot: type=vconn, name=test.jax.registry, index=\d+',
             'Verify the shared vconn user arg slot was reserved only once.',
             reflags=re.MULTILINE | re.DOTALL)
 
         self._ts.Disk.traffic_out.Content += Testers.ContainsExpression(
-            r'Reserved shared user_arg slot: type=txn, index=\d+', 'Verify a shared txn user arg slot was reserved.')
+            r'Reserved shared user_arg slot: type=txn, name=test.jax.registry, index=\d+',
+            'Verify a shared txn user arg slot was reserved.')
         self._ts.Disk.traffic_out.Content += Testers.ExcludesExpression(
-            r'Reserved shared user_arg slot: type=txn, index=\d+.*Reserved shared user_arg slot: type=txn, index=\d+',
+            r'Reserved shared user_arg slot: type=txn, name=test.jax.registry, index=\d+.*'
+            r'Reserved shared user_arg slot: type=txn, name=test.jax.registry, index=\d+',
             'Verify the shared txn user arg slot was reserved only once.',
             reflags=re.MULTILINE | re.DOTALL)
 
         # Ensure that JA3 and JA4 share the same vconn user arg slot.
         self._ts.Disk.traffic_out.Content += Testers.ContainsExpression(
-            r'Using shared user_arg: type=vconn, method=JA3, index=(\d+).*Using shared user_arg: type=vconn, method=JA4, index=\1',
+            r'Using shared user_arg: type=vconn, name=test.jax.registry, method=JA3, index=(\d+).*'
+            r'Using shared user_arg: type=vconn, name=test.jax.registry, method=JA4, index=\1',
             'Verify JA3 and JA4 share the same vconn user arg slot.',
             reflags=re.MULTILINE | re.DOTALL)
         # Note that JA4H is on txn not vconn as JA3 and JA4 above.
         self._ts.Disk.traffic_out.Content += Testers.ContainsExpression(
-            r'Using shared user_arg: type=txn, method=JA4H, index=\d+', 'Verify JA4H uses the shared txn user arg slot.')
+            r'Using shared user_arg: type=txn, name=test.jax.registry, method=JA4H, index=\d+',
+            'Verify JA4H uses the shared txn user arg slot.')
 
     def _configure_client(self, tr: 'TestRun') -> None:
         '''Configure the verifier client.'''

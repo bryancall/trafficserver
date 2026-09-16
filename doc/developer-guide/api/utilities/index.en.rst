@@ -20,7 +20,8 @@
 Utility Classes
 ***************
 
-This section documents utility classes available for plugin and core development.
+This section documents C++ utility classes available to plugins and |TS| core
+code.
 
 .. toctree::
    :maxdepth: 1

@@ -1,557 +1,357 @@
 .. Licensed to the Apache Software Foundation (ASF) under one
-   or more contributor license agreements.  See the NOTICE file
+   or more contributor license agreements. See the NOTICE file
    distributed with this work for additional information
-   regarding copyright ownership.  The ASF licenses this file
+   regarding copyright ownership. The ASF licenses this file
    to you under the Apache License, Version 2.0 (the
    "License"); you may not use this file except in compliance
-   with the License.  You may obtain a copy of the License at
+   with the License. You may obtain a copy of the License at
 
       http://www.apache.org/licenses/LICENSE-2.0
 
    Unless required by applicable law or agreed to in writing,
    software distributed under the License is distributed on an
    "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-   KIND, either express or implied.  See the License for the
+   KIND, either express or implied. See the License for the
    specific language governing permissions and limitations
    under the License.
 
+.. include:: ../../common.defs
 
-   .. include:: ../../common.defs
-
-.. _admin-plugins-abuse_shield:
+.. _admin-plugins-abuse-shield:
 
 Abuse Shield Plugin
 *******************
 
-Description
-===========
+The abuse_shield global plugin provides consolidated abuse protection using
+bounded per-client state and token-bucket rate limiting. It supports:
 
-The ``abuse_shield`` plugin provides consolidated abuse protection for Apache
-Traffic Server using **token bucket rate limiting** for accurate per-second
-rate control.
+* per-IP request, connection, and HTTP/2 error token buckets;
+* trusted IP ranges and rule-specific rate-limit tiers;
+* logging, temporary IP blocking, and connection closing;
+* atomic rule reloads through traffic_ctl; and
+* optional ClientHello fingerprint matching before the TLS handshake continues.
 
-Key features:
+Building and Loading
+====================
 
-* **Token Bucket algorithm** for accurate per-second rate limiting
-* **Per-IP request rate limiting** - Block IPs exceeding requests/second
-* **Per-IP connection rate limiting** - Block IPs opening too many connections/second
-* **Per-IP H2 error rate limiting** - Block IPs generating too many HTTP/2 errors/second
-* YAML based configuration, dynamically reloadable via ``traffic_ctl``
-* IP allow-listing for trusted IPs (such as in-network IPs)
-* Configurable actions: logging, blocking, connection closing
+Enable the experimental plugin and build it with CMake::
 
-Algorithm
-=========
+   cmake -B build -DENABLE_ABUSE_SHIELD=ON
+   cmake --build build --target abuse_shield
 
-The plugin uses the "Udi King of the Hill" algorithm for IP tracking. This is an
-implementation of the Uid algorithm described in the now expired US Patent 7533414B1:
+Add the plugin and its YAML configuration to plugin.config::
 
-https://patents.google.com/patent/US7533414B1
+   abuse_shield.so abuse_shield.yaml
 
-This algorithm uses a table, the size of which is configurable. See the
-``slots`` configuration below.
+A relative configuration path is resolved from the |TS| configuration
+directory.
 
-Installation
-============
+Fingerprint rules also require global JAx instances before Abuse Shield. Each
+method publishes to the registry named by ``global.fingerprint_registry``::
 
-Build with CMake::
-
-    cmake .. -DENABLE_ABUSE_SHIELD=ON
-    cmake --build . --target abuse_shield
+   jax_fingerprint.so --method JA3 --export abuse_shield.fingerprints
+   jax_fingerprint.so --method JA4 --export abuse_shield.fingerprints
+   abuse_shield.so abuse_shield.yaml
 
 Configuration
 =============
 
-To enable the plugin, add it to :file:`plugin.config`::
-
-    abuse_shield.so abuse_shield.yaml
-
-Create the configuration file :file:`abuse_shield.yaml` in the config directory.
-
-Configuration File Format
--------------------------
-
-The configuration uses YAML format with the following structure:
+The following example configures several available abuse controls:
 
 .. code-block:: yaml
 
-    global:
-      ip_tracking:
-        slots: 10000              # Number of IP tracking slots per tracker
+   global:
+     ip_tracking:
+       slots: 50000
+     blocking:
+       duration_seconds: 300
+     trusted_ips_file: /etc/trafficserver/abuse_shield_trusted.yaml
+     log_interval_sec: 10
+     log_file: abuse_shield
+     fingerprint_registry: abuse_shield.fingerprints
 
-      blocking:
-        duration_seconds: 300     # How long to block abusive IPs (seconds)
+   rules:
+     - name: excessive_requests
+       filter:
+         max_req_rate: 100
+         req_burst_multiplier: 2.0
+       action: [log, block, close]
 
-      trusted_ips_file: /etc/trafficserver/abuse_shield_trusted.yaml
+     - name: excessive_connections
+       filter:
+         max_conn_rate: 20
+         conn_burst_multiplier: 1.5
+       action: [log, block, close]
 
-      log_interval_sec: 10        # Rate limit logging per IP (seconds, default: 10)
+     - name: excessive_h2_errors
+       filter:
+         max_h2_error_rate: 10
+       action: [log, block, close]
 
-      log_file: abuse_shield      # Optional: separate log file for LOG actions
+     - name: blocked_tls_clients
+       filter:
+         fingerprints:
+           JA3:
+             - "238bcebdfa16aa0be417a7f7a80063a9"
+             - "99c071c5a5e14cc2527c9e8e0dde4a50"
+           JA4:
+             - "t13d1516h2_8daaf6152771_02713d6af862"
+       action: [log, close]
 
+   enabled: true
 
-    rules:
-      # Block IPs exceeding 50 requests/second
-      - name: "request_rate_limit"
-        filter:
-          max_req_rate: 50
-        action: [log, block]
+Global Settings
+---------------
 
-      # Apply a higher request-rate tier to higher-tier external NAT addresses
-      - name: "request_rate_limit_by_cgnat"
-        filter:
-          max_req_rate: 500
-          req_burst_multiplier: 2.0
-          rate_limited_ips_file: /etc/trafficserver/abuse_shield_cgnats.yaml
-        action: [log]
+===================================== ==============================================
+Setting                               Description
+===================================== ==============================================
+ip_tracking.slots                     Slots in each bounded IP table (default 50000)
+blocking.duration_seconds             Duration of a block action (default 300)
+trusted_ips_file                      Optional YAML file of IP ranges to bypass
+log_interval_sec                      Minimum log interval per IP (default 10)
+log_file                              Optional separate |TS| text log object
+fingerprint_registry                  Named JAx registry used by fingerprint rules
+===================================== ==============================================
 
-      # Block IPs opening more than 10 connections/second
-      - name: "connection_rate_limit"
-        filter:
-          max_conn_rate: 10
-        action: [log, block]
+Rules are evaluated in file order and the first matching rule wins.
 
-      # Block IPs generating more than 5 H2 errors/second
-      - name: "h2_error_rate_limit"
-        filter:
-          max_h2_error_rate: 5
-        action: [log, block]
+Rule Filters
+------------
 
-    enabled: true
+===================================== ==============================================
+Filter                                Description
+===================================== ==============================================
+max_req_rate                          Maximum requests per second
+req_burst_multiplier                  Request bucket capacity multiplier
+max_conn_rate                         Maximum connections per second
+conn_burst_multiplier                 Connection bucket capacity multiplier
+max_h2_error_rate                     Maximum received/sent HTTP/2 errors per second
+h2_burst_multiplier                   HTTP/2 error bucket capacity multiplier
+rate_limited_ips_file                 Optional IP list that selects this rule
+fingerprints                          Map of method names to fingerprint sequences
+===================================== ==============================================
 
-Rule Filters (Token Bucket)
----------------------------
+HTTP/2 error rates include both stream and connection errors received from or
+sent to the client. Stream errors are counted at transaction close. Connection
+errors are counted once per direction at session close, including connections
+that never created a transaction. Normal ``NO_ERROR`` shutdowns are excluded.
 
-Each rule has a ``filter`` section that defines rate limits using **token bucket**
-algorithm. A rule matches when tokens go negative (rate exceeded).
+Exceeding the HTTP/2 concurrent-stream limit currently closes the connection
+with ``COMPRESSION_ERROR`` because the rejected HEADERS block has not been
+decoded. This connection error contributes to ``max_h2_error_rate``. A
+session-close match can log or block the IP for subsequent connections; its
+``close`` action is a no-op because the connection is already closed.
 
-========================== ===========================================================
-Filter                     Description
-========================== ===========================================================
-``max_req_rate``           Maximum requests per second (0 = disabled)
-``req_burst_multiplier``   Burst multiplier for requests (default: 1.0, must be >= 1.0)
-``max_conn_rate``          Maximum connections per second (0 = disabled)
-``conn_burst_multiplier``  Burst multiplier for connections (default: 1.0, must be >= 1.0)
-``max_h2_error_rate``      Maximum HTTP/2 errors per second (0 = disabled)
-``h2_burst_multiplier``    Burst multiplier for H2 errors (default: 1.0, must be >= 1.0)
-``rate_limited_ips_file``  Optional YAML IP list that makes this rule apply only to the listed IPs
-========================== ===========================================================
+Unknown keys at the document, global, nested global, rule, and filter levels
+are rejected. Invalid boolean values are also rejected. An invalid reload leaves the previous configuration active.
 
-**How Token Bucket Works:**
+Burst multipliers default to 1.0 and must be at least 1.0. Every rule has an
+independent token bucket for each configured rate, so thresholds do not depend
+on rule order. A rate is exceeded when its token bucket becomes negative.
+Excess events add proportional token debt. Replenishment occurs on the next
+event for that address and metric; quiet addresses retain their stored debt.
+Entries with debt are protected from bounded-table eviction. All positive
+integer rates preserve fractional credit at millisecond resolution, including
+rates such as 30, 60, and 75. Burst capacity cannot exceed 2,147,483 tokens.
+Operator-facing token balances are whole tokens, with negative fractions
+rounded down.
 
-* Each IP gets a bucket initialized with tokens equal to ``rate * burst_multiplier``.
-* Each event consumes 1 token.
-* Tokens replenish continuously at the configured rate.
-* When tokens go negative, the rate limit is exceeded.
+All configured rate filters in a rule use AND logic. Fingerprint values use OR
+logic across both values and methods, and that fingerprint result is ANDed with
+the rule's rate filters. Use separate rules when OR behavior is needed between
+rate limits.
 
-**Burst Multiplier:**
+ClientHello Fingerprints
+------------------------
 
-The burst multiplier controls how many tokens the bucket can hold relative to the
-rate. This allows clients to temporarily exceed the rate limit if they have
-accumulated tokens.
+The supplied JAx methods are JA3 and JA4. Their method names are
+case-insensitive. JA3 values are validated as 32 hexadecimal characters, while
+JA4 values are validated against the 36-character JA4 layout. Both are
+canonicalized to lowercase before matching. Other method names and values are
+treated as opaque strings and matched exactly, allowing downstream JAx builds
+to publish site-specific methods.
 
-* ``1.0`` (default): Burst capacity equals the rate (no extra tolerance)
-* ``2.0``: Burst capacity is 2x the rate (allows brief spikes up to 2x normal)
-* Values less than ``1.0`` are invalid and will cause plugin initialization to fail
+Only methods derived entirely from a TLS ClientHello can be used. JA4H is
+derived from an HTTP request and is therefore unavailable at the
+TS_SSL_CLIENT_HELLO_HOOK where the plugin makes its decision.
 
-For example, with ``max_req_rate: 100`` and ``req_burst_multiplier: 2.0``, the
-bucket holds up to 200 tokens, allowing short bursts of up to 200 requests
-while still enforcing an average rate of 100 requests/second.
+JAx computes each fingerprint and publishes it in a versioned, read-only
+registry held in a named VConn user-argument slot. Abuse Shield consumes that
+result at its ClientHello hook; it does not link fingerprint algorithms or
+recompute their values. The registry is an in-process array of
+length-delimited method/value entries. Its header contains a magic value, ABI
+version, and structure sizes so a consumer can reject an incompatible layout.
+JAx owns all registry memory for the VConn lifetime.
+
+.. important::
+
+   Since ``abuse_shield`` relies upon the JAx plugin for JA fingerprint
+   values, the JAx plugin lines must precede Abuse Shield in
+   :file:`plugin.config`. This ensures their hooks publish values before Abuse
+   Shield evaluates them. A missing or incompatible named registry is a
+   startup error.
+
+A matching close action uses ``TSVConnReenableEx(vconn, TS_EVENT_ERROR)``,
+stopping processing before ServerHello and key-exchange work.
+
+Adding Fingerprint Methods
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Downstream builds add private or site-specific methods to JAx, following its
+developer README, then load the method with the same export name::
+
+   jax_fingerprint.so --method SITE_METHOD --export abuse_shield.fingerprints
+
+Configure ``SITE_METHOD`` as a key under ``fingerprints``. Abuse Shield does
+not need to know how the method is computed and compares the exported value
+exactly. No JA-specific addition to ``ts.h`` or Abuse Shield provider code
+is needed.
 
 Actions
 -------
 
-Each rule has an ``action`` list with one or more actions:
+=========== =================================================================
+Action      Behavior
+=========== =================================================================
+log         Log the match, rate-limited per client IP
+block       Mark the IP blocked for blocking.duration_seconds
+close       Close the current connection
+=========== =================================================================
 
-============== ============================================================
-Action         Description
-============== ============================================================
-``log``        Log the rate limit violation with token counts
-``block``      Block the IP for ``blocking.duration_seconds``
-``close``      Immediately close the connection
-============== ============================================================
+For a fingerprint denylist, [log, close] rejects matching TLS connections
+without changing the IP's future status. Add block when subsequent connections
+from that IP should also be denied for the configured duration.
 
-Log Rate Limiting
-~~~~~~~~~~~~~~~~~
+Trusted and Rate-Limited IP Files
+---------------------------------
 
-To prevent log flooding when an IP is generating many requests that exceed
-rate limits, the ``log`` action is rate-limited per IP. By default, each IP
-will be logged at most once every 10 seconds, regardless of how many requests
-trigger the rule during that interval.
-
-This interval is configurable via the ``log_interval_sec`` global setting:
+A trusted IP file bypasses all Abuse Shield checks:
 
 .. code-block:: yaml
 
-    global:
-      log_interval_sec: 10  # Log at most once per 10 seconds per IP (default: 10)
+   trusted_ips:
+     - 192.0.2.10
+     - 198.51.100.0/24
+     - 2001:db8::/32
 
-Setting ``log_interval_sec`` to 0 disables log rate limiting, causing every
-rule match to be logged (not recommended for production).
-
-HTTP/2 Error Codes
-------------------
-
-The plugin tracks all HTTP/2 error codes. Client-caused errors are typically
-indicative of abuse, while server-caused errors usually indicate server issues.
-
-============ ====================== ============= ==================================
-Code         Name                   Typical Cause CVEs
-============ ====================== ============= ==================================
-0x01         PROTOCOL_ERROR         Client        CVE-2019-9513, CVE-2019-9518
-0x02         INTERNAL_ERROR         Server
-0x03         FLOW_CONTROL_ERROR     Client        CVE-2019-9511, CVE-2019-9517
-0x04         SETTINGS_TIMEOUT       Client
-0x05         STREAM_CLOSED          Client
-0x06         FRAME_SIZE_ERROR       Client
-0x07         REFUSED_STREAM         Server
-0x08         CANCEL (RST_STREAM)    Client        CVE-2023-44487 (Rapid Reset)
-0x09         COMPRESSION_ERROR      Client        CVE-2016-1544 (HPACK bomb)
-0x0a         CONNECT_ERROR          Either
-0x0b         ENHANCE_YOUR_CALM      Server
-0x0c         INADEQUATE_SECURITY    Either
-0x0d         HTTP_1_1_REQUIRED      Server
-============ ====================== ============= ==================================
-
-Rate Limiting
--------------
-
-The plugin uses **token bucket algorithm** for accurate per-second rate limiting.
-This provides smooth rate control with burst tolerance.
-
-**Request Rate Limiting** (``max_req_rate``):
-
-Tracks HTTP requests per IP per second. Useful for detecting aggressive scrapers,
-API abuse, or application-layer DDoS.
-
-**Connection Rate Limiting** (``max_conn_rate``):
-
-Tracks new SSL/TLS connections per IP per second. Useful for detecting connection
-floods. Note: Only works for HTTPS connections (VCONN_START hook).
-
-**H2 Error Rate Limiting** (``max_h2_error_rate``):
-
-Tracks HTTP/2 protocol errors per IP per second. Useful for detecting protocol
-abuse attacks like CVE-2023-44487 (Rapid Reset).
-
-Example rate limiting rules:
+A rule-specific rate tier uses rate_limited_ips_file and a rate_limited_ips
+sequence:
 
 .. code-block:: yaml
 
-    rules:
-      # Block IPs exceeding 100 requests/second, with 2x burst tolerance
-      - name: "high_request_rate"
-        filter:
-          max_req_rate: 100
-          req_burst_multiplier: 2.0    # Allow burst up to 200 requests
-        action: [log, block]
+   rate_limited_ips:
+     - 203.0.113.0/24
+     - 2001:db8:1::/48
 
-      # Block IPs opening more than 20 connections/second
-      - name: "high_connection_rate"
-        filter:
-          max_conn_rate: 20
-          conn_burst_multiplier: 2.5   # Allow burst up to 50 connections
-        action: [log, block]
-
-      # Block IPs generating more than 10 H2 errors/second
-      - name: "h2_attack_detection"
-        filter:
-          max_h2_error_rate: 10
-        action: [log, block]
-
-Trusted IPs
------------
-
-Create a YAML file containing a sequence of trusted IP addresses under the
-``trusted_ips`` key. The following IP formats are supported:
-
-======================= ===========================================================
-Example                 Effect
-======================= ===========================================================
-``10.0.2.123``          Exempt a single IP Address.
-``10.0.3.1-10.0.3.254`` Exempt a range of IP addresses.
-``10.0.4.0/24``         Exempt a range of IP addresses specified by CIDR notation.
-======================= ===========================================================
-
-Example :file:`abuse_shield_trusted.yaml`:
-
-.. code-block:: yaml
-
-    trusted_ips:
-      # Localhost
-      - 127.0.0.1
-      - "::1"
-
-      # Internal networks
-      - 10.0.0.0/8
-      - 192.168.0.0/16
-
-      # Monitoring servers
-      - 203.0.113.50
-
-      # Range example
-      - 172.16.0.1-172.16.0.100
-
-Rate-Limited IPs
-----------------
-
-Rules may specify ``rate_limited_ips_file`` under the ``filter`` section to apply a
-separate rate tier to higher-tier external IPs, such as NAT egress addresses
-that legitimately funnel a large amount of client traffic through one source IP.
-
-``rate_limited_ips_file`` uses a ``rate_limited_ips`` sequence containing IPs,
-ranges, or CIDR blocks. For compatibility with existing IP-list tooling, the
-legacy ``trusted_ips`` key is also accepted in rate-limited IP files. Unlike
-globally trusted IPs, rate-limited IPs are still tracked and may still trigger
-actions. They are only evaluated against matching rate-limited rules for the
-metrics covered by those rate-limited rules.
-
-If an IP appears in ``trusted_ips_file`` and ``rate_limited_ips_file``, the global
-trusted list wins and the IP bypasses abuse checking.
-
-Tier selection is rule-wide, not per individual filter inside a rule. For
-example, if an IP appears in a request-rate ``rate_limited_ips_file``, an ordinary
-rule that combines ``max_req_rate`` and ``max_conn_rate`` will not apply to that
-IP at all. Put the connection limit in a separate ordinary rule if it should
-still apply to those IPs.
-
-Example :file:`abuse_shield_cgnats.yaml`:
-
-.. code-block:: yaml
-
-    rate_limited_ips:
-      - 203.0.113.0/24
-      - 2001:db8:1234::/48
-
-Example rate-limited request rule:
-
-.. code-block:: yaml
-
-    rules:
-      - name: "request_rate_limit"
-        filter:
-          max_req_rate: 50
-        action: [log, block]
-
-      - name: "request_rate_limit_by_cgnat"
-        filter:
-          max_req_rate: 500
-          req_burst_multiplier: 2.0
-          rate_limited_ips_file: /etc/trafficserver/abuse_shield_cgnats.yaml
-        action: [log]
-
-Log File
---------
-
-By default, the ``log`` action writes to the Traffic Server ``diags.log`` file.
-You can configure a separate log file for abuse_shield output
-by setting ``log_file`` in the global configuration:
-
-.. code-block:: yaml
-
-    global:
-      log_file: abuse_shield
-
-This creates a log file named ``abuse_shield.log`` in the Traffic Server log
-directory. The log file includes timestamps and contains entries for each rule
-match with the LOG action enabled. The format is::
-
-    Rule "<name>" matched for IP=<ip>: actions=[<actions>] req_tokens=<n> conn_tokens=<n> h2_tokens=<n>
+Single addresses, ranges, and CIDR blocks are supported. The legacy
+trusted_ips key is also accepted in a rule-specific rate-limit file.
 
 Runtime Control
 ===============
 
-The plugin supports runtime control via ``traffic_ctl plugin msg``:
+Reload the YAML rules without restarting |TS|::
 
-Reload Configuration
---------------------
+   traffic_ctl plugin msg abuse_shield.reload
 
-The plugin supports dynamic configuration reload without requiring an ATS restart.
-Reload the YAML configuration at runtime::
+The new configuration is validated before it replaces the active
+configuration. Existing table data and block expiration times are preserved,
+as is the state set by ``abuse_shield.enabled``. ``ip_tracking.slots`` and
+``log_file`` and ``fingerprint_registry`` are startup-only; a reload that
+changes any of these settings is rejected. Fingerprint additions and removals
+apply to the next ClientHello. Buckets for removed or renamed rate rules are
+pruned on reload and during periodic maintenance, releasing obsolete debt.
 
-    traffic_ctl plugin msg abuse_shield.reload
+Other lifecycle messages are::
 
-This reloads all settings including rules, blocking duration, and trusted IPs.
-Tracked IP data and current block states are preserved across reloads.
+   traffic_ctl plugin msg abuse_shield.dump
+   traffic_ctl plugin msg abuse_shield.stats
+   traffic_ctl plugin msg abuse_shield.reset
+   traffic_ctl plugin msg abuse_shield.clear
+   traffic_ctl plugin msg abuse_shield.enabled 0
+   traffic_ctl plugin msg abuse_shield.enabled 1
+   traffic_ctl plugin msg abuse_shield.trusted
 
-Dump Tracked IPs
-----------------
-
-Dump all currently tracked IPs and their token bucket states to the ``diags.log`` file::
-
-    traffic_ctl plugin msg abuse_shield.dump
-
-The dump output includes three trackers:
-
-.. code-block:: text
-
-    # abuse_shield dump (token bucket rate limiting)
-    # Negative tokens indicate rate exceeded
-
-    # Transaction (Request) tracker
-    # slots_used: 2 / 10000
-    # contests: 2 (won: 2)
-    # evictions: 0
-    10.0.1.2    tokens=-448    count=502    blocked=91011139
-    127.0.0.1   tokens=49      count=1      blocked=0
-
-    # Connection tracker
-    # slots_used: 1 / 10000
-    10.0.1.2    tokens=9       count=13     blocked=91011139
-
-    # H2 Error tracker
-    # slots_used: 0 / 10000
-
-**Interpreting the output:**
-
-* ``tokens=-448``: Negative = rate exceeded, IP is blocked
-* ``tokens=49``: Positive = within rate limit
-* ``count=502``: Debug counter - total events seen (not used for blocking)
-* ``blocked=91011139``: Block expiration timestamp (steady_clock ms, 0 = not blocked)
-
-List Trusted IPs
-----------------
-
-List all currently loaded trusted IP ranges::
-
-    traffic_ctl plugin msg abuse_shield.trusted
-
-The output appears in ``diags.log`` and includes the count of loaded ranges:
-
-.. code-block:: text
-
-    Trusted IP ranges (5 total):
-      127.0.0.1
-      ::1
-      10.0.0.0-10.255.255.255
-      192.168.0.0-192.168.255.255
-      203.0.113.50
-
-Enable/Disable
---------------
-
-Enable or disable the plugin at runtime::
-
-    traffic_ctl plugin msg abuse_shield.enabled 1
-    traffic_ctl plugin msg abuse_shield.enabled 0
+The ``reset`` message resets metrics only. The ``clear`` message discards all
+tracking and block state while preserving counters. Hooks already in flight
+may finish against their existing state. The ``enabled`` payload accepts
+``0/1``, ``false/true``, ``off/on``, or ``no/yes``; invalid payloads and unknown
+plugin messages produce errors.
 
 Metrics
-=======
-
-The plugin exposes ATS statistics for monitoring. View with::
-
-    traffic_ctl metric get abuse_shield.*
-
-Available metrics:
-
-======================================= =========================================================
-Metric                                  Description
-======================================= =========================================================
-``abuse_shield.rules.matched``          Total times any rule filter condition was true
-``abuse_shield.actions.blocked``        Total times block action executed (IP added to blocklist)
-``abuse_shield.actions.closed``         Total times close action executed (connection shutdown)
-``abuse_shield.actions.logged``         Total times log action executed
-``abuse_shield.connections.rejected``   Connections rejected at start (previously blocked IPs)
-======================================= =========================================================
-
-These metrics are useful for:
-
-* Monitoring attack detection in production
-* Alerting on sudden spikes in blocked IPs
-* Verifying rules are triggering as expected
-* Measuring the effectiveness of abuse protection
-
-Example Configuration
-=====================
-
-Basic protection using token bucket rate limiting:
-
-.. code-block:: yaml
-
-    global:
-      ip_tracking:
-        slots: 10000
-
-      blocking:
-        duration_seconds: 300       # 5 minute block
-
-      trusted_ips_file: /etc/trafficserver/abuse_shield_trusted.yaml
-
-      log_file: abuse_shield        # Optional: separate log file
-
-    rules:
-      # Block IPs exceeding 100 requests/second with 2x burst tolerance
-      - name: "request_rate_limit"
-        filter:
-          max_req_rate: 100
-          req_burst_multiplier: 2.0   # Allow burst up to 200
-        action: [log, block]
-
-      # Block IPs opening more than 20 connections/second
-      - name: "connection_rate_limit"
-        filter:
-          max_conn_rate: 20
-        action: [log, block]
-
-      # Block IPs generating more than 5 H2 errors/second
-      # Catches CVE-2023-44487 (Rapid Reset), CVE-2019-9513, etc.
-      - name: "h2_error_limit"
-        filter:
-          max_h2_error_rate: 5
-        action: [log, block]
-
-    enabled: true
-
-Memory Usage
-============
-
-Memory is bounded by the ``slots`` configuration:
-
-======= =========
-Slots   Memory
-======= =========
-10,000  ~1.6 MB
-50,000  ~8.0 MB
-100,000 ~16.0 MB
-======= =========
-
-Each slot is approximately 128 bytes and includes all tracking counters.
-
-Comparison with Other Plugins
-=============================
-
-The ``abuse_shield`` plugin combines features from both ``block_errors`` and
-``rate_limit`` plugins, providing a unified abuse protection solution:
-
-================================ ============== ============== ==============
-Feature                          abuse_shield   block_errors   rate_limit
-================================ ============== ============== ==============
-**Error Tracking**
-HTTP/2 error codes               All 16         Only 2         No
-Client vs server errors          Yes            No             No
-Pure attack detection            Yes            No             No
-**Rate Limiting**
-Per-IP request rate              Yes            No             No
-Per-IP connection rate           Yes            No             No
-Per-remap/SNI limits             No             No             Yes
-Request queuing                  No             No             Yes
-**IP Management**
-Per-IP tracking                  Yes            Yes            Yes (IP rep)
-IP blocking with duration        Yes            Yes            Yes
-Trusted IP bypass                Yes            No             Yes
-**Configuration**
-YAML configuration               Yes            No             Yes
-Dynamic reload                   Yes            Partial        Yes
-Memory bounded                   Yes (Udi)      No             Yes (LRU)
-================================ ============== ============== ==============
-
-**When to use which plugin:**
-
-* Use ``abuse_shield`` for HTTP/2 attack protection and per-IP abuse detection
-* Use ``rate_limit`` for per-service (remap/SNI) rate limiting with queuing
-* Use ``block_errors`` for simple HTTP/2 error blocking (legacy)
-
-See Also
 ========
 
-* :ref:`admin-plugins-block_errors`
-* :ref:`admin-plugins-rate_limit`
+View metrics with traffic_ctl metric get abuse_shield.*.
+
+================================================= =============================
+Metric                                            Description
+================================================= =============================
+abuse_shield.rules.matched                        All rule matches
+abuse_shield.actions.blocked                      Block actions
+abuse_shield.actions.block_failed                 Block actions not stored
+abuse_shield.actions.closed                       Close actions
+abuse_shield.actions.close_failed                 Failed connection closes
+abuse_shield.actions.logged                       Successful writes or fallback submissions
+abuse_shield.actions.log_failed                   Failed log object writes
+abuse_shield.actions.log_untracked                Log actions without a tracker slot
+abuse_shield.connections.rejected                 Previously blocked IPs
+abuse_shield.connections.reject_failed            Failed blocked-IP rejections
+abuse_shield.fingerprints.matched                 Fingerprint rule matches
+abuse_shield.fingerprints.rejected                ClientHello rejections
+abuse_shield.fingerprints.unavailable             Absent or invalid registries
+abuse_shield.fingerprints.missing_methods         Registries missing configured methods
+abuse_shield.<tracker>.events                     Events for a tracker
+abuse_shield.<tracker>.events_untracked           Events not admitted to a tracker
+abuse_shield.<tracker>.scan_exhausted             Protected-slot scans that hit their bound
+abuse_shield.<tracker>.slots_used                 Occupied bounded-table slots
+abuse_shield.<tracker>.contests                   Table contests
+abuse_shield.<tracker>.contests_won               Contests won by new IPs
+abuse_shield.<tracker>.evictions                  Evicted IPs
+================================================= =============================
+
+The tracker name is txn, conn, or h2. Table gauges and counters synchronize
+once per second and on ``stats`` or ``dump``. ``scan_exhausted`` is a subset of
+``events_untracked``; do not sum them. ``connections.reject_failed`` applies
+only to plain HTTP. Already-disconnected peers do not count as close failures.
+
+Memory Bound
+============
+
+Request, connection, and HTTP/2 state use separate private fixed-size tables
+with ``ip_tracking.slots`` entries each. Block expirations use a separate
+bounded table of the same capacity that never evicts an unexpired block. This keeps memory usage
+bounded even when traffic contains many distinct source addresses. These
+tables use the reusable :ref:`udi-table` utility with an eviction policy that
+protects entries carrying token debt. ``slots`` must be between 1 and
+1,000,000. Per-address memory also grows with the number of applicable rate
+rules because each rule and metric needs its own bucket.
+
+New addresses compete for tracker slots. An ordinary contest loss increments
+``events_untracked``. Entries with token debt are protected from eviction, and
+the table probes at most ``min(slots, 1024)`` candidates before incrementing
+both ``scan_exhausted`` and ``events_untracked``. This bounds work while the
+table mutex is held even if every probed entry has debt.
+
+Connection rules are evaluated when a connection starts: TLS connections at
+the TLS virtual-connection hook and plain HTTP connections at the HTTP session
+hook. Request and HTTP/2 error rules are evaluated when their corresponding
+event is recorded.
+
+
+Operational Limitations
+=======================
+
+Deploy an unscoped JAx instance for each required fingerprint method when
+enforcement must cover every TLS connection. ``--servernames`` limits JAx
+publication, including omitting connections without SNI; its default is
+unscoped. An absent registry differs from a registry missing a method in the
+metrics above. The separate ``ja4_fingerprint`` plugin does not export this
+registry. Export names consume the process-wide budget of four VCONN user
+argument slots; share an export name across producers for the same consumer.
+
+Runtime hooks fail open when the client address cannot be obtained, when the
+fingerprint registry is unavailable, or when an exception prevents evaluation.
+An unavailable fingerprint does not satisfy a fingerprint rule. A full block
+table cannot retain a new block, although other configured actions for the
+current event can still run. Monitor failure and unavailable counters.
+For a narrower HTTP/2 error-blocking policy, see the ``block_errors`` plugin.

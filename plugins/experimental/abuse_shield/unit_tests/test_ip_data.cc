@@ -1,6 +1,6 @@
 /** @file
 
-  Unit tests for abuse_shield plugin ip_data token bucket and blocking logic.
+  Unit tests for abuse_shield per-rule token buckets.
 
   @section license License
 
@@ -18,256 +18,234 @@
   the License.
 */
 
-#include "../ip_data.h"
+#include "ip_data.h"
 
 #include <catch2/catch_test_macros.hpp>
+
 #include <thread>
+#include <vector>
 
 using namespace abuse_shield;
 
-// ============================================================================
-// Token bucket consume tests
-// ============================================================================
-
-TEST_CASE("Token bucket consume_token", "[abuse_shield][token_bucket]")
+TEST_CASE("An unused TokenBucket has no debt", "[abuse_shield][token_bucket]")
 {
-  SECTION("first event initializes to burst_limit minus one")
-  {
-    std::atomic<int32_t>  tokens{0};
-    std::atomic<uint64_t> last_update{0};
+  TokenBucket bucket;
 
-    int result = consume_token(tokens, last_update, 100, 100);
-
-    // First event: starts at burst_limit (100), then consumes 1 = 99
-    REQUIRE(result == 99);
-    REQUIRE(tokens.load() == 99);
-    REQUIRE(last_update.load() > 0);
-  }
-
-  SECTION("subsequent consume decrements tokens")
-  {
-    std::atomic<int32_t>  tokens{50};
-    std::atomic<uint64_t> last_update{now_ms()};
-
-    int result = consume_token(tokens, last_update, 100, 100);
-
-    // With no time elapsed, replenish is 0, so 50 - 1 = 49
-    REQUIRE(result == 49);
-    REQUIRE(tokens.load() == 49);
-  }
-
-  SECTION("tokens can go negative when rate exceeded")
-  {
-    std::atomic<int32_t>  tokens{0};
-    std::atomic<uint64_t> last_update{now_ms()};
-
-    int result = consume_token(tokens, last_update, 100, 100);
-
-    // 0 - 1 = -1 (no time for replenishment)
-    REQUIRE(result == -1);
-    REQUIRE(tokens.load() == -1);
-  }
-
-  SECTION("tokens replenish over time")
-  {
-    std::atomic<int32_t>  tokens{0};
-    std::atomic<uint64_t> last_update{now_ms() - 100}; // 100ms ago
-
-    // With rate=100/sec, 100ms should replenish 10 tokens
-    int result = consume_token(tokens, last_update, 100, 100);
-
-    // 0 + 10 (replenish) - 1 (consume) = 9
-    REQUIRE(result == 9);
-    REQUIRE(tokens.load() == 9);
-  }
-
-  SECTION("tokens cap at burst_limit")
-  {
-    std::atomic<int32_t>  tokens{50};
-    std::atomic<uint64_t> last_update{now_ms() - 10000}; // 10 seconds ago
-
-    // Even with lots of time elapsed, tokens cap at burst_limit
-    int result = consume_token(tokens, last_update, 100, 100);
-
-    // Would be 50 + 1000, but capped at 100, then -1 = 99
-    REQUIRE(result == 99);
-    REQUIRE(tokens.load() == 99);
-  }
-
-  SECTION("negative tokens can recover with time")
-  {
-    std::atomic<int32_t>  tokens{-50};
-    std::atomic<uint64_t> last_update{now_ms() - 1000}; // 1 second ago
-
-    // With rate=100/sec, 1s should replenish 100 tokens
-    int result = consume_token(tokens, last_update, 100, 100);
-
-    // -50 + 100 (replenish) - 1 (consume) = 49
-    REQUIRE(result == 49);
-    REQUIRE(tokens.load() == 49);
-  }
+  CHECK(bucket.tokens() == 0);
+  CHECK(bucket.consume(0, 1) == 0);
+  CHECK(bucket.consume(0, 1) == -1);
+  CHECK(bucket.tokens() == -1);
 }
 
-// ============================================================================
-// TxnData tests
-// ============================================================================
-
-TEST_CASE("TxnData operations", "[abuse_shield][TxnData]")
+TEST_CASE("TokenBucket consumes atomically", "[abuse_shield][token_bucket]")
 {
-  TxnData data;
+  TokenBucket bucket;
 
-  SECTION("initial state")
-  {
-    REQUIRE(data.tokens.load() == 0);
-    REQUIRE(data.count.load() == 0);
-    REQUIRE(data.blocked_until.load() == 0);
-    REQUIRE(data.is_blocked() == false);
-  }
-
-  SECTION("consume increments count and returns token count")
-  {
-    int result = data.consume(100, 100);
-
-    REQUIRE(result == 99); // First event: burst_limit - 1
-    REQUIRE(data.count.load() == 1);
-  }
-
-  SECTION("multiple consumes decrement tokens")
-  {
-    data.consume(10, 10); // First: 10 - 1 = 9
-    data.consume(10, 10); // 9 - 1 = 8
-    data.consume(10, 10); // 8 - 1 = 7
-
-    REQUIRE(data.count.load() == 3);
-    REQUIRE(data.tokens.load() <= 9); // Some decrement happened
-  }
-
-  SECTION("is_blocked returns false when blocked_until is 0")
-  {
-    REQUIRE(data.is_blocked() == false);
-  }
-
-  SECTION("is_blocked returns true when blocked_until > now")
-  {
-    data.block_until(now_ms() + 10000); // Block for 10 seconds
-    REQUIRE(data.is_blocked() == true);
-  }
-
-  SECTION("is_blocked returns false after block expires")
-  {
-    data.block_until(now_ms() - 1); // Block expired 1ms ago
-    REQUIRE(data.is_blocked() == false);
-  }
-
-  SECTION("block_until sets blocked_until timestamp")
-  {
-    uint64_t until = now_ms() + 5000;
-    data.block_until(until);
-    REQUIRE(data.blocked_until.load() == until);
-  }
+  CHECK(bucket.consume(100, 100) == 99);
+  CHECK(bucket.consume(100, 100) <= 98);
+  CHECK(bucket.tokens() <= 98);
 }
 
-// ============================================================================
-// ConnData tests
-// ============================================================================
-
-TEST_CASE("ConnData operations", "[abuse_shield][ConnData]")
+TEST_CASE("TokenBucket preserves every concurrent consume", "[abuse_shield][token_bucket][threaded]")
 {
-  ConnData data;
+  TokenBucket              bucket;
+  constexpr int            THREADS           = 8;
+  constexpr int            EVENTS_PER_THREAD = 1000;
+  std::vector<std::thread> threads;
 
-  SECTION("initial state")
-  {
-    REQUIRE(data.tokens.load() == 0);
-    REQUIRE(data.count.load() == 0);
-    REQUIRE(data.blocked_until.load() == 0);
-    REQUIRE(data.is_blocked() == false);
+  // A fixed timestamp isolates lost updates from replenishment.
+  for (int i = 0; i < THREADS; ++i) {
+    threads.emplace_back([&bucket]() {
+      for (int event = 0; event < EVENTS_PER_THREAD; ++event) {
+        bucket.consume(1, 1, 100);
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
   }
 
-  SECTION("consume increments count")
-  {
-    data.consume(10, 10);
-    REQUIRE(data.count.load() == 1);
-  }
-
-  SECTION("blocking works")
-  {
-    REQUIRE(data.is_blocked() == false);
-    data.block_until(now_ms() + 10000);
-    REQUIRE(data.is_blocked() == true);
-  }
+  CHECK(bucket.tokens() == 1 - THREADS * EVENTS_PER_THREAD);
 }
 
-// ============================================================================
-// H2Data tests
-// ============================================================================
-
-TEST_CASE("H2Data operations", "[abuse_shield][H2Data]")
+TEST_CASE("RuleBuckets keep thresholds independent of rule order", "[abuse_shield][token_bucket][rules]")
 {
-  H2Data data;
+  RuleBuckets buckets;
 
-  SECTION("initial state")
-  {
-    REQUIRE(data.tokens.load() == 0);
-    REQUIRE(data.count.load() == 0);
-    REQUIRE(data.blocked_until.load() == 0);
-    REQUIRE(data.is_blocked() == false);
+  for (int i = 0; i < 6; ++i) {
+    buckets.consume("lenient", 100, 100);
+    buckets.consume("strict", 5, 5);
+  }
 
-    // All error codes should be 0
-    for (size_t i = 0; i < NUM_H2_ERROR_CODES; ++i) {
-      REQUIRE(data.error_codes[i].load() == 0);
+  CHECK_FALSE(buckets.exceeded("lenient"));
+  CHECK(buckets.exceeded("strict"));
+  CHECK(buckets.tokens("lenient") > 0);
+  CHECK(buckets.tokens("strict") < 0);
+  CHECK(buckets.has_debt());
+}
+
+TEST_CASE("Rate debt protects a table entry from eviction", "[abuse_shield][table]")
+{
+  TxnTable                table(1);
+  swoc::IPAddr            debtor{"192.0.2.1"};
+  swoc::IPAddr            challenger{"192.0.2.2"};
+  TxnTable::ProcessStatus status;
+
+  auto data = table.process_event(debtor);
+  REQUIRE(data);
+  data->consume("strict", 1, 1);
+  data->consume("strict", 1, 1);
+  REQUIRE(data->buckets.has_debt());
+
+  CHECK_FALSE(table.process_event(challenger, 100, &status));
+  CHECK(status == TxnTable::ProcessStatus::NO_CANDIDATE);
+  CHECK(table.find(debtor));
+  CHECK_FALSE(table.find(challenger));
+}
+
+TEST_CASE("An ordinary table contest loss is distinguished from scan exhaustion", "[abuse_shield][table]")
+{
+  TxnTable                table(1);
+  swoc::IPAddr            incumbent{"192.0.2.1"};
+  swoc::IPAddr            challenger{"192.0.2.2"};
+  TxnTable::ProcessStatus status;
+
+  REQUIRE(table.process_event(incumbent, 2));
+  CHECK_FALSE(table.process_event(challenger, 1, &status));
+  CHECK(status == TxnTable::ProcessStatus::CONTEST_LOST);
+  CHECK(table.find(incumbent));
+  CHECK_FALSE(table.find(challenger));
+}
+
+TEST_CASE("Tracker data records per-rule events", "[abuse_shield][tracker]")
+{
+  TxnData txn;
+  CHECK(txn.consume("request_rule", 10, 10) == 9);
+  CHECK(txn.count.load() == 1);
+  CHECK(txn.buckets.tokens("request_rule") == 9);
+
+  ConnData conn;
+  CHECK(conn.consume("connection_rule", 10, 10) == 9);
+  CHECK(conn.count.load() == 1);
+
+  H2Data h2;
+  h2.consume("h2_rule", 10, 10, 1);
+  h2.consume("h2_rule", 10, 10, 256);
+  CHECK(h2.count.load() == 2);
+  CHECK(h2.error_codes[1].load() == 1);
+  CHECK(h2.error_codes[0].load() == 0);
+}
+
+TEST_CASE("now_ms is monotonic", "[abuse_shield][time]")
+{
+  uint64_t first = now_ms();
+  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  CHECK(now_ms() > first);
+}
+
+TEST_CASE("Log interval permits an IP's first log", "[abuse_shield][logging]")
+{
+  std::atomic<uint64_t> last_logged{0};
+
+  CHECK(claim_log_interval(last_logged, 1, 10'000));
+  CHECK(last_logged.load(std::memory_order_relaxed) == 1);
+  CHECK_FALSE(claim_log_interval(last_logged, 2, 10'000));
+  CHECK(claim_log_interval(last_logged, 10'001, 10'000));
+}
+
+TEST_CASE("Log interval claim is atomic", "[abuse_shield][logging][threaded]")
+{
+  std::atomic<uint64_t> last_logged{0};
+  std::atomic<int>      claims{0};
+
+  constexpr int            THREADS = 8;
+  std::vector<std::thread> threads;
+
+  for (int i = 0; i < THREADS; ++i) {
+    threads.emplace_back([&last_logged, &claims]() {
+      if (claim_log_interval(last_logged, 1, 10'000)) {
+        claims.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+
+  CHECK(claims.load(std::memory_order_relaxed) == 1);
+}
+
+TEST_CASE("TokenBucket preserves fractional replenishment", "[abuse_shield][token_bucket]")
+{
+  for (int rate : {30, 60, 75, 100}) {
+    TokenBucket bucket;
+    for (int i = 0; i < rate * 30; ++i) {
+      REQUIRE(bucket.consume(rate, rate, static_cast<uint32_t>(i * 1000 / rate)) >= 0);
     }
   }
 
-  SECTION("consume tracks per-error-code counts")
-  {
-    data.consume(10, 10, 1); // PROTOCOL_ERROR
-    data.consume(10, 10, 1); // PROTOCOL_ERROR
-    data.consume(10, 10, 8); // CANCEL (Rapid Reset)
-    data.consume(10, 10, 9); // COMPRESSION_ERROR
-
-    REQUIRE(data.count.load() == 4);
-    REQUIRE(data.error_codes[1].load() == 2); // PROTOCOL_ERROR
-    REQUIRE(data.error_codes[8].load() == 1); // CANCEL
-    REQUIRE(data.error_codes[9].load() == 1); // COMPRESSION_ERROR
-    REQUIRE(data.error_codes[0].load() == 0); // NO_ERROR - not incremented
-  }
-
-  SECTION("error_codes array bounds checking")
-  {
-    // Error code >= NUM_H2_ERROR_CODES should not crash
-    data.consume(10, 10, 255); // Out of bounds - should be ignored
-    data.consume(10, 10, 16);  // Just out of bounds
-
-    REQUIRE(data.count.load() == 2);
-    // Should not have modified any error_codes entry unsafely
-  }
-
-  SECTION("blocking works")
-  {
-    REQUIRE(data.is_blocked() == false);
-    data.block_until(now_ms() + 10000);
-    REQUIRE(data.is_blocked() == true);
-  }
+  TokenBucket bucket;
+  CHECK(bucket.consume(30, 1, 0) == 0);
+  CHECK(bucket.consume(30, 1, 33) == -1);
+  CHECK(bucket.tokens() == -1);
+  CHECK(bucket.consume(30, 1, 67) == 0);
+  CHECK(bucket.consume(30, 1, 1000) == 0);
 }
 
-// ============================================================================
-// now_ms tests
-// ============================================================================
-
-TEST_CASE("now_ms function", "[abuse_shield][time]")
+TEST_CASE("Saturated debt cannot collide with the initial sentinel", "[abuse_shield][token_bucket]")
 {
-  SECTION("returns non-zero value")
-  {
-    uint64_t now = now_ms();
-    REQUIRE(now > 0);
+  TokenBucket bucket;
+  for (int i = 0; i < 2'200'000; ++i) {
+    bucket.consume(0, 1, 0);
   }
+  CHECK(bucket.tokens() == -2'147'484);
+  CHECK(bucket.consume(0, 1, 0) == -2'147'484);
+}
 
-  SECTION("is monotonically increasing")
-  {
-    uint64_t t1 = now_ms();
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    uint64_t t2 = now_ms();
+TEST_CASE("Removing a rule releases obsolete debt", "[abuse_shield][table]")
+{
+  TxnTable     table(1);
+  swoc::IPAddr ip{"192.0.2.1"};
+  auto         data = table.process_event(ip);
+  REQUIRE(data);
+  data->consume("removed", 0, 1);
+  data->consume("removed", 0, 1);
+  data->consume("retained", 0, 2);
+  REQUIRE_FALSE(data->is_evictable());
+  for (const auto &entry : table.data_snapshot()) {
+    entry->buckets.prune({"retained"});
+  }
+  CHECK(data->is_evictable());
+  CHECK(data->buckets.tokens("retained") == 1);
+  CHECK(table.process_event(swoc::IPAddr{"192.0.2.2"}, 100));
+}
 
-    REQUIRE(t2 > t1);
+TEST_CASE("BlockedIpTable preserves capacity expiry and maximum extension", "[abuse_shield][blocking]")
+{
+  BlockedIpTable table(1);
+  swoc::IPAddr   first{"192.0.2.1"};
+  swoc::IPAddr   second{"192.0.2.2"};
+  REQUIRE(table.block(first, 100, 0));
+  CHECK_FALSE(table.block(second, 200, 0));
+  CHECK(table.block(first, 50, 0));
+  CHECK(table.is_blocked(first, 75));
+  CHECK(table.block(first, 150, 75));
+  CHECK(table.is_blocked(first, 100));
+  CHECK_FALSE(table.is_blocked(first, 150));
+  CHECK(table.block(second, 200, 150));
+  CHECK(table.block(first, 300, 200));
+  CHECK_FALSE(table.is_blocked(second, 200));
+  table.clear();
+  CHECK_FALSE(table.is_blocked(first, 200));
+}
+
+TEST_CASE("Variable arrival times preserve earned credit", "[abuse_shield][token_bucket]")
+{
+  TokenBucket bucket;
+  uint32_t    now = 0;
+  // Alternate a short and a long interval at 100 requests per second.
+  for (int i = 0; i < 10'000; ++i) {
+    REQUIRE(bucket.consume(100, 100, now) >= 0);
+    now += i % 2 == 0 ? 3 : 17;
   }
 }

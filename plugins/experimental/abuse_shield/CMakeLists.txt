@@ -17,9 +17,14 @@
 
 project(abuse_shield)
 
-add_atsplugin(abuse_shield abuse_shield.cc config.cc ip_data.cc stats.cc)
+add_atsplugin(abuse_shield abuse_shield.cc config.cc fingerprint.cc ip_data.cc stats.cc)
 
-target_link_libraries(abuse_shield PRIVATE yaml-cpp::yaml-cpp libswoc::libswoc ts::tsutil)
+target_include_directories(
+  abuse_shield BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../jax_fingerprint
+)
+# Plugins resolve tsutil symbols from traffic_server. Linking the static tsutil
+# library here would duplicate its globals in the plugin at load time.
+target_link_libraries(abuse_shield PRIVATE yaml-cpp::yaml-cpp libswoc::libswoc)
 
 verify_global_plugin(abuse_shield)
 
@@ -30,8 +35,11 @@ if(BUILD_TESTING)
   target_link_libraries(test_abuse_shield_ip_data PRIVATE Catch2::Catch2WithMain libswoc::libswoc)
   add_catch2_test(NAME test_abuse_shield_ip_data COMMAND test_abuse_shield_ip_data)
 
-  add_executable(test_abuse_shield_config unit_tests/test_config.cc config.cc)
-  target_include_directories(test_abuse_shield_config PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  add_executable(test_abuse_shield_config unit_tests/test_config.cc config.cc fingerprint.cc)
+  target_include_directories(
+    test_abuse_shield_config BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+                                            "${CMAKE_CURRENT_SOURCE_DIR}/../jax_fingerprint"
+  )
   target_link_libraries(
     test_abuse_shield_config PRIVATE Catch2::Catch2WithMain libswoc::libswoc ts::tsutil yaml-cpp::yaml-cpp
   )

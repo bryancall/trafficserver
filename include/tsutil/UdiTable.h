@@ -1,6 +1,6 @@
 /** @file
 
-  Udi "King of the Hill" Table - A fixed-size, self-cleaning hash table.
+  Fixed-size table for tracking frequently observed keys with bounded memory.
 
   @section license License
 
@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -28,32 +29,25 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace ts
 {
 
+/** Default eviction policy for UdiTable. */
+template <typename Data> struct UdiTableAlwaysEvictable {
+  bool
+  operator()(Data const &) const noexcept
+  {
+    return true;
+  }
+};
+
 /** A fixed-size hash table using the Udi "King of the Hill" algorithm.
  *
  * Instantiations of this table track the keys/entities (IPs, URLs, etc.) with
  * the highest rates of events (e.g. number of requests, number of errors, etc.).
- *
- * This implements the Udi algorithm (US Patent 7533414) for tracking entities
- * (IPs, URLs, etc.) and their events with bounded memory. The algorithm was
- * developed to address abuse detection where a "screening list" identifies
- * potential abuse events.
- *
- * From the patent: "A screening list includes event IDs and associated count values.
- * A pointer cyclically selects entries in the table, advancing as events are received.
- * An incoming event ID is compared with the event IDs in the table. If the incoming
- * event ID matches an event ID in the screening list, the associated count is
- * incremented. Otherwise, the count of a selected table entry is decremented. If the
- * count value of the selected entry falls to zero, it is replaced with the incoming
- * event and the count is reset to one."
- *
- * Thus the table serves as a "screening list" - the "hot" items to investigate. Each slot
- * can be investigated using the templated @a Data to determine which top talkers require
- * action.
  *
  * Key properties:
  * - Fixed memory: N slots = bounded memory, no unbounded growth
@@ -62,9 +56,11 @@ namespace ts
  * - Simple locking: Single mutex for all operations
  * - Safe references: Returns shared_ptr so data survives eviction
  *
- * @tparam Key The entity type (e.g., IP address, URL)
- * @tparam Data User's custom data type to associate with each entry
+ * @tparam Key Default-constructible entity type (e.g., IP address, URL)
+ * @tparam Data Default-constructible user data type stored with each key.
  * @tparam Hash Hash function for keys (defaults to std::hash)
+ * @tparam CanEvict Predicate callable with @c Data @c const& before replacing
+ *   an occupied slot. The default permits every occupied slot to participate.
  *
  * The table owns the key and score for each entry. Users provide only their custom
  * Data type which is stored in a shared_ptr for safe access.
@@ -72,6 +68,8 @@ namespace ts
  * Thread Safety:
  * All operations are protected by a single mutex and are serialized.
  * Returned shared_ptr<Data> remains valid even after the slot is evicted.
+ * The eviction predicate is invoked while the mutex is held and must not
+ * reenter the same table.
  *
  * Example usage:
  * @code
@@ -88,14 +86,22 @@ namespace ts
  * }
  * @endcode
  */
-template <typename Key, typename Data, typename Hash = std::hash<Key>> class UdiTable
+template <typename Key, typename Data, typename Hash = std::hash<Key>, typename CanEvict = UdiTableAlwaysEvictable<Data>>
+class UdiTable
 {
 public:
   using key_type  = Key;
   using data_type = Data;
   using data_ptr  = std::shared_ptr<Data>;
 
-  using data_format_fn = std::function<std::string(Key const &, uint32_t, data_ptr const &)>;
+  enum class ProcessStatus {
+    TRACKED,      ///< Existing entry or successful contest.
+    CONTEST_LOST, ///< Ordinary score-based contest loss.
+    NO_CANDIDATE, ///< Bounded eviction-predicate scan found no candidate.
+  };
+
+  using const_data_ptr = std::shared_ptr<Data const>;
+  using data_format_fn = std::function<std::string(Key const &, uint32_t, const_data_ptr const &)>;
 
   // =========================================================================
   // Public API - Declarations
@@ -103,8 +109,11 @@ public:
 
   /**
    * @param[in] num_slots Total number of slots to allocate.
+   * @param[in] can_evict Predicate that decides whether occupied slots may be replaced.
+   * Called under the table mutex: any predicate locks must follow that lock.
+   * For abuse_shield the order is table mutex, then RuleBuckets mutex.
    */
-  explicit UdiTable(size_t num_slots);
+  explicit UdiTable(size_t num_slots, CanEvict can_evict = {});
 
   // No copying or moving
   UdiTable(UdiTable const &)            = delete;
@@ -120,8 +129,8 @@ public:
    * Thread-safe: Uses mutex lock.
    * The returned shared_ptr remains valid even if the slot is later evicted.
    */
-  data_ptr                    find(Key const &key);
-  std::shared_ptr<Data const> find(Key const &key) const;
+  data_ptr       find(Key const &key);
+  const_data_ptr find(Key const &key) const;
 
   /** Process an event for a key, creating a slot if needed via @a contest.
    *
@@ -131,12 +140,14 @@ public:
    *
    * @param[in] key The key for which an event is being processed.
    * @param[in] score_delta Score to add (typically 1 for events).
-   * @return The data for @a key if tracked or contest won, nullptr if contest lost.
+   * @param[out] status Optional result that distinguishes an ordinary contest
+   * loss from exhausting the bounded protected-slot scan.
+   * @return The data for @a key if tracked or contest won, nullptr otherwise.
    *
    * Thread-safe: Uses mutex lock.
    * The returned shared_ptr remains valid even if the slot is later evicted.
    */
-  data_ptr process_event(Key const &key, uint32_t score_delta = 1);
+  data_ptr process_event(Key const &key, uint32_t score_delta = 1, ProcessStatus *status = nullptr);
 
   /** Remove a key from the table.
    *
@@ -146,6 +157,31 @@ public:
    * Note: Existing shared_ptr references to the removed Data remain valid.
    */
   bool remove(Key const &key);
+
+  /// Snapshot occupied data for maintenance without holding the table lock.
+  std::vector<data_ptr>
+  data_snapshot() const
+  {
+    std::lock_guard       lock(mutex_);
+    std::vector<data_ptr> result;
+    result.reserve(lookup_.size());
+    for (const auto &[key, index] : lookup_) {
+      result.push_back(slots_[index].data);
+    }
+    return result;
+  }
+
+  /// Clear entries; outstanding shared pointers remain valid.
+  void
+  clear()
+  {
+    std::lock_guard lock(mutex_);
+    lookup_.clear();
+    for (auto &slot : slots_) {
+      slot.clear();
+    }
+    contest_ptr_ = 0;
+  }
 
   // Statistics
   size_t   num_slots() const;
@@ -218,7 +254,9 @@ private:
    * @param[in] incoming_score The score of the incoming key.
    * @return The data for @a key if contest won, nullptr if contest lost.
    */
-  data_ptr contest(Key const &key, uint32_t incoming_score);
+  data_ptr contest(Key const &key, uint32_t incoming_score, ProcessStatus *status);
+
+  static constexpr size_t MAX_CONTEST_PROBES = 1024;
 
   /// Single global mutex for all operations
   mutable std::mutex mutex_;
@@ -232,6 +270,9 @@ private:
   /// The contest pointer - rotates through all slots as @a contest() is called.
   size_t contest_ptr_{0};
 
+  /// Policy for determining whether an occupied slot may participate in a contest.
+  CanEvict can_evict_;
+
   /// Metrics.
   std::atomic<uint64_t> metric_contests_{0};
   std::atomic<uint64_t> metric_contests_won_{0};
@@ -239,22 +280,24 @@ private:
 
   /// Timestamp of last reset (or construction)
   std::chrono::system_clock::time_point last_reset_time_;
+  /// Monotonic timestamp for elapsed-time metrics.
+  std::chrono::steady_clock::time_point last_reset_steady_{std::chrono::steady_clock::now()};
 };
 
 // ===========================================================================
 // Implementation
 // ===========================================================================
 
-template <typename Key, typename Data, typename Hash>
-UdiTable<Key, Data, Hash>::UdiTable(size_t num_slots) : slots_(num_slots), last_reset_time_(std::chrono::system_clock::now())
+template <typename Key, typename Data, typename Hash, typename CanEvict>
+UdiTable<Key, Data, Hash, CanEvict>::UdiTable(size_t num_slots, CanEvict can_evict)
+  : slots_(num_slots), can_evict_(std::move(can_evict)), last_reset_time_(std::chrono::system_clock::now())
 {
-  slots_.reserve(num_slots);
   lookup_.reserve(num_slots);
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 std::shared_ptr<Data>
-UdiTable<Key, Data, Hash>::find(Key const &key)
+UdiTable<Key, Data, Hash, CanEvict>::find(Key const &key)
 {
   std::lock_guard<std::mutex> lock(mutex_);
 
@@ -265,34 +308,38 @@ UdiTable<Key, Data, Hash>::find(Key const &key)
   return nullptr;
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 std::shared_ptr<Data const>
-UdiTable<Key, Data, Hash>::find(Key const &key) const
+UdiTable<Key, Data, Hash, CanEvict>::find(Key const &key) const
 {
   return const_cast<UdiTable *>(this)->find(key);
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 std::shared_ptr<Data>
-UdiTable<Key, Data, Hash>::process_event(Key const &key, uint32_t score_delta)
+UdiTable<Key, Data, Hash, CanEvict>::process_event(Key const &key, uint32_t score_delta, ProcessStatus *status)
 {
   std::lock_guard<std::mutex> lock(mutex_);
+
+  if (status) {
+    *status = ProcessStatus::TRACKED;
+  }
 
   // Check if already tracked
   auto it = lookup_.find(key);
   if (it != lookup_.end()) {
-    Slot &slot  = slots_[it->second];
-    slot.score += score_delta;
+    Slot &slot = slots_[it->second];
+    slot.score = score_delta > UINT32_MAX - slot.score ? UINT32_MAX : slot.score + score_delta;
     return slot.data;
   }
 
   // Not tracked - contest for a slot
-  return contest(key, score_delta);
+  return contest(key, score_delta, status);
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 bool
-UdiTable<Key, Data, Hash>::remove(Key const &key)
+UdiTable<Key, Data, Hash, CanEvict>::remove(Key const &key)
 {
   std::lock_guard<std::mutex> lock(mutex_);
 
@@ -306,92 +353,108 @@ UdiTable<Key, Data, Hash>::remove(Key const &key)
   return true;
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 size_t
-UdiTable<Key, Data, Hash>::num_slots() const
+UdiTable<Key, Data, Hash, CanEvict>::num_slots() const
 {
   return slots_.size();
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 size_t
-UdiTable<Key, Data, Hash>::slots_used() const
+UdiTable<Key, Data, Hash, CanEvict>::slots_used() const
 {
   std::lock_guard<std::mutex> lock(mutex_);
   return lookup_.size();
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 uint64_t
-UdiTable<Key, Data, Hash>::contests() const
+UdiTable<Key, Data, Hash, CanEvict>::contests() const
 {
   return metric_contests_.load(std::memory_order_relaxed);
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 uint64_t
-UdiTable<Key, Data, Hash>::contests_won() const
+UdiTable<Key, Data, Hash, CanEvict>::contests_won() const
 {
   return metric_contests_won_.load(std::memory_order_relaxed);
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 uint64_t
-UdiTable<Key, Data, Hash>::evictions() const
+UdiTable<Key, Data, Hash, CanEvict>::evictions() const
 {
   return metric_evictions_.load(std::memory_order_relaxed);
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 void
-UdiTable<Key, Data, Hash>::reset_metrics()
+UdiTable<Key, Data, Hash, CanEvict>::reset_metrics()
 {
   std::lock_guard<std::mutex> lock(mutex_);
   metric_contests_.store(0, std::memory_order_relaxed);
   metric_contests_won_.store(0, std::memory_order_relaxed);
   metric_evictions_.store(0, std::memory_order_relaxed);
-  last_reset_time_ = std::chrono::system_clock::now();
+  last_reset_time_   = std::chrono::system_clock::now();
+  last_reset_steady_ = std::chrono::steady_clock::now();
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 std::chrono::system_clock::time_point
-UdiTable<Key, Data, Hash>::last_reset_time() const
+UdiTable<Key, Data, Hash, CanEvict>::last_reset_time() const
 {
+  std::lock_guard<std::mutex> lock(mutex_);
   return last_reset_time_;
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 uint64_t
-UdiTable<Key, Data, Hash>::seconds_since_reset() const
+UdiTable<Key, Data, Hash, CanEvict>::seconds_since_reset() const
 {
-  auto now     = std::chrono::system_clock::now();
-  auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - last_reset_time_);
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - last_reset_steady_);
   return static_cast<uint64_t>(elapsed.count());
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 std::string
-UdiTable<Key, Data, Hash>::dump(data_format_fn format_data) const
+UdiTable<Key, Data, Hash, CanEvict>::dump(data_format_fn format_data) const
 {
+  struct Snapshot {
+    Key            key;
+    uint32_t       score;
+    const_data_ptr data;
+    size_t         slot_idx;
+  };
+
+  std::vector<Snapshot> snapshot;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    snapshot.reserve(lookup_.size());
+    for (auto const &[key, slot_idx] : lookup_) {
+      Slot const &slot = slots_[slot_idx];
+      snapshot.push_back({slot.key, slot.score, slot.data, slot_idx});
+    }
+  }
+
   std::string result;
-  result.reserve(slots_.size() * 64);
+  result.reserve(snapshot.size() * 64);
 
-  std::lock_guard<std::mutex> lock(mutex_);
-
-  for (auto const &[key, slot_idx] : lookup_) {
-    Slot const &slot = slots_[slot_idx];
+  for (auto const &entry : snapshot) {
     if (format_data) {
-      result += format_data(slot.key, slot.score, slot.data);
+      result += format_data(entry.key, entry.score, entry.data);
     } else {
-      result += "slot[" + std::to_string(slot_idx) + "] score=" + std::to_string(slot.score) + "\n";
+      result += "slot[" + std::to_string(entry.slot_idx) + "] score=" + std::to_string(entry.score) + "\n";
     }
   }
   return result;
 }
 
-template <typename Key, typename Data, typename Hash>
+template <typename Key, typename Data, typename Hash, typename CanEvict>
 std::shared_ptr<Data>
-UdiTable<Key, Data, Hash>::contest(Key const &key, uint32_t incoming_score)
+UdiTable<Key, Data, Hash, CanEvict>::contest(Key const &key, uint32_t incoming_score, ProcessStatus *status)
 {
   // Called with mutex_ already held exclusively
 
@@ -399,12 +462,31 @@ UdiTable<Key, Data, Hash>::contest(Key const &key, uint32_t incoming_score)
 
   // This should never happen, but just in case
   if (slots_.empty()) {
+    if (status) {
+      *status = ProcessStatus::NO_CANDIDATE;
+    }
     return nullptr;
   }
 
-  // Get next contest slot and advance pointer (rotating through all slots)
-  size_t slot_idx = contest_ptr_;
-  contest_ptr_    = (contest_ptr_ + 1) % slots_.size();
+  // Bound the scan so a predicate that rejects every occupied slot cannot
+  // serialize all callers behind a full-table walk.
+  size_t slot_idx    = slots_.size();
+  size_t probe_limit = std::min(slots_.size(), MAX_CONTEST_PROBES);
+  for (size_t count = 0; count < probe_limit; ++count) {
+    size_t candidate = contest_ptr_;
+    contest_ptr_     = (contest_ptr_ + 1) % slots_.size();
+    Slot const &slot = slots_[candidate];
+    if (slot.is_empty() || can_evict_(*slot.data)) {
+      slot_idx = candidate;
+      break;
+    }
+  }
+  if (slot_idx == slots_.size()) {
+    if (status) {
+      *status = ProcessStatus::NO_CANDIDATE;
+    }
+    return nullptr;
+  }
 
   Slot    &slot          = slots_[slot_idx];
   uint32_t current_score = slot.score;
@@ -429,6 +511,9 @@ UdiTable<Key, Data, Hash>::contest(Key const &key, uint32_t incoming_score)
     // New key loses - existing slot survives but is weakened
     if (current_score > 0) {
       --slot.score;
+    }
+    if (status) {
+      *status = ProcessStatus::CONTEST_LOST;
     }
     return nullptr;
   }

@@ -19,10 +19,19 @@
 */
 
 #include "config.h"
+#include "ip_data.h"
+#include "fingerprint.h"
 #include "logging.h"
 
+#include <algorithm>
+#include <initializer_list>
+#include <string_view>
 #include <string>
+#include <cmath>
+#include <limits>
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "ts/ts.h"
@@ -36,36 +45,39 @@ using abuse_shield::PLUGIN_NAME;
 
 using RateLimitedIpCache_t = std::unordered_map<std::string, std::shared_ptr<swoc::IPSpace<bool>>>;
 
-std::vector<std::string>
-parse_action_list(const YAML::Node &node)
+std::optional<abuse_shield::ActionSet>
+parse_actions(const YAML::Node &node, std::string_view rule_name)
 {
-  std::vector<std::string> actions;
-  if (node.IsSequence()) {
-    for (const auto &item : node) {
-      actions.push_back(item.as<std::string>());
-    }
+  if (!node || !node.IsSequence() || node.size() == 0) {
+    TSError("[%s] Rule '%.*s' action must be a non-empty sequence", PLUGIN_NAME, static_cast<int>(rule_name.size()),
+            rule_name.data());
+    return std::nullopt;
   }
-  return actions;
-}
 
-abuse_shield::ActionSet
-actions_from_strings(const std::vector<std::string> &strings)
-{
   abuse_shield::ActionSet set = 0;
-  for (const auto &s : strings) {
+  for (const auto &item : node) {
+    auto s = item.as<std::string>();
     if (s == "log") {
       set = abuse_shield::add_action(set, abuse_shield::Action::LOG);
     } else if (s == "block") {
       set = abuse_shield::add_action(set, abuse_shield::Action::BLOCK);
     } else if (s == "close") {
       set = abuse_shield::add_action(set, abuse_shield::Action::CLOSE);
-    } else if (s == "downgrade") {
-      set = abuse_shield::add_action(set, abuse_shield::Action::DOWNGRADE);
     } else {
-      TSError("[%s] Unknown action '%s' - ignoring", PLUGIN_NAME, s.c_str());
+      TSError("[%s] Rule '%.*s' has unknown action '%s'", PLUGIN_NAME, static_cast<int>(rule_name.size()), rule_name.data(),
+              s.c_str());
+      return std::nullopt;
     }
   }
   return set;
+}
+
+template <typename T>
+T
+read_optional(const YAML::Node &parent, const char *key, T default_value)
+{
+  YAML::Node value = parent[key];
+  return value ? value.as<T>() : default_value;
 }
 
 bool
@@ -102,34 +114,6 @@ filter_uses_metric(const abuse_shield::RuleFilter &filter, abuse_shield::RateMet
   return false;
 }
 
-int
-filter_rate(const abuse_shield::RuleFilter &filter, abuse_shield::RateMetric metric)
-{
-  switch (metric) {
-  case abuse_shield::RateMetric::REQUEST:
-    return filter.max_req_rate;
-  case abuse_shield::RateMetric::CONNECTION:
-    return filter.max_conn_rate;
-  case abuse_shield::RateMetric::H2_ERROR:
-    return filter.max_h2_error_rate;
-  }
-  return 0;
-}
-
-double
-filter_burst_multiplier(const abuse_shield::RuleFilter &filter, abuse_shield::RateMetric metric)
-{
-  switch (metric) {
-  case abuse_shield::RateMetric::REQUEST:
-    return filter.req_burst_multiplier;
-  case abuse_shield::RateMetric::CONNECTION:
-    return filter.conn_burst_multiplier;
-  case abuse_shield::RateMetric::H2_ERROR:
-    return filter.h2_burst_multiplier;
-  }
-  return 1.0;
-}
-
 } // namespace
 
 namespace abuse_shield
@@ -153,12 +137,6 @@ actions_to_string(ActionSet set)
       result += ",";
     }
     result += "close";
-  }
-  if (has_action(set, Action::DOWNGRADE)) {
-    if (!result.empty()) {
-      result += ",";
-    }
-    result += "downgrade";
   }
   return result;
 }
@@ -196,6 +174,7 @@ Config::load_ip_space(const std::string &path, swoc::IPSpace<bool> &ip_space, co
         Dbg(dbg_ctl, "Added %s IP: %s", list_description, ip_str.c_str());
       } else {
         TSError("[%s] Invalid IP in %s file %s: %s", PLUGIN_NAME, list_description, path.c_str(), ip_str.c_str());
+        return false;
       }
     }
 
@@ -237,6 +216,26 @@ Config::add_rate_limited_rule_ips(const Rule &rule)
   }
 }
 
+namespace
+{
+  bool
+  check_keys(const YAML::Node &node, std::initializer_list<std::string_view> allowed, std::string_view scope)
+  {
+    if (!node.IsMap()) {
+      TSError("[%s] %.*s must be a map", PLUGIN_NAME, static_cast<int>(scope.size()), scope.data());
+      return false;
+    }
+    for (const auto &entry : node) {
+      auto key = entry.first.as<std::string>();
+      if (std::find(allowed.begin(), allowed.end(), key) == allowed.end()) {
+        TSError("[%s] Unknown key '%s' in %.*s", PLUGIN_NAME, key.c_str(), static_cast<int>(scope.size()), scope.data());
+        return false;
+      }
+    }
+    return true;
+  }
+} // namespace
+
 std::shared_ptr<Config>
 Config::parse(const std::string &path)
 {
@@ -246,20 +245,35 @@ Config::parse(const std::string &path)
     YAML::Node           root = YAML::LoadFile(path);
     RateLimitedIpCache_t rate_limited_ip_cache;
 
+    if (!check_keys(root, {"global", "rules", "enabled"}, "document root")) {
+      return nullptr;
+    }
+
     // Global settings.
     if (root["global"]) {
       auto global = root["global"];
+      if (!check_keys(global,
+                      {"ip_tracking", "blocking", "trusted_ips_file", "log_interval_sec", "log_file", "fingerprint_registry"},
+                      "global")) {
+        return nullptr;
+      }
 
       // IP tracking table settings.
       if (global["ip_tracking"]) {
         auto ip_tracking = global["ip_tracking"];
-        config->slots_   = ip_tracking["slots"].as<size_t>(DEFAULT_SLOTS);
+        if (!check_keys(ip_tracking, {"slots"}, "global.ip_tracking")) {
+          return nullptr;
+        }
+        config->slots_ = read_optional<size_t>(ip_tracking, "slots", DEFAULT_SLOTS);
       }
 
       // Blocking settings.
       if (global["blocking"]) {
-        auto blocking               = global["blocking"];
-        config->block_duration_sec_ = blocking["duration_seconds"].as<int>(DEFAULT_BLOCK_DURATION_SEC);
+        auto blocking = global["blocking"];
+        if (!check_keys(blocking, {"duration_seconds"}, "global.blocking")) {
+          return nullptr;
+        }
+        config->block_duration_sec_ = read_optional<int>(blocking, "duration_seconds", DEFAULT_BLOCK_DURATION_SEC);
       }
 
       // Trusted IPs file.
@@ -280,22 +294,66 @@ Config::parse(const std::string &path)
         config->log_file_ = global["log_file"].as<std::string>();
         Dbg(dbg_ctl, "Log file configured: %s", config->log_file_.c_str());
       }
+
+      if (global["fingerprint_registry"]) {
+        config->fingerprint_registry_ = global["fingerprint_registry"].as<std::string>();
+      }
     }
 
     // Rules.
     if (root["rules"]) {
+      if (!root["rules"].IsSequence()) {
+        TSError("[%s] 'rules' must be a sequence", PLUGIN_NAME);
+        return nullptr;
+      }
       for (const auto &rule_node : root["rules"]) {
+        if (!check_keys(rule_node, {"name", "filter", "action"}, "rule")) {
+          return nullptr;
+        }
         Rule rule;
-        rule.name = rule_node["name"].as<std::string>("");
+        rule.name = read_optional<std::string>(rule_node, "name", "");
 
         if (rule_node["filter"]) {
-          auto filter_node                  = rule_node["filter"];
-          rule.filter.max_req_rate          = filter_node["max_req_rate"].as<int>(0);
-          rule.filter.req_burst_multiplier  = filter_node["req_burst_multiplier"].as<double>(1.0);
-          rule.filter.max_conn_rate         = filter_node["max_conn_rate"].as<int>(0);
-          rule.filter.conn_burst_multiplier = filter_node["conn_burst_multiplier"].as<double>(1.0);
-          rule.filter.max_h2_error_rate     = filter_node["max_h2_error_rate"].as<int>(0);
-          rule.filter.h2_burst_multiplier   = filter_node["h2_burst_multiplier"].as<double>(1.0);
+          auto filter_node = rule_node["filter"];
+          if (!check_keys(filter_node,
+                          {"max_req_rate", "req_burst_multiplier", "max_conn_rate", "conn_burst_multiplier", "max_h2_error_rate",
+                           "h2_burst_multiplier", "fingerprints", "rate_limited_ips_file"},
+                          "rule filter")) {
+            return nullptr;
+          }
+          rule.filter.max_req_rate          = read_optional<int>(filter_node, "max_req_rate", 0);
+          rule.filter.req_burst_multiplier  = read_optional<double>(filter_node, "req_burst_multiplier", 1.0);
+          rule.filter.max_conn_rate         = read_optional<int>(filter_node, "max_conn_rate", 0);
+          rule.filter.conn_burst_multiplier = read_optional<double>(filter_node, "conn_burst_multiplier", 1.0);
+          rule.filter.max_h2_error_rate     = read_optional<int>(filter_node, "max_h2_error_rate", 0);
+          rule.filter.h2_burst_multiplier   = read_optional<double>(filter_node, "h2_burst_multiplier", 1.0);
+          if (auto fingerprints_node = filter_node["fingerprints"]) {
+            if (!fingerprints_node.IsMap()) {
+              TSError("[%s] Rule '%s' fingerprints must be a map", PLUGIN_NAME, rule.name.c_str());
+              return nullptr;
+            }
+
+            for (const auto &fingerprint_entry : fingerprints_node) {
+              std::string method_name = fingerprint_entry.first.as<std::string>();
+              if (!fingerprint_entry.second.IsSequence() || fingerprint_entry.second.size() == 0) {
+                TSError("[%s] Rule '%s' fingerprint method '%s' must contain at least one value", PLUGIN_NAME, rule.name.c_str(),
+                        method_name.c_str());
+                return nullptr;
+              }
+
+              for (const auto &value_node : fingerprint_entry.second) {
+                std::string value     = value_node.as<std::string>();
+                auto        canonical = canonicalize_fingerprint(method_name, value);
+                if (!canonical) {
+                  TSError("[%s] Rule '%s' contains an invalid %s fingerprint '%s'", PLUGIN_NAME, rule.name.c_str(),
+                          method_name.c_str(), value.c_str());
+                  return nullptr;
+                }
+                rule.filter.fingerprints[canonical->method].insert(std::move(canonical->value));
+                config->fingerprint_methods_.insert(std::move(canonical->method));
+              }
+            }
+          }
           if (filter_node["rate_limited_ips_file"]) {
             rule.filter.rate_limited_ips_file = filter_node["rate_limited_ips_file"].as<std::string>();
             auto [cached_ip_space, inserted]  = rate_limited_ip_cache.try_emplace(rule.filter.rate_limited_ips_file);
@@ -310,18 +368,19 @@ Config::parse(const std::string &path)
           }
         }
 
-        if (rule_node["action"]) {
-          auto action_strings = parse_action_list(rule_node["action"]);
-          rule.actions        = actions_from_strings(action_strings);
+        auto actions = parse_actions(rule_node["action"], rule.name);
+        if (!actions) {
+          return nullptr;
         }
+        rule.actions = *actions;
 
         config->add_rate_limited_rule_ips(rule);
-        config->rules_.push_back(std::move(rule));
         Dbg(dbg_ctl, "Loaded rule: %s", rule.name.c_str());
+        config->rules_.push_back(std::move(rule));
       }
     }
 
-    config->enabled_ = root["enabled"].as<bool>(true);
+    config->enabled_ = read_optional<bool>(root, "enabled", true);
 
   } catch (const YAML::Exception &e) {
     TSError("[%s] YAML parse error in %s at line %d, column %d: %s", PLUGIN_NAME, path.c_str(), e.mark.line + 1, e.mark.column + 1,
@@ -335,20 +394,72 @@ Config::parse(const std::string &path)
 bool
 Config::validate(std::string &error_msg) const
 {
+  if (slots_ == 0 || slots_ > 1'000'000) {
+    error_msg = "global.ip_tracking.slots must be between 1 and 1000000";
+    return false;
+  }
+  if (block_duration_sec_ <= 0) {
+    error_msg = "global.blocking.duration_seconds must be greater than zero";
+    return false;
+  }
+  if (log_interval_sec_ < 0) {
+    error_msg = "global.log_interval_sec must not be negative";
+    return false;
+  }
+  if (has_fingerprint_rules() && fingerprint_registry_.empty()) {
+    error_msg = "global.fingerprint_registry is required when fingerprint rules are configured";
+    return false;
+  }
+
+  std::unordered_set<std::string> rule_names;
+  if (rules_.empty()) {
+    error_msg = "At least one rule must be configured";
+    return false;
+  }
   for (const auto &rule : rules_) {
-    if (rule.filter.req_burst_multiplier < 1.0) {
+    if (rule.name.empty()) {
+      error_msg = "Every rule must have a non-empty name";
+      return false;
+    }
+    if (!rule_names.insert(rule.name).second) {
+      error_msg = "Duplicate rule name '" + rule.name + "'";
+      return false;
+    }
+    if (rule.actions == 0) {
+      error_msg = "Rule '" + rule.name + "' must configure at least one action";
+      return false;
+    }
+    if (rule.filter.max_req_rate < 0 || rule.filter.max_conn_rate < 0 || rule.filter.max_h2_error_rate < 0) {
+      error_msg = "Rule '" + rule.name + "' has a negative rate limit";
+      return false;
+    }
+    if (rule.filter.max_req_rate == 0 && rule.filter.max_conn_rate == 0 && rule.filter.max_h2_error_rate == 0 &&
+        !rule.filter.has_fingerprints()) {
+      error_msg = "Rule '" + rule.name + "' has no filter criteria";
+      return false;
+    }
+    if (!std::isfinite(rule.filter.req_burst_multiplier) || rule.filter.req_burst_multiplier < 1.0) {
       error_msg =
         "Rule '" + rule.name + "' has req_burst_multiplier < 1.0 (" + std::to_string(rule.filter.req_burst_multiplier) + ")";
       return false;
     }
-    if (rule.filter.conn_burst_multiplier < 1.0) {
+    if (!std::isfinite(rule.filter.conn_burst_multiplier) || rule.filter.conn_burst_multiplier < 1.0) {
       error_msg =
         "Rule '" + rule.name + "' has conn_burst_multiplier < 1.0 (" + std::to_string(rule.filter.conn_burst_multiplier) + ")";
       return false;
     }
-    if (rule.filter.h2_burst_multiplier < 1.0) {
+    if (!std::isfinite(rule.filter.h2_burst_multiplier) || rule.filter.h2_burst_multiplier < 1.0) {
       error_msg =
         "Rule '" + rule.name + "' has h2_burst_multiplier < 1.0 (" + std::to_string(rule.filter.h2_burst_multiplier) + ")";
+      return false;
+    }
+    auto burst_fits = [](int rate, double multiplier) {
+      return static_cast<double>(rate) * multiplier <= static_cast<double>(TokenBucket::MAX_BURST);
+    };
+    if (!burst_fits(rule.filter.max_req_rate, rule.filter.req_burst_multiplier) ||
+        !burst_fits(rule.filter.max_conn_rate, rule.filter.conn_burst_multiplier) ||
+        !burst_fits(rule.filter.max_h2_error_rate, rule.filter.h2_burst_multiplier)) {
+      error_msg = "Rule '" + rule.name + "' has a rate burst larger than 2147483 whole tokens";
       return false;
     }
   }
@@ -393,30 +504,6 @@ Config::rule_applies_to_ip(const Rule &rule, const swoc::IPAddr &ip) const
   }
 
   return true;
-}
-
-RateLimit
-Config::rate_limit_for(const swoc::IPAddr &ip, RateMetric metric) const
-{
-  RateLimit selected;
-
-  for (const auto &rule : rules_) {
-    if (!filter_uses_metric(rule.filter, metric)) {
-      continue;
-    }
-
-    if (!rule_applies_to_ip(rule, ip)) {
-      continue;
-    }
-
-    int rate = filter_rate(rule.filter, metric);
-    if (selected.max_rate == 0 || rate < selected.max_rate) {
-      selected.max_rate         = rate;
-      selected.burst_multiplier = filter_burst_multiplier(rule.filter, metric);
-    }
-  }
-
-  return selected;
 }
 
 } // namespace abuse_shield

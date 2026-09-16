@@ -20,15 +20,23 @@
   the License.
 */
 
+#include <cerrno>
+#include <algorithm>
 #include <chrono>
 #include <cinttypes>
+#include <cstring>
 #include <ctime>
+#include <exception>
 #include <iomanip>
 #include <memory>
+#include <mutex>
 #include <shared_mutex>
 #include <sstream>
 #include <string>
-#include <unistd.h>
+#include <type_traits>
+#include <unordered_map>
+
+#include <sys/socket.h>
 
 #include "ts/ts.h"
 #include "swoc/IPRange.h"
@@ -36,6 +44,8 @@
 #include "swoc/bwf_ip.h"
 
 #include "config.h"
+#include "fingerprint.h"
+#include "fingerprint_registry.h"
 #include "ip_data.h"
 #include "stats.h"
 #include "logging.h"
@@ -51,6 +61,12 @@ TSTextLogObject g_log_object = nullptr;
 // Global action stats.
 abuse_shield::ActionStats g_action_stats;
 
+// Named JAx VConn user-arg selected by global.fingerprint_registry.
+int g_fingerprint_registry_index = -1;
+
+// Retain the H2 client address until the session-close hook, after the VConn is gone.
+int g_session_ip_index = -1;
+
 // Per-tracker stats.
 abuse_shield::TrackerStats g_txn_stats;
 abuse_shield::TrackerStats g_conn_stats;
@@ -65,35 +81,17 @@ ip_to_string(const swoc::IPAddr &ip)
   return std::string(writer.view());
 }
 
-// Helper to format blocked_until as human-readable string.
-// Returns "-" if not blocked, or "HH:MM:SS (Xs left)" if blocked.
 std::string
-format_blocked_time(uint64_t blocked_until)
+format_local_time(std::time_t time, const char *format)
 {
-  if (blocked_until == 0) {
+  struct tm time_parts;
+
+  if (localtime_r(&time, &time_parts) == nullptr) {
     return "-";
   }
 
-  uint64_t now = abuse_shield::now_ms();
-  if (now >= blocked_until) {
-    return "-"; // Block has expired
-  }
-
-  int64_t remaining_ms  = static_cast<int64_t>(blocked_until - now);
-  int64_t remaining_sec = remaining_ms / 1000;
-
-  // Convert steady_clock blocked_until to wall clock time for display.
-  // Note: This is approximate since steady_clock and system_clock can drift.
-  auto steady_now   = std::chrono::steady_clock::now();
-  auto system_now   = std::chrono::system_clock::now();
-  auto steady_ms    = std::chrono::duration_cast<std::chrono::milliseconds>(steady_now.time_since_epoch()).count();
-  auto delta_ms     = static_cast<int64_t>(blocked_until) - steady_ms;
-  auto block_time   = system_now + std::chrono::milliseconds(delta_ms);
-  auto block_time_t = std::chrono::system_clock::to_time_t(block_time);
-
   std::ostringstream oss;
-  oss << std::put_time(std::localtime(&block_time_t), "%H:%M:%S");
-  oss << " (" << remaining_sec << "s left)";
+  oss << std::put_time(&time_parts, format);
   return oss.str();
 }
 
@@ -101,11 +99,9 @@ format_blocked_time(uint64_t blocked_until)
 std::string
 current_time_str()
 {
-  auto               now   = std::chrono::system_clock::now();
-  auto               now_t = std::chrono::system_clock::to_time_t(now);
-  std::ostringstream oss;
-  oss << std::put_time(std::localtime(&now_t), "%Y-%m-%dT%H:%M:%S");
-  return oss.str();
+  auto now   = std::chrono::system_clock::now();
+  auto now_t = std::chrono::system_clock::to_time_t(now);
+  return format_local_time(now_t, "%Y-%m-%dT%H:%M:%S");
 }
 
 // ============================================================================
@@ -116,6 +112,10 @@ current_time_str()
 std::unique_ptr<abuse_shield::TxnTable>  g_txn_tracker;  ///< Transaction/request rate tracking
 std::unique_ptr<abuse_shield::ConnTable> g_conn_tracker; ///< Connection rate tracking
 std::unique_ptr<abuse_shield::H2Table>   g_h2_tracker;   ///< HTTP/2 error tracking
+
+using abuse_shield::BlockedIpTable;
+
+std::unique_ptr<BlockedIpTable> g_blocked_ips;
 
 std::shared_ptr<abuse_shield::Config> g_config;
 std::shared_mutex                     g_config_mutex; // Protects g_config pointer swaps
@@ -163,67 +163,114 @@ sync_all_tracker_stats()
   sync_tracker_stats(g_h2_tracker.get(), g_h2_stats);
 }
 
+template <typename Table>
+void
+reset_tracker_stats(Table *tracker, abuse_shield::TrackerStats &stats)
+{
+  if (tracker) {
+    tracker->reset_metrics();
+  }
+  TSStatIntSet(stats.events, 0);
+  TSStatIntSet(stats.events_untracked, 0);
+  TSStatIntSet(stats.scan_exhausted, 0);
+  sync_tracker_stats(tracker, stats);
+}
+
 // ============================================================================
 // Rule evaluation
 // ============================================================================
 
-/** Check if request rate limit is exceeded (token bucket).
- * @return True if rate exceeded (tokens < 0), false otherwise.
- */
-bool
-check_req_rate(const abuse_shield::RuleFilter &filter, const swoc::IPAddr &ip)
+int
+metric_rate(const abuse_shield::RuleFilter &filter, abuse_shield::RateMetric metric)
 {
-  if (filter.max_req_rate > 0 && g_txn_tracker) {
-    auto slot = g_txn_tracker->find(ip);
-    if (slot && slot->tokens.load(std::memory_order_relaxed) < 0) {
-      return true; // Rate exceeded
-    }
+  switch (metric) {
+  case abuse_shield::RateMetric::REQUEST:
+    return filter.max_req_rate;
+  case abuse_shield::RateMetric::CONNECTION:
+    return filter.max_conn_rate;
+  case abuse_shield::RateMetric::H2_ERROR:
+    return filter.max_h2_error_rate;
   }
-  return false;
+  return 0;
 }
 
-/** Check if connection rate limit is exceeded (token bucket).
- * @return True if rate exceeded (tokens < 0), false otherwise.
- */
-bool
-check_conn_rate(const abuse_shield::RuleFilter &filter, const swoc::IPAddr &ip)
+double
+metric_burst_multiplier(const abuse_shield::RuleFilter &filter, abuse_shield::RateMetric metric)
 {
-  if (filter.max_conn_rate > 0 && g_conn_tracker) {
-    auto slot = g_conn_tracker->find(ip);
-    if (slot && slot->tokens.load(std::memory_order_relaxed) < 0) {
-      return true; // Rate exceeded
-    }
+  switch (metric) {
+  case abuse_shield::RateMetric::REQUEST:
+    return filter.req_burst_multiplier;
+  case abuse_shield::RateMetric::CONNECTION:
+    return filter.conn_burst_multiplier;
+  case abuse_shield::RateMetric::H2_ERROR:
+    return filter.h2_burst_multiplier;
   }
-  return false;
+  return 1.0;
 }
 
-/** Check if H2 error rate limit is exceeded (token bucket).
- * @return True if rate exceeded (tokens < 0), false otherwise.
- */
+template <typename Table>
 bool
-check_h2_rate(const abuse_shield::RuleFilter &filter, const swoc::IPAddr &ip)
+rate_exceeded(Table *tracker, const abuse_shield::Rule &rule, const swoc::IPAddr &ip)
 {
-  if (filter.max_h2_error_rate > 0 && g_h2_tracker) {
-    auto slot = g_h2_tracker->find(ip);
-    if (slot && slot->tokens.load(std::memory_order_relaxed) < 0) {
-      return true; // Rate exceeded
+  auto slot = tracker ? tracker->find(ip) : nullptr;
+  return slot && slot->buckets.exceeded(rule.name);
+}
+
+template <typename Table>
+void
+consume_rule_buckets(Table *tracker, const swoc::IPAddr &ip, const abuse_shield::Config &config, abuse_shield::RateMetric metric,
+                     abuse_shield::TrackerStats &stats, uint64_t error_code = 0)
+{
+  typename Table::data_ptr slot;
+  bool                     consumed = false;
+
+  for (const auto &rule : config.rules()) {
+    int rate = metric_rate(rule.filter, metric);
+    if (rate <= 0 || !config.rule_applies_to_ip(rule, ip)) {
+      continue;
     }
+
+    if (!slot) {
+      typename Table::ProcessStatus status;
+      slot = tracker->process_event(ip, 1, &status);
+      if (!slot) {
+        TSStatIntIncrement(stats.events_untracked, 1);
+        if (status == Table::ProcessStatus::NO_CANDIDATE) {
+          TSStatIntIncrement(stats.scan_exhausted, 1);
+        }
+        return;
+      }
+    }
+
+    int burst = static_cast<int>(static_cast<double>(rate) * metric_burst_multiplier(rule.filter, metric));
+    if constexpr (std::is_same_v<typename Table::data_type, abuse_shield::H2Data>) {
+      slot->consume(rule.name, rate, burst, error_code);
+    } else {
+      slot->consume(rule.name, rate, burst);
+    }
+    consumed = true;
   }
-  return false;
+
+  if (consumed) {
+    TSStatIntIncrement(stats.events, 1);
+  }
 }
 
 /** Check if a rule's filter criteria match for the given IP.
  *
  * A rule matches only if ALL enabled filter criteria are satisfied (AND logic).
  * Each filter uses token bucket rate limiting - a rate is exceeded when tokens < 0.
- * If no filter criteria are enabled, the rule does NOT match (no action needed).
+ * Fingerprint values and methods use OR logic with one another. The resulting
+ * fingerprint criterion is ANDed with any enabled rate criteria.
  *
  * @param[in] rule The rule containing filter criteria to check.
  * @param[in] ip The IP address to evaluate.
  * @return True if all enabled filter criteria are satisfied, false otherwise.
  */
 bool
-rule_matches(const abuse_shield::Rule &rule, const swoc::IPAddr &ip, const abuse_shield::Config &config)
+rule_matches(const abuse_shield::Rule &rule, const swoc::IPAddr &ip, const abuse_shield::Config &config,
+             const abuse_shield::FingerprintResults *fingerprints, std::string_view &matched_method,
+             std::string_view &matched_fingerprint)
 {
   const auto &f = rule.filter;
 
@@ -231,19 +278,37 @@ rule_matches(const abuse_shield::Rule &rule, const swoc::IPAddr &ip, const abuse
     return false;
   }
 
-  // If no filters are enabled, rule doesn't match
-  if (f.max_req_rate == 0 && f.max_conn_rate == 0 && f.max_h2_error_rate == 0) {
+  if (f.max_req_rate == 0 && f.max_conn_rate == 0 && f.max_h2_error_rate == 0 && !f.has_fingerprints()) {
     return false;
   }
 
-  // All enabled filters must match (rate exceeded) - AND logic
-  if (f.max_req_rate > 0 && !check_req_rate(f, ip)) {
+  if (f.has_fingerprints()) {
+    if (!fingerprints) {
+      return false;
+    }
+
+    bool fingerprint_matched = false;
+    for (const auto &[method, configured_values] : f.fingerprints) {
+      auto computed = fingerprints->find(method);
+      if (computed != fingerprints->end() && configured_values.contains(computed->second)) {
+        matched_method      = computed->first;
+        matched_fingerprint = computed->second;
+        fingerprint_matched = true;
+        break;
+      }
+    }
+    if (!fingerprint_matched) {
+      return false;
+    }
+  }
+
+  if (f.max_req_rate > 0 && !rate_exceeded(g_txn_tracker.get(), rule, ip)) {
     return false;
   }
-  if (f.max_conn_rate > 0 && !check_conn_rate(f, ip)) {
+  if (f.max_conn_rate > 0 && !rate_exceeded(g_conn_tracker.get(), rule, ip)) {
     return false;
   }
-  if (f.max_h2_error_rate > 0 && !check_h2_rate(f, ip)) {
+  if (f.max_h2_error_rate > 0 && !rate_exceeded(g_h2_tracker.get(), rule, ip)) {
     return false;
   }
 
@@ -251,12 +316,37 @@ rule_matches(const abuse_shield::Rule &rule, const swoc::IPAddr &ip, const abuse
 }
 
 abuse_shield::RuleMatch
-evaluate_rules(const swoc::IPAddr &ip, const abuse_shield::Config &config)
+evaluate_rate_rules(const swoc::IPAddr &ip, const abuse_shield::Config &config)
 {
   for (const auto &rule : config.rules()) {
-    if (rule_matches(rule, ip, config)) {
+    if (rule.filter.has_fingerprints()) {
+      continue;
+    }
+
+    std::string_view matched_method;
+    std::string_view matched_fingerprint;
+    if (rule_matches(rule, ip, config, nullptr, matched_method, matched_fingerprint)) {
       Dbg(dbg_ctl, "Rule matched: %s", rule.name.c_str());
-      return abuse_shield::RuleMatch{&rule, rule.actions};
+      return abuse_shield::RuleMatch{&rule, rule.actions, {}, {}};
+    }
+  }
+  return abuse_shield::RuleMatch{};
+}
+
+abuse_shield::RuleMatch
+evaluate_fingerprint_rules(const swoc::IPAddr &ip, const abuse_shield::Config &config,
+                           const abuse_shield::FingerprintResults &fingerprints)
+{
+  for (const auto &rule : config.rules()) {
+    if (!rule.filter.has_fingerprints()) {
+      continue;
+    }
+
+    std::string_view matched_method;
+    std::string_view matched_fingerprint;
+    if (rule_matches(rule, ip, config, &fingerprints, matched_method, matched_fingerprint)) {
+      Dbg(dbg_ctl, "Fingerprint rule matched: %s", rule.name.c_str());
+      return abuse_shield::RuleMatch{&rule, rule.actions, matched_method, matched_fingerprint};
     }
   }
   return abuse_shield::RuleMatch{};
@@ -266,28 +356,11 @@ evaluate_rules(const swoc::IPAddr &ip, const abuse_shield::Config &config)
 // Action execution
 // ============================================================================
 
-/** Block an IP across all trackers. */
-void
+/** Store block state independently from the evictable rate tables. */
+bool
 block_ip(const swoc::IPAddr &ip, uint64_t until_ms)
 {
-  if (g_txn_tracker) {
-    auto slot = g_txn_tracker->find(ip);
-    if (slot) {
-      slot->block_until(until_ms);
-    }
-  }
-  if (g_conn_tracker) {
-    auto slot = g_conn_tracker->find(ip);
-    if (slot) {
-      slot->block_until(until_ms);
-    }
-  }
-  if (g_h2_tracker) {
-    auto slot = g_h2_tracker->find(ip);
-    if (slot) {
-      slot->block_until(until_ms);
-    }
-  }
+  return g_blocked_ips && g_blocked_ips->block(ip, until_ms);
 }
 
 /** Execute the log action while respecting the log rate limit.
@@ -299,14 +372,24 @@ block_ip(const swoc::IPAddr &ip, uint64_t until_ms)
 void
 execute_log_action(const abuse_shield::RuleMatch &match, const swoc::IPAddr &ip, const abuse_shield::Config &config)
 {
-  uint64_t log_interval_ms = static_cast<uint64_t>(config.log_interval_sec()) * 1000;
-  uint64_t now             = abuse_shield::now_ms();
+  // Serialize slot selection and timestamp propagation so tracker creation or
+  // fallback cannot give the same IP independent log interval claims.
+  static std::mutex log_mutex;
+  std::unique_lock  log_lock(log_mutex);
+  uint64_t          log_interval_ms = static_cast<uint64_t>(config.log_interval_sec()) * 1000;
+  uint64_t          now             = abuse_shield::now_ms();
 
   // Find the most recent log time across all trackers for this IP.
   uint64_t most_recent_log = 0;
   auto     txn_slot        = g_txn_tracker ? g_txn_tracker->find(ip) : nullptr;
   auto     conn_slot       = g_conn_tracker ? g_conn_tracker->find(ip) : nullptr;
   auto     h2_slot         = g_h2_tracker ? g_h2_tracker->find(ip) : nullptr;
+
+  // Prefer one connection-table slot across all rule types, including
+  // fingerprint-only rules that do not otherwise need rate tracking.
+  if (!conn_slot && g_conn_tracker) {
+    conn_slot = g_conn_tracker->process_event(ip, 1);
+  }
 
   if (txn_slot) {
     most_recent_log = std::max(most_recent_log, txn_slot->last_logged.load(std::memory_order_relaxed));
@@ -318,30 +401,25 @@ execute_log_action(const abuse_shield::RuleMatch &match, const swoc::IPAddr &ip,
     most_recent_log = std::max(most_recent_log, h2_slot->last_logged.load(std::memory_order_relaxed));
   }
 
+  if (!txn_slot && !conn_slot && !h2_slot) {
+    TSStatIntIncrement(g_action_stats.actions_log_untracked, 1);
+    return;
+  }
+
   // Only log if enough time has passed since the last log for this IP.
-  if (now - most_recent_log < log_interval_ms) {
+  if (!abuse_shield::log_interval_elapsed(now, most_recent_log, log_interval_ms)) {
     return;
   }
 
   // Try to claim the log opportunity atomically using the first available slot.
-  bool     claimed  = false;
-  uint64_t expected = 0;
+  bool claimed = false;
 
-  if (txn_slot) {
-    expected = txn_slot->last_logged.load(std::memory_order_relaxed);
-    if (now - expected >= log_interval_ms) {
-      claimed = txn_slot->last_logged.compare_exchange_weak(expected, now, std::memory_order_relaxed);
-    }
-  } else if (conn_slot) {
-    expected = conn_slot->last_logged.load(std::memory_order_relaxed);
-    if (now - expected >= log_interval_ms) {
-      claimed = conn_slot->last_logged.compare_exchange_weak(expected, now, std::memory_order_relaxed);
-    }
+  if (conn_slot) {
+    claimed = abuse_shield::claim_log_interval(conn_slot->last_logged, now, log_interval_ms);
+  } else if (txn_slot) {
+    claimed = abuse_shield::claim_log_interval(txn_slot->last_logged, now, log_interval_ms);
   } else if (h2_slot) {
-    expected = h2_slot->last_logged.load(std::memory_order_relaxed);
-    if (now - expected >= log_interval_ms) {
-      claimed = h2_slot->last_logged.compare_exchange_weak(expected, now, std::memory_order_relaxed);
-    }
+    claimed = abuse_shield::claim_log_interval(h2_slot->last_logged, now, log_interval_ms);
   }
 
   if (!claimed) {
@@ -359,24 +437,40 @@ execute_log_action(const abuse_shield::RuleMatch &match, const swoc::IPAddr &ip,
     h2_slot->last_logged.store(now, std::memory_order_relaxed);
   }
 
-  TSStatIntIncrement(g_action_stats.actions_logged, 1);
+  log_lock.unlock();
 
   // Get token state for logging.
-  int32_t req_tokens  = txn_slot ? txn_slot->tokens.load(std::memory_order_relaxed) : 0;
-  int32_t conn_tokens = conn_slot ? conn_slot->tokens.load(std::memory_order_relaxed) : 0;
-  int32_t h2_tokens   = h2_slot ? h2_slot->tokens.load(std::memory_order_relaxed) : 0;
+  int32_t req_tokens  = txn_slot ? txn_slot->buckets.tokens(match.rule->name) : 0;
+  int32_t conn_tokens = conn_slot ? conn_slot->buckets.tokens(match.rule->name) : 0;
+  int32_t h2_tokens   = h2_slot ? h2_slot->buckets.tokens(match.rule->name) : 0;
 
-  // Write to log file if configured, otherwise use TSError.
+  std::string fingerprint_suffix;
+  if (!match.fingerprint.empty()) {
+    fingerprint_suffix = " fingerprint=";
+    fingerprint_suffix.append(match.fingerprint_method);
+    fingerprint_suffix.push_back(':');
+    fingerprint_suffix.append(match.fingerprint);
+  }
+
   if (g_log_object) {
-    TSTextLogObjectWrite(g_log_object, "Rule \"%s\" matched for IP=%s: actions=[%s] req_tokens=%d conn_tokens=%d h2_tokens=%d",
-                         match.rule->name.c_str(), ip_to_string(ip).c_str(), abuse_shield::actions_to_string(match.actions).c_str(),
-                         req_tokens, conn_tokens, h2_tokens);
+    auto result =
+      TSTextLogObjectWrite(g_log_object, "Rule \"%s\" matched for IP=%s%s actions=[%s] req_tokens=%d conn_tokens=%d h2_tokens=%d",
+                           match.rule->name.c_str(), ip_to_string(ip).c_str(), fingerprint_suffix.c_str(),
+                           abuse_shield::actions_to_string(match.actions).c_str(), req_tokens, conn_tokens, h2_tokens);
+    TSStatIntIncrement(result == TS_SUCCESS ? g_action_stats.actions_logged : g_action_stats.actions_log_failed, 1);
   } else {
-    TSError("[%s] Rule \"%s\" matched for IP=%s: actions=[%s] req_tokens=%d conn_tokens=%d h2_tokens=%d", PLUGIN_NAME,
-            match.rule->name.c_str(), ip_to_string(ip).c_str(), abuse_shield::actions_to_string(match.actions).c_str(), req_tokens,
-            conn_tokens, h2_tokens);
+    TSError("[%s] Rule \"%s\" matched for IP=%s%s actions=[%s] req_tokens=%d conn_tokens=%d h2_tokens=%d", PLUGIN_NAME,
+            match.rule->name.c_str(), ip_to_string(ip).c_str(), fingerprint_suffix.c_str(),
+            abuse_shield::actions_to_string(match.actions).c_str(), req_tokens, conn_tokens, h2_tokens);
+    TSStatIntIncrement(g_action_stats.actions_logged, 1);
   }
 }
+
+enum class CloseHandling {
+  SOCKET_SHUTDOWN,
+  REENABLE_ERROR,
+  ALREADY_CLOSED,
+};
 
 /** Execute actions for a matched rule.
  *
@@ -385,30 +479,41 @@ execute_log_action(const abuse_shield::RuleMatch &match, const swoc::IPAddr &ip,
  * @param[in] vconn The virtual connection (for close action).
  * @param[in] config The current configuration.
  */
-void
-execute_actions(const abuse_shield::RuleMatch &match, const swoc::IPAddr &ip, TSVConn vconn, const abuse_shield::Config &config)
+bool
+execute_actions(const abuse_shield::RuleMatch &match, const swoc::IPAddr &ip, TSVConn vconn, const abuse_shield::Config &config,
+                CloseHandling close_handling = CloseHandling::SOCKET_SHUTDOWN)
 {
   TSStatIntIncrement(g_action_stats.rules_matched, 1);
 
   if (abuse_shield::has_action(match.actions, abuse_shield::Action::BLOCK)) {
-    TSStatIntIncrement(g_action_stats.actions_blocked, 1);
-    uint64_t block_until = abuse_shield::now_ms() + (config.block_duration_sec() * 1000);
-    block_ip(ip, block_until);
-    Dbg(dbg_ctl, "Blocking IP %s for %d seconds (rule: %s)", ip_to_string(ip).c_str(), config.block_duration_sec(),
-        match.rule->name.c_str());
+    uint64_t block_until = abuse_shield::now_ms() + config.block_duration_ms();
+    if (block_ip(ip, block_until)) {
+      TSStatIntIncrement(g_action_stats.actions_blocked, 1);
+      Dbg(dbg_ctl, "Blocking IP %s for %d seconds (rule: %s)", ip_to_string(ip).c_str(), config.block_duration_sec(),
+          match.rule->name.c_str());
+    } else {
+      TSStatIntIncrement(g_action_stats.actions_block_failed, 1);
+      Dbg(dbg_ctl, "[%s] Block table is full; could not block %s for rule '%s'", PLUGIN_NAME, ip_to_string(ip).c_str(),
+          match.rule->name.c_str());
+    }
   }
 
-  if (abuse_shield::has_action(match.actions, abuse_shield::Action::CLOSE)) {
-    TSStatIntIncrement(g_action_stats.actions_closed, 1);
-    int fd = TSVConnFdGet(vconn);
-    if (fd >= 0) {
-      shutdown(fd, SHUT_RDWR);
-      // Drain any pending data to ensure clean shutdown.
-      char buffer[4096];
-      while (read(fd, buffer, sizeof(buffer)) > 0) {
-        // Drain pending data.
+  bool should_close =
+    close_handling != CloseHandling::ALREADY_CLOSED && abuse_shield::has_action(match.actions, abuse_shield::Action::CLOSE);
+  if (should_close) {
+    if (close_handling == CloseHandling::SOCKET_SHUTDOWN) {
+      int fd = TSVConnFdGet(vconn);
+      if (fd >= 0 && shutdown(fd, SHUT_RDWR) == 0) {
+        TSStatIntIncrement(g_action_stats.actions_closed, 1);
+        Dbg(dbg_ctl, "Closing connection from %s (rule: %s)", ip_to_string(ip).c_str(), match.rule->name.c_str());
+      } else if (fd < 0 || errno != ENOTCONN) {
+        TSStatIntIncrement(g_action_stats.actions_close_failed, 1);
+        Dbg(dbg_ctl, "[%s] Could not close the connection from %s for rule '%s'", PLUGIN_NAME, ip_to_string(ip).c_str(),
+            match.rule->name.c_str());
       }
-      Dbg(dbg_ctl, "Closing connection from %s (rule: %s)", ip_to_string(ip).c_str(), match.rule->name.c_str());
+    } else {
+      // The hook is rejected with TSVConnReenableEx by the caller.
+      TSStatIntIncrement(g_action_stats.actions_closed, 1);
     }
   }
 
@@ -416,6 +521,8 @@ execute_actions(const abuse_shield::RuleMatch &match, const swoc::IPAddr &ip, TS
   if (abuse_shield::has_action(match.actions, abuse_shield::Action::LOG)) {
     execute_log_action(match, ip, config);
   }
+
+  return should_close;
 }
 
 // ============================================================================
@@ -428,76 +535,166 @@ struct H2Errors {
   uint64_t code{0}; ///< HTTP/2 error code
 };
 
-/** Process HTTP/2 response errors.
- *
- * Tracks HTTP/2 stream and connection errors using token bucket rate limiting.
- *
- * @param[in] txnp The transaction being closed.
- * @param[in] vconn The virtual connection.
- * @param[in] ip The client IP address.
- * @param[in] config The current configuration.
- */
+/** Apply the H2 error policy to one transaction or closing session. */
 void
-process_h2_response(TSHttpTxn txnp, TSVConn vconn, const swoc::IPAddr &ip, const abuse_shield::Config &config)
+process_h2_errors(const H2Errors &received_error, const H2Errors &sent_error, uint32_t expected_class, TSVConn vconn,
+                  const swoc::IPAddr &ip, const abuse_shield::Config &config, CloseHandling close_handling)
 {
   if (!g_h2_tracker) {
     return;
   }
 
-  // Get HTTP/2 errors.
-  H2Errors received_error; // Client received (stream error)
-  H2Errors sent_error;     // Client sent (connection error)
+  auto consume_error = [&](const H2Errors &error, const char *direction) {
+    if (error.cls != expected_class || error.code == 0) {
+      return false;
+    }
+
+    const char *error_class = error.cls == 1 ? "Connection" : "Stream";
+    Dbg(dbg_ctl, "%s error %s %s: code=%" PRIu64, error_class, direction, ip_to_string(ip).c_str(), error.code);
+    consume_rule_buckets(g_h2_tracker.get(), ip, config, abuse_shield::RateMetric::H2_ERROR, g_h2_stats, error.code);
+    return true;
+  };
+
+  bool received_h2_error = consume_error(received_error, "received from");
+  bool sent_h2_error     = consume_error(sent_error, "sent to");
+  if (!received_h2_error && !sent_h2_error) {
+    return;
+  }
+
+  abuse_shield::RuleMatch match = evaluate_rate_rules(ip, config);
+  if (match.actions != 0) {
+    execute_actions(match, ip, vconn, config, close_handling);
+  }
+}
+
+/** Count stream errors at transaction close; connection errors belong to the session. */
+void
+process_h2_response(TSHttpTxn txnp, TSVConn vconn, const swoc::IPAddr &ip, const abuse_shield::Config &config)
+{
+  H2Errors received_error;
+  H2Errors sent_error;
+
   TSHttpTxnClientReceivedErrorGet(txnp, &received_error.cls, &received_error.code);
   TSHttpTxnClientSentErrorGet(txnp, &sent_error.cls, &sent_error.code);
+  process_h2_errors(received_error, sent_error, 2, vconn, ip, config, CloseHandling::SOCKET_SHUTDOWN);
+}
 
-  // Check for HTTP/2 errors.
-  bool     has_h2_error = false;
-  uint64_t error_code   = 0;
+int
+handle_ssn_close(TSCont /* contp */, TSEvent /* event */, void *edata)
+{
+  TSHttpSsn                     ssn = static_cast<TSHttpSsn>(edata);
+  std::unique_ptr<swoc::IPAddr> ip(static_cast<swoc::IPAddr *>(TSUserArgGet(ssn, g_session_ip_index)));
+  TSUserArgSet(ssn, g_session_ip_index, nullptr);
 
-  // Stream-level error (class 2).
-  if (received_error.cls == 2 && received_error.code != 0) {
-    has_h2_error = true;
-    error_code   = received_error.code;
-    Dbg(dbg_ctl, "Stream error from %s: code=%" PRIu64, ip_to_string(ip).c_str(), error_code);
+  try {
+    std::shared_ptr<abuse_shield::Config> config;
+    {
+      std::shared_lock lock(g_config_mutex);
+      config = g_config;
+    }
+    if (ip && config && config->enabled() && !config->is_trusted(*ip)) {
+      H2Errors received_error;
+      H2Errors sent_error;
+
+      TSHttpSsnClientReceivedErrorGet(ssn, &received_error.cls, &received_error.code);
+      TSHttpSsnClientSentErrorGet(ssn, &sent_error.cls, &sent_error.code);
+      process_h2_errors(received_error, sent_error, 1, nullptr, *ip, *config, CloseHandling::ALREADY_CLOSED);
+    }
+  } catch (const std::exception &error) {
+    TSError("[%s] HTTP session close hook failed: %s", PLUGIN_NAME, error.what());
+  } catch (...) {
+    TSError("[%s] HTTP session close hook failed with an unknown exception", PLUGIN_NAME);
+  }
+  TSHttpSsnReenable(ssn, TS_EVENT_HTTP_CONTINUE);
+  return TS_SUCCESS;
+}
+
+/** Evaluate ClientHello fingerprint rules before the TLS handshake continues. */
+int
+handle_client_hello_impl(TSCont /* contp */, TSEvent /* event */, void *edata)
+{
+  TSVConn vconn = static_cast<TSVConn>(edata);
+
+  std::shared_ptr<abuse_shield::Config> config;
+  {
+    std::shared_lock lock(g_config_mutex);
+    config = g_config;
   }
 
-  // Connection-level error (class 1).
-  if (sent_error.cls == 1 && sent_error.code != 0) {
-    has_h2_error = true;
-    error_code   = sent_error.code;
-    Dbg(dbg_ctl, "Connection error from %s: code=%" PRIu64, ip_to_string(ip).c_str(), error_code);
+  if (!config || !config->enabled() || !config->has_fingerprint_rules()) {
+    TSVConnReenable(vconn);
+    return TS_SUCCESS;
   }
 
-  if (!has_h2_error) {
-    return;
+  sockaddr const *client_addr = TSNetVConnRemoteAddrGet(vconn);
+  if (!client_addr) {
+    TSError("[%s] Could not retrieve the client IP at ClientHello", PLUGIN_NAME);
+    TSVConnReenable(vconn);
+    return TS_SUCCESS;
   }
 
-  abuse_shield::RateLimit h2_limit = config.rate_limit_for(ip, abuse_shield::RateMetric::H2_ERROR);
-  if (!h2_limit.configured()) {
-    // No rules configured for H2 error rate limiting, so just return. There's no tracking needed.
-    return;
+  swoc::IPAddr ip(client_addr);
+  if (config->is_trusted(ip)) {
+    TSVConnReenable(vconn);
+    return TS_SUCCESS;
   }
 
-  // Calculate burst capacity from rate * multiplier.
-  int h2_burst = static_cast<int>(h2_limit.max_rate * h2_limit.burst_multiplier);
+  auto *registry = static_cast<const jax_fingerprint::RegistryV1 *>(TSUserArgGet(vconn, g_fingerprint_registry_index));
+  if (!jax_fingerprint::is_valid(registry)) {
+    TSStatIntIncrement(g_action_stats.fingerprint_unavailable, 1);
+    Dbg(dbg_ctl, "JAx fingerprint registry '%s' is unavailable for this ClientHello", config->fingerprint_registry().c_str());
+    TSVConnReenable(vconn);
+    return TS_SUCCESS;
+  }
 
-  // Record HTTP/2 error via token bucket.
-  auto h2_slot = g_h2_tracker->process_event(ip, 1);
-  if (h2_slot) {
-    TSStatIntIncrement(g_h2_stats.events, 1);
-    h2_slot->consume(h2_limit.max_rate, h2_burst, static_cast<uint8_t>(error_code));
+  abuse_shield::FingerprintResults fingerprints;
+  fingerprints.reserve(config->fingerprint_methods().size());
+  for (uint32_t index = 0; index < registry->entry_count; ++index) {
+    const auto *entry = jax_fingerprint::entry_at(registry, index);
+    if (entry->method == nullptr || entry->value == nullptr || entry->value_length == 0) {
+      continue;
+    }
 
-    // Evaluate rules
-    abuse_shield::RuleMatch match = evaluate_rules(ip, config);
-    if (match.actions != 0) {
-      execute_actions(match, ip, vconn, config);
+    std::string method(entry->method, entry->method_length);
+    if (config->fingerprint_methods().contains(method)) {
+      fingerprints.emplace(std::move(method), std::string(entry->value, entry->value_length));
     }
   }
+  if (fingerprints.size() != config->fingerprint_methods().size()) {
+    TSStatIntIncrement(g_action_stats.fingerprint_missing_methods, 1);
+  }
+
+  abuse_shield::RuleMatch match = evaluate_fingerprint_rules(ip, *config, fingerprints);
+  if (match.actions != 0) {
+    TSStatIntIncrement(g_action_stats.fingerprint_matches, 1);
+    if (execute_actions(match, ip, vconn, *config, CloseHandling::REENABLE_ERROR)) {
+      TSStatIntIncrement(g_action_stats.fingerprint_connections_rejected, 1);
+      TSVConnReenableEx(vconn, TS_EVENT_ERROR);
+      return TS_SUCCESS;
+    }
+  }
+
+  TSVConnReenable(vconn);
+  return TS_SUCCESS;
+}
+
+int
+handle_client_hello(TSCont contp, TSEvent event, void *edata)
+{
+  try {
+    return handle_client_hello_impl(contp, event, edata);
+  } catch (const std::exception &error) {
+    TSError("[%s] ClientHello hook failed: %s", PLUGIN_NAME, error.what());
+  } catch (...) {
+    TSError("[%s] ClientHello hook failed with an unknown exception", PLUGIN_NAME);
+  }
+  TSVConnReenable(static_cast<TSVConn>(edata));
+  return TS_ERROR;
 }
 
 // Called at connection start to block known abusive IPs.
 int
-handle_vconn_start(TSCont /* contp */, TSEvent /* event */, void *edata)
+handle_vconn_start_impl(TSCont /* contp */, TSEvent /* event */, void *edata)
 {
   TSVConn vconn = static_cast<TSVConn>(edata);
 
@@ -530,50 +727,125 @@ handle_vconn_start(TSCont /* contp */, TSEvent /* event */, void *edata)
     return TS_SUCCESS;
   }
 
-  abuse_shield::RateLimit conn_limit = config->rate_limit_for(ip, abuse_shield::RateMetric::CONNECTION);
-  int                     conn_burst = static_cast<int>(conn_limit.max_rate * conn_limit.burst_multiplier);
-
-  // Check if IP is currently blocked (from any tracker).
-  auto h2_slot   = g_h2_tracker ? g_h2_tracker->find(ip) : nullptr;
-  auto conn_slot = g_conn_tracker->find(ip);
-  auto txn_slot  = g_txn_tracker ? g_txn_tracker->find(ip) : nullptr;
-
-  bool is_blocked =
-    (h2_slot && h2_slot->is_blocked()) || (conn_slot && conn_slot->is_blocked()) || (txn_slot && txn_slot->is_blocked());
-
-  if (is_blocked) {
+  if (g_blocked_ips && g_blocked_ips->is_blocked(ip)) {
     Dbg(dbg_ctl, "Blocking connection from %s (blocked IP)", ip_to_string(ip).c_str());
     TSStatIntIncrement(g_action_stats.connections_rejected, 1);
-
-    int fd = TSVConnFdGet(vconn);
-    if (fd >= 0) {
-      shutdown(fd, SHUT_RDWR);
-      char buffer[4096];
-      while (read(fd, buffer, sizeof(buffer)) > 0) {
-        // Drain pending data.
-      }
-    }
+    TSVConnReenableEx(vconn, TS_EVENT_ERROR);
+    return TS_SUCCESS;
   }
 
-  // Record connection event via token bucket.
-  if (conn_limit.configured()) {
-    auto slot = g_conn_tracker->process_event(ip, 1);
-    if (slot) {
-      slot->consume(conn_limit.max_rate, conn_burst);
-      TSStatIntIncrement(g_conn_stats.events, 1);
-    }
+  consume_rule_buckets(g_conn_tracker.get(), ip, *config, abuse_shield::RateMetric::CONNECTION, g_conn_stats);
+  abuse_shield::RuleMatch match = evaluate_rate_rules(ip, *config);
+  if (match.actions != 0 && execute_actions(match, ip, vconn, *config, CloseHandling::REENABLE_ERROR)) {
+    TSVConnReenableEx(vconn, TS_EVENT_ERROR);
+    return TS_SUCCESS;
   }
-
-  // Keep stats current for external queries.
-  sync_all_tracker_stats();
 
   TSVConnReenable(vconn);
   return TS_SUCCESS;
 }
 
+int
+handle_vconn_start(TSCont contp, TSEvent event, void *edata)
+{
+  try {
+    return handle_vconn_start_impl(contp, event, edata);
+  } catch (const std::exception &error) {
+    TSError("[%s] TLS connection hook failed: %s", PLUGIN_NAME, error.what());
+  } catch (...) {
+    TSError("[%s] TLS connection hook failed with an unknown exception", PLUGIN_NAME);
+  }
+  TSVConnReenable(static_cast<TSVConn>(edata));
+  return TS_ERROR;
+}
+
+// Plain HTTP does not pass through TS_VCONN_START_HOOK. Count and enforce its
+// connection rules at the HTTP session start hook instead.
+int
+handle_ssn_start_impl(TSCont /* contp */, TSEvent /* event */, void *edata)
+{
+  TSHttpSsn ssn = static_cast<TSHttpSsn>(edata);
+
+  // Capture this even while disabled, so a later reload can enable H2 rules.
+  if (TSHttpSsnClientProtocolStackContains(ssn, "h2") != nullptr) {
+    TSVConn vconn       = TSHttpSsnClientVConnGet(ssn);
+    auto   *client_addr = vconn ? TSNetVConnRemoteAddrGet(vconn) : nullptr;
+    if (client_addr) {
+      auto ip = std::make_unique<swoc::IPAddr>(client_addr);
+      TSUserArgSet(ssn, g_session_ip_index, ip.release());
+    }
+  }
+
+  std::shared_ptr<abuse_shield::Config> config;
+  {
+    std::shared_lock lock(g_config_mutex);
+    config = g_config;
+  }
+
+  if (!config || !config->enabled() || !g_conn_tracker) {
+    TSHttpSsnReenable(ssn, TS_EVENT_HTTP_CONTINUE);
+    return TS_SUCCESS;
+  }
+
+  // TLS sessions were counted at TS_VCONN_START_HOOK.
+  if (TSHttpSsnClientProtocolStackContains(ssn, "tls/") != nullptr) {
+    TSHttpSsnReenable(ssn, TS_EVENT_HTTP_CONTINUE);
+    return TS_SUCCESS;
+  }
+
+  TSVConn vconn       = TSHttpSsnClientVConnGet(ssn);
+  auto   *client_addr = vconn ? TSNetVConnRemoteAddrGet(vconn) : nullptr;
+  if (!client_addr) {
+    TSError("[%s] Could not retrieve the plain HTTP session client IP", PLUGIN_NAME);
+    TSHttpSsnReenable(ssn, TS_EVENT_HTTP_CONTINUE);
+    return TS_SUCCESS;
+  }
+
+  swoc::IPAddr ip(client_addr);
+  if (config->is_trusted(ip)) {
+    TSHttpSsnReenable(ssn, TS_EVENT_HTTP_CONTINUE);
+    return TS_SUCCESS;
+  }
+
+  if (g_blocked_ips && g_blocked_ips->is_blocked(ip)) {
+    int fd = TSVConnFdGet(vconn);
+    if (fd >= 0 && shutdown(fd, SHUT_RDWR) == 0) {
+      TSStatIntIncrement(g_action_stats.connections_rejected, 1);
+    } else if (fd < 0 || errno != ENOTCONN) {
+      TSStatIntIncrement(g_action_stats.connections_reject_failed, 1);
+      Dbg(dbg_ctl, "[%s] Could not reject blocked plain HTTP connection from %s", PLUGIN_NAME, ip_to_string(ip).c_str());
+    }
+    TSHttpSsnReenable(ssn, TS_EVENT_HTTP_CONTINUE);
+    return TS_SUCCESS;
+  }
+
+  consume_rule_buckets(g_conn_tracker.get(), ip, *config, abuse_shield::RateMetric::CONNECTION, g_conn_stats);
+  abuse_shield::RuleMatch match = evaluate_rate_rules(ip, *config);
+  if (match.actions != 0) {
+    execute_actions(match, ip, vconn, *config);
+  }
+
+  TSHttpSsnReenable(ssn, TS_EVENT_HTTP_CONTINUE);
+  return TS_SUCCESS;
+}
+
+int
+handle_ssn_start(TSCont contp, TSEvent event, void *edata)
+{
+  try {
+    return handle_ssn_start_impl(contp, event, edata);
+  } catch (const std::exception &error) {
+    TSError("[%s] HTTP session hook failed: %s", PLUGIN_NAME, error.what());
+  } catch (...) {
+    TSError("[%s] HTTP session hook failed with an unknown exception", PLUGIN_NAME);
+  }
+  TSHttpSsnReenable(static_cast<TSHttpSsn>(edata), TS_EVENT_HTTP_CONTINUE);
+  return TS_ERROR;
+}
+
 // Unified handler for transaction start and close events.
 int
-handle_txn_event(TSCont /* contp */, TSEvent event, void *edata)
+handle_txn_event_impl(TSCont /* contp */, TSEvent event, void *edata)
 {
   TSHttpTxn txnp = static_cast<TSHttpTxn>(edata);
 
@@ -619,19 +891,12 @@ handle_txn_event(TSCont /* contp */, TSEvent event, void *edata)
 
   switch (event) {
   case TS_EVENT_HTTP_TXN_START:
-    // Transaction start: consume request token.
     if (g_txn_tracker) {
-      abuse_shield::RateLimit req_limit = config->rate_limit_for(ip, abuse_shield::RateMetric::REQUEST);
-      int                     req_burst = static_cast<int>(req_limit.max_rate * req_limit.burst_multiplier);
-
-      if (req_limit.configured()) {
-        auto slot = g_txn_tracker->process_event(ip, 1);
-        if (slot) {
-          slot->consume(req_limit.max_rate, req_burst);
-          TSStatIntIncrement(g_txn_stats.events, 1);
-        }
+      consume_rule_buckets(g_txn_tracker.get(), ip, *config, abuse_shield::RateMetric::REQUEST, g_txn_stats);
+      abuse_shield::RuleMatch match = evaluate_rate_rules(ip, *config);
+      if (match.actions != 0) {
+        execute_actions(match, ip, vconn, *config);
       }
-      sync_all_tracker_stats();
     }
     break;
 
@@ -639,15 +904,6 @@ handle_txn_event(TSCont /* contp */, TSEvent event, void *edata)
     // Process any HTTP/2 errors.
     process_h2_response(txnp, vconn, ip, *config);
 
-    // Evaluate rules on this IP
-    {
-      abuse_shield::RuleMatch match = evaluate_rules(ip, *config);
-      if (match.actions != 0) {
-        execute_actions(match, ip, vconn, *config);
-      }
-    }
-
-    sync_all_tracker_stats();
     break;
 
   default:
@@ -659,6 +915,20 @@ handle_txn_event(TSCont /* contp */, TSEvent event, void *edata)
   return TS_SUCCESS;
 }
 
+int
+handle_txn_event(TSCont contp, TSEvent event, void *edata)
+{
+  try {
+    return handle_txn_event_impl(contp, event, edata);
+  } catch (const std::exception &error) {
+    TSError("[%s] HTTP transaction hook failed: %s", PLUGIN_NAME, error.what());
+  } catch (...) {
+    TSError("[%s] HTTP transaction hook failed with an unknown exception", PLUGIN_NAME);
+  }
+  TSHttpTxnReenable(static_cast<TSHttpTxn>(edata), TS_EVENT_HTTP_CONTINUE);
+  return TS_ERROR;
+}
+
 // Dump transaction tracker.
 std::string
 dump_txn_tracker()
@@ -668,16 +938,14 @@ dump_txn_tracker()
   }
 
   auto format_entry = [](const swoc::IPAddr &ip, uint32_t score,
-                         const std::shared_ptr<abuse_shield::TxnData> &data) -> std::string {
+                         const std::shared_ptr<const abuse_shield::TxnData> &data) -> std::string {
     swoc::LocalBufferWriter<64> ip_str;
     ip_str.print("{}", ip);
 
-    uint64_t blocked_until = data->blocked_until.load(std::memory_order_relaxed);
-
     std::ostringstream oss;
-    oss << std::left << std::setw(40) << std::string(ip_str.view()) << "\ttokens=" << std::setw(6)
-        << data->tokens.load(std::memory_order_relaxed) << "\tcount=" << std::setw(6) << data->count.load(std::memory_order_relaxed)
-        << "\tscore=" << std::setw(6) << score << "\tblocked=" << format_blocked_time(blocked_until) << "\n";
+    oss << std::left << std::setw(40) << std::string(ip_str.view()) << "\tcount=" << std::setw(6)
+        << data->count.load(std::memory_order_relaxed) << "\tscore=" << std::setw(6) << score
+        << "\trate_debt=" << (data->buckets.has_debt() ? "yes" : "no") << "\n";
     return oss.str();
   };
 
@@ -701,16 +969,14 @@ dump_conn_tracker()
   }
 
   auto format_entry = [](const swoc::IPAddr &ip, uint32_t score,
-                         const std::shared_ptr<abuse_shield::ConnData> &data) -> std::string {
+                         const std::shared_ptr<const abuse_shield::ConnData> &data) -> std::string {
     swoc::LocalBufferWriter<64> ip_str;
     ip_str.print("{}", ip);
 
-    uint64_t blocked_until = data->blocked_until.load(std::memory_order_relaxed);
-
     std::ostringstream oss;
-    oss << std::left << std::setw(40) << std::string(ip_str.view()) << "\ttokens=" << std::setw(6)
-        << data->tokens.load(std::memory_order_relaxed) << "\tcount=" << std::setw(6) << data->count.load(std::memory_order_relaxed)
-        << "\tscore=" << std::setw(6) << score << "\tblocked=" << format_blocked_time(blocked_until) << "\n";
+    oss << std::left << std::setw(40) << std::string(ip_str.view()) << "\tcount=" << std::setw(6)
+        << data->count.load(std::memory_order_relaxed) << "\tscore=" << std::setw(6) << score
+        << "\trate_debt=" << (data->buckets.has_debt() ? "yes" : "no") << "\n";
     return oss.str();
   };
 
@@ -733,16 +999,15 @@ dump_h2_tracker()
     return "";
   }
 
-  auto format_entry = [](const swoc::IPAddr &ip, uint32_t score, const std::shared_ptr<abuse_shield::H2Data> &data) -> std::string {
+  auto format_entry = [](const swoc::IPAddr &ip, uint32_t score,
+                         const std::shared_ptr<const abuse_shield::H2Data> &data) -> std::string {
     swoc::LocalBufferWriter<64> ip_str;
     ip_str.print("{}", ip);
 
-    uint64_t blocked_until = data->blocked_until.load(std::memory_order_relaxed);
-
     std::ostringstream oss;
-    oss << std::left << std::setw(40) << std::string(ip_str.view()) << "\ttokens=" << std::setw(6)
-        << data->tokens.load(std::memory_order_relaxed) << "\tcount=" << std::setw(6) << data->count.load(std::memory_order_relaxed)
-        << "\tscore=" << std::setw(6) << score << "\tblocked=" << std::setw(24) << format_blocked_time(blocked_until);
+    oss << std::left << std::setw(40) << std::string(ip_str.view()) << "\tcount=" << std::setw(6)
+        << data->count.load(std::memory_order_relaxed) << "\tscore=" << std::setw(6) << score
+        << "\trate_debt=" << (data->buckets.has_debt() ? "yes" : "no");
 
     // Show per-error-code counts if any
     bool has_errors = false;
@@ -806,13 +1071,53 @@ dump_tracker()
   return result;
 }
 
+void
+prune_rule_buckets(const abuse_shield::Config &config)
+{
+  auto prune = [&config](auto &table, abuse_shield::RateMetric metric) {
+    std::unordered_set<std::string> names;
+    for (const auto &rule : config.rules()) {
+      if (metric_rate(rule.filter, metric) > 0) {
+        names.insert(rule.name);
+      }
+    }
+    for (const auto &data : table->data_snapshot()) {
+      data->buckets.prune(names);
+    }
+  };
+  prune(g_txn_tracker, abuse_shield::RateMetric::REQUEST);
+  prune(g_conn_tracker, abuse_shield::RateMetric::CONNECTION);
+  prune(g_h2_tracker, abuse_shield::RateMetric::H2_ERROR);
+}
+
+int
+handle_maintenance(TSCont, TSEvent, void *)
+{
+  try {
+    std::shared_lock lock(g_config_mutex);
+    // An in-flight hook can still use a pre-reload config. Repeating pruning
+    // removes any obsolete bucket it recreates after the reload pass.
+    prune_rule_buckets(*g_config);
+    sync_all_tracker_stats();
+  } catch (const std::exception &error) {
+    Dbg(dbg_ctl, "Maintenance failed: %s", error.what());
+  } catch (...) {
+    Dbg(dbg_ctl, "Maintenance failed with an unknown exception");
+  }
+  return TS_SUCCESS;
+}
+
 // Handle plugin messages for dynamic config reload and data dump.
 int
-handle_lifecycle_msg(TSCont /* contp */, TSEvent /* event */, void *edata)
+handle_lifecycle_msg_impl(TSCont /* contp */, TSEvent /* event */, void *edata)
 {
   TSPluginMsg *msg = static_cast<TSPluginMsg *>(edata);
 
   std::string_view tag(msg->tag, strlen(msg->tag));
+
+  if (!tag.starts_with("abuse_shield.")) {
+    return TS_SUCCESS;
+  }
 
   if (tag == "abuse_shield.reload") {
     std::string config_path;
@@ -831,10 +1136,20 @@ handle_lifecycle_msg(TSCont /* contp */, TSEvent /* event */, void *edata)
       if (!new_config->validate(validation_error)) {
         TSError("[%s] Configuration reload rejected: %s. Keeping current configuration.", PLUGIN_NAME, validation_error.c_str());
       } else {
-        new_config->set_config_path(config_path);
         std::unique_lock lock(g_config_mutex);
-        g_config = new_config;
-        TSNote("[%s] Configuration reloaded successfully", PLUGIN_NAME);
+        if (new_config->slots() != g_config->slots() || new_config->log_file() != g_config->log_file() ||
+            new_config->fingerprint_registry() != g_config->fingerprint_registry()) {
+          TSError("[%s] Configuration reload rejected: global.ip_tracking.slots, global.log_file, and "
+                  "global.fingerprint_registry are startup-only settings",
+                  PLUGIN_NAME);
+        } else {
+          bool runtime_enabled = g_config->enabled();
+          new_config->set_config_path(config_path);
+          new_config->set_enabled(runtime_enabled);
+          g_config = new_config;
+          prune_rule_buckets(*g_config);
+          TSNote("[%s] Configuration reloaded successfully", PLUGIN_NAME);
+        }
       }
     } else {
       TSError("[%s] Configuration reload failed", PLUGIN_NAME);
@@ -846,27 +1161,44 @@ handle_lifecycle_msg(TSCont /* contp */, TSEvent /* event */, void *edata)
   } else if (tag == "abuse_shield.stats") {
     sync_all_tracker_stats();
     TSNote("[%s] Stats synced", PLUGIN_NAME);
+  } else if (tag == "abuse_shield.clear") {
+    g_txn_tracker->clear();
+    g_conn_tracker->clear();
+    g_h2_tracker->clear();
+    g_blocked_ips->clear();
+    sync_all_tracker_stats();
+    TSNote("[%s] Tracking and block state cleared", PLUGIN_NAME);
   } else if (tag == "abuse_shield.reset") {
-    if (g_txn_tracker) {
-      g_txn_tracker->reset_metrics();
-    }
-    if (g_conn_tracker) {
-      g_conn_tracker->reset_metrics();
-    }
-    if (g_h2_tracker) {
-      g_h2_tracker->reset_metrics();
-    }
+    reset_tracker_stats(g_txn_tracker.get(), g_txn_stats);
+    reset_tracker_stats(g_conn_tracker.get(), g_conn_stats);
+    reset_tracker_stats(g_h2_tracker.get(), g_h2_stats);
     // Reset action stats.
     TSStatIntSet(g_action_stats.rules_matched, 0);
     TSStatIntSet(g_action_stats.actions_blocked, 0);
+    TSStatIntSet(g_action_stats.actions_block_failed, 0);
     TSStatIntSet(g_action_stats.actions_closed, 0);
+    TSStatIntSet(g_action_stats.actions_close_failed, 0);
     TSStatIntSet(g_action_stats.actions_logged, 0);
+    TSStatIntSet(g_action_stats.actions_log_untracked, 0);
+    TSStatIntSet(g_action_stats.actions_log_failed, 0);
+    TSStatIntSet(g_action_stats.fingerprint_missing_methods, 0);
     TSStatIntSet(g_action_stats.connections_rejected, 0);
+    TSStatIntSet(g_action_stats.connections_reject_failed, 0);
+    TSStatIntSet(g_action_stats.fingerprint_matches, 0);
+    TSStatIntSet(g_action_stats.fingerprint_connections_rejected, 0);
+    TSStatIntSet(g_action_stats.fingerprint_unavailable, 0);
     TSNote("[%s] Metrics reset", PLUGIN_NAME);
   } else if (tag == "abuse_shield.enabled") {
-    if (msg->data_size > 0) {
-      bool             enabled = (static_cast<const char *>(msg->data)[0] == '1');
-      std::unique_lock lock(g_config_mutex);
+    std::string_view value =
+      msg->data && msg->data_size > 0 ? std::string_view(static_cast<const char *>(msg->data), msg->data_size) : std::string_view{};
+    if (!value.empty() && value.back() == '\0') {
+      value.remove_suffix(1);
+    }
+    bool enabled = value == "1" || value == "true" || value == "on" || value == "yes";
+    if (!enabled && value != "0" && value != "false" && value != "off" && value != "no") {
+      TSError("[%s] enabled requires 0/1, false/true, off/on, or no/yes", PLUGIN_NAME);
+    } else {
+      std::shared_lock lock(g_config_mutex);
       if (g_config) {
         g_config->set_enabled(enabled);
         TSNote("[%s] Plugin %s", PLUGIN_NAME, enabled ? "enabled" : "disabled");
@@ -884,9 +1216,24 @@ handle_lifecycle_msg(TSCont /* contp */, TSEvent /* event */, void *edata)
       }
       TSNote("[%s] %s", PLUGIN_NAME, oss.str().c_str());
     }
+  } else {
+    TSError("[%s] Unknown lifecycle message: %s", PLUGIN_NAME, msg->tag);
   }
 
   return TS_SUCCESS;
+}
+
+int
+handle_lifecycle_msg(TSCont contp, TSEvent event, void *edata)
+{
+  try {
+    return handle_lifecycle_msg_impl(contp, event, edata);
+  } catch (const std::exception &error) {
+    TSError("[%s] Lifecycle message hook failed: %s", PLUGIN_NAME, error.what());
+  } catch (...) {
+    TSError("[%s] Lifecycle message hook failed with an unknown exception", PLUGIN_NAME);
+  }
+  return TS_ERROR;
 }
 
 } // anonymous namespace
@@ -904,13 +1251,13 @@ TSPluginInit(int argc, const char *argv[])
   info.support_email = "dev@trafficserver.apache.org";
 
   if (TSPluginRegister(&info) != TS_SUCCESS) {
-    TSError("[%s] Plugin registration failed", PLUGIN_NAME);
+    TSFatal("[%s] Plugin registration failed", PLUGIN_NAME);
     return;
   }
 
   // Parse command line arguments.
   if (argc < 2) {
-    TSError("[%s] Usage: abuse_shield.so <config_file>", PLUGIN_NAME);
+    TSFatal("[%s] Usage: abuse_shield.so <config_file>", PLUGIN_NAME);
     return;
   }
 
@@ -937,6 +1284,22 @@ TSPluginInit(int argc, const char *argv[])
 
   g_config->set_config_path(config_path);
 
+  if (!g_config->fingerprint_registry().empty()) {
+    const char *description = nullptr;
+    if (TSUserArgIndexNameLookup(TS_USER_ARGS_VCONN, g_config->fingerprint_registry().c_str(), &g_fingerprint_registry_index,
+                                 &description) != TS_SUCCESS) {
+      TSFatal("[%s] Fingerprint registry '%s' was not exported by an earlier plugin", PLUGIN_NAME,
+              g_config->fingerprint_registry().c_str());
+      return;
+    }
+    if (description == nullptr || std::strcmp(description, jax_fingerprint::REGISTRY_DESCRIPTION) != 0) {
+      TSFatal("[%s] Fingerprint registry '%s' uses an incompatible data contract", PLUGIN_NAME,
+              g_config->fingerprint_registry().c_str());
+      return;
+    }
+    TSNote("[%s] Using JAx fingerprint registry '%s'", PLUGIN_NAME, g_config->fingerprint_registry().c_str());
+  }
+
   // Create optional log file for LOG action output.
   if (!g_config->log_file().empty()) {
     if (TSTextLogObjectCreate(g_config->log_file().c_str(), TS_LOG_MODE_ADD_TIMESTAMP, &g_log_object) != TS_SUCCESS) {
@@ -951,6 +1314,7 @@ TSPluginInit(int argc, const char *argv[])
   g_txn_tracker  = std::make_unique<abuse_shield::TxnTable>(g_config->slots());
   g_conn_tracker = std::make_unique<abuse_shield::ConnTable>(g_config->slots());
   g_h2_tracker   = std::make_unique<abuse_shield::H2Table>(g_config->slots());
+  g_blocked_ips  = std::make_unique<BlockedIpTable>(g_config->slots());
   Dbg(dbg_ctl, "Created 3 IP trackers with %zu slots each (token bucket rate limiting)", g_config->slots());
 
   // Initialize stats - separate stats for each tracker plus global action stats.
@@ -959,11 +1323,25 @@ TSPluginInit(int argc, const char *argv[])
   g_conn_stats.init("conn");
   g_h2_stats.init("h2");
 
+  if (TSUserArgIndexReserve(TS_USER_ARGS_SSN, "abuse_shield.session_ip", "Client IP for session error accounting",
+                            &g_session_ip_index) != TS_SUCCESS) {
+    TSFatal("[%s] Could not reserve the session IP user argument", PLUGIN_NAME);
+    return;
+  }
+
   // Register hooks.
-  // VCONN_START: Earliest hook for all TCP connections (both HTTP and HTTPS).
-  // Blocked IPs are rejected here before any protocol negotiation.
+  // VCONN_START is the earliest TLS hook. Plain HTTP is handled at SSN_START.
   TSCont vconn_cont = TSContCreate(handle_vconn_start, nullptr);
   TSHttpHookAdd(TS_VCONN_START_HOOK, vconn_cont);
+
+  TSCont ssn_cont = TSContCreate(handle_ssn_start, nullptr);
+  TSHttpHookAdd(TS_HTTP_SSN_START_HOOK, ssn_cont);
+  TSHttpHookAdd(TS_HTTP_SSN_CLOSE_HOOK, TSContCreate(handle_ssn_close, nullptr));
+
+  // CLIENT_HELLO: Consume configured JAx fingerprints and reject matching TLS
+  // clients before ServerHello and key-exchange work.
+  TSCont client_hello_cont = TSContCreate(handle_client_hello, nullptr);
+  TSHttpHookAdd(TS_SSL_CLIENT_HELLO_HOOK, client_hello_cont);
 
   // TXN_START/CLOSE: Transaction-level hooks for rate limiting and rule evaluation.
   TSCont txn_cont = TSContCreate(handle_txn_event, nullptr);
@@ -973,5 +1351,7 @@ TSPluginInit(int argc, const char *argv[])
   TSCont msg_cont = TSContCreate(handle_lifecycle_msg, nullptr);
   TSLifecycleHookAdd(TS_LIFECYCLE_MSG_HOOK, msg_cont);
 
-  TSNote("[%s] Plugin initialized with %zu slots per tracker, %zu rules", PLUGIN_NAME, g_config->slots(), g_config->rules().size());
+  TSContScheduleEveryOnPool(TSContCreate(handle_maintenance, TSMutexCreate()), 1000, TS_THREAD_POOL_TASK);
+  TSNote("[%s] Plugin initialized with %zu slots per tracker, %zu rules, %zu trusted ranges", PLUGIN_NAME, g_config->slots(),
+         g_config->rules().size(), g_config->trusted_ips().count());
 }

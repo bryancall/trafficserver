@@ -202,7 +202,7 @@ directory of the |TS| source tree. Experimental plugins can be compiled by passi
    Transaction Box(TxnBox) <txn_box/index.en>
 
 :doc:`Abuse Shield <abuse_shield.en>`
-   Unified abuse protection with rate limiting and HTTP/2 error tracking.
+   Unified connection and request abuse protection.
 
 :doc:`Access Control <access_control.en>`
    Access control plugin that handles various access control use-cases.

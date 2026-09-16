@@ -20,31 +20,35 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
-#include "swoc/IPRange.h"
+#include "swoc/swoc_ip.h"
 
 namespace abuse_shield
 {
 
 // Default configuration values.
 constexpr size_t DEFAULT_SLOTS              = 50000;
-constexpr size_t DEFAULT_PARTITIONS         = 64;
 constexpr int    DEFAULT_BLOCK_DURATION_SEC = 300;
 constexpr int    DEFAULT_LOG_INTERVAL_SEC   = 10;
 
 /** Action types that can be taken when a rule matches. */
 enum class Action : uint8_t {
-  LOG       = 1 << 0,
-  BLOCK     = 1 << 1,
-  CLOSE     = 1 << 2,
-  DOWNGRADE = 1 << 3,
+  LOG   = 1 << 0,
+  BLOCK = 1 << 1,
+  CLOSE = 1 << 2,
 };
 
-using ActionSet = uint8_t;
+using ActionSet          = uint8_t;
+using FingerprintSet     = std::unordered_set<std::string>;
+using FingerprintFilters = std::unordered_map<std::string, FingerprintSet>;
 
 /** Check if an action set contains a specific action. */
 inline bool
@@ -70,19 +74,6 @@ enum class RateMetric : uint8_t {
   H2_ERROR,
 };
 
-/** Selected rate limit for a metric after applying IP tier policy. */
-struct RateLimit {
-  int    max_rate{0};
-  double burst_multiplier{1.0};
-
-  /** True iff at least one applicable rule sets this metric for the IP. */
-  bool
-  configured() const
-  {
-    return max_rate > 0;
-  }
-};
-
 /** Filter criteria for rule matching.
  *
  * All filters use token bucket rate limiting (per second).
@@ -104,11 +95,18 @@ struct RuleFilter {
 
   std::string                          rate_limited_ips_file; ///< Optional rate-limited IP list file for this rule.
   std::shared_ptr<swoc::IPSpace<bool>> rate_limited_ips;      ///< IP ranges eligible for this rate-limited rule.
+  FingerprintFilters                   fingerprints;          ///< ClientHello fingerprints, ORed across methods and values.
 
   bool
   has_rate_limited_ips() const
   {
     return rate_limited_ips != nullptr;
+  }
+
+  bool
+  has_fingerprints() const
+  {
+    return !fingerprints.empty();
   }
 };
 
@@ -121,8 +119,10 @@ struct Rule {
 
 /** Result of rule evaluation, including the matched rule for logging. */
 struct RuleMatch {
-  const Rule *rule{nullptr}; ///< nullptr if no match
-  ActionSet   actions{0};
+  const Rule      *rule{nullptr}; ///< nullptr if no match
+  ActionSet        actions{0};
+  std::string_view fingerprint_method; ///< Matched fingerprint method, if any.
+  std::string_view fingerprint;        ///< Matched fingerprint value, if any.
 };
 
 /** Plugin configuration loaded from YAML. */
@@ -151,15 +151,15 @@ public:
   {
     return slots_;
   }
-  size_t
-  partitions() const
-  {
-    return partitions_;
-  }
   int
   block_duration_sec() const
   {
     return block_duration_sec_;
+  }
+  uint64_t
+  block_duration_ms() const
+  {
+    return static_cast<uint64_t>(block_duration_sec_) * 1000;
   }
   bool
   enabled() const
@@ -175,6 +175,21 @@ public:
   rules() const
   {
     return rules_;
+  }
+  const std::unordered_set<std::string> &
+  fingerprint_methods() const
+  {
+    return fingerprint_methods_;
+  }
+  bool
+  has_fingerprint_rules() const
+  {
+    return !fingerprint_methods_.empty();
+  }
+  const std::string &
+  fingerprint_registry() const
+  {
+    return fingerprint_registry_;
   }
   const swoc::IPSpace<bool> &
   trusted_ips() const
@@ -228,9 +243,6 @@ public:
   /** Check whether a rule's IP tier applies to this IP. */
   bool rule_applies_to_ip(const Rule &rule, const swoc::IPAddr &ip) const;
 
-  /** Select the strictest applicable rate limit for this IP and metric. */
-  RateLimit rate_limit_for(const swoc::IPAddr &ip, RateMetric metric) const;
-
 private:
   /** Load IP ranges from a separate YAML file.
    *
@@ -248,20 +260,21 @@ private:
   void add_rate_limited_rule_ips(const Rule &rule);
 
   size_t slots_{DEFAULT_SLOTS};
-  size_t partitions_{DEFAULT_PARTITIONS};
   int    block_duration_sec_{DEFAULT_BLOCK_DURATION_SEC};
   int    log_interval_sec_{DEFAULT_LOG_INTERVAL_SEC};
 
-  std::vector<Rule>   rules_;
-  swoc::IPSpace<bool> trusted_ips_;
-  swoc::IPSpace<bool> rate_limited_req_ips_;
-  swoc::IPSpace<bool> rate_limited_conn_ips_;
-  swoc::IPSpace<bool> rate_limited_h2_ips_;
+  std::vector<Rule>               rules_;
+  std::unordered_set<std::string> fingerprint_methods_;
+  swoc::IPSpace<bool>             trusted_ips_;
+  swoc::IPSpace<bool>             rate_limited_req_ips_;
+  swoc::IPSpace<bool>             rate_limited_conn_ips_;
+  swoc::IPSpace<bool>             rate_limited_h2_ips_;
 
-  bool enabled_{true};
+  std::atomic<bool> enabled_{true};
 
   std::string config_path_;
   std::string log_file_;
+  std::string fingerprint_registry_;
 };
 
 } // namespace abuse_shield
