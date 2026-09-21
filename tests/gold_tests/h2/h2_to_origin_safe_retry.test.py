@@ -43,8 +43,10 @@ class SafeRetryScenario:
         name = f"{mode}-{buffering}-{copy_size}"
         tr = Test.AddTestRun(f"Safe POST retry after outbound HTTP/2 {mode}")
         tr.Setup.Copy("safe_retry_origin.py")
+        tr.Setup.Copy("origin_lifecycle.py")
+        stop_file = f"{tr.RunDirectory}/stop-{name}"
 
-        server = tr.Processes.Process(f"safe-retry-origin-{name}")
+        server = Test.Processes.Process(f"safe-retry-origin-{name}")
         server_port = get_port(server, "https_port")
         server_pem = os.path.join(Test.Variables.AtsTestToolsDir, "ssl", "server.pem")
         server_key = os.path.join(Test.Variables.AtsTestToolsDir, "ssl", "server.key")
@@ -52,9 +54,9 @@ class SafeRetryScenario:
         server.Setup.Copy(server_key)
         server.Command = (
             f"{sys.executable} {tr.RunDirectory}/safe_retry_origin.py "
-            f"{mode} {server_port} server.pem server.key")
+            f"{mode} {server_port} server.pem server.key {stop_file} {2 if retry else 1}")
         server.Ready = When.PortOpen(server_port)
-        server.ReturnCode = Any(0, -2)
+        server.ReturnCode = 0
 
         server.Streams.stdout += Testers.ContainsExpression(
             "request_received attempt=1", "The origin must receive the first request.")
@@ -129,6 +131,7 @@ class SafeRetryScenario:
             tr.Processes.Default.ReturnCode = 0
         tr.TimeOut = 60
         tr.StillRunningAfter = ts
+        tr.StillRunningAfter = server
 
         # Admission counters observe the decision even if an unwanted retry opens
         # a fresh connection that this serial test origin cannot accept yet.
@@ -143,6 +146,12 @@ class SafeRetryScenario:
         metrics.Processes.Default.Env = ts.Env
         metrics.Processes.Default.ReturnCode = 0
         metrics.TimeOut = 15
+        metrics.StillRunningAfter = server
+
+        shutdown = Test.AddTestRun(f"Stop origin after validating {name}")
+        shutdown.Processes.Default.Command = f"{sys.executable} {tr.RunDirectory}/origin_lifecycle.py {stop_file}"
+        shutdown.Processes.Default.ReturnCode = 0
+        shutdown.TimeOut = 15
 
         if retry:
             ts.Disk.traffic_out.Content = Testers.ExcludesExpression(

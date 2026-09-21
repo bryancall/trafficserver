@@ -22,6 +22,8 @@ import socket
 import ssl
 import sys
 
+from origin_lifecycle import OriginLifecycle, send_bytes
+
 from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.events import DataReceived, StreamEnded
@@ -48,20 +50,22 @@ def count_frames(payload: bytes, frame_type: int) -> int:
     return count
 
 
-def serve_connection(tls_socket: ssl.SSLSocket, expected_responses: int) -> int:
+def serve_connection(tls_socket: ssl.SSLSocket, expected_responses: int, lifecycle: OriginLifecycle) -> int:
     """Serve requests on one HTTP/2 connection."""
     connection = H2Connection(config=H2Configuration(client_side=False, header_encoding="utf-8"))
     connection.initiate_connection()
-    tls_socket.sendall(connection.data_to_send())
+    send_bytes(tls_socket, connection.data_to_send())
 
     responses_sent = 0
     # Do not initiate connection shutdown after sending the expected
     # responses. A large header block spans multiple TLS records, and closing
     # here can race the peer draining the final CONTINUATION and DATA frames.
-    # Instead, keep servicing the connection until ATS closes it (or AuTest
-    # terminates this process during cleanup).
-    while True:
-        data = tls_socket.recv(65535)
+    # Instead, wait for the explicit stop request after client verification.
+    while not lifecycle.stopped:
+        try:
+            data = tls_socket.recv(65535)
+        except TimeoutError:
+            continue
         if not data:
             return responses_sent
 
@@ -94,31 +98,44 @@ def serve_connection(tls_socket: ssl.SSLSocket, expected_responses: int) -> int:
                     f"stream={event.stream_id} sent_continuation_frames={continuation_frames}",
                     flush=True,
                 )
-                tls_socket.sendall(wire_bytes)
+                send_bytes(tls_socket, wire_bytes)
                 responses_sent += 1
+                assert responses_sent <= expected_responses, "Unexpected extra request"
+
+    return responses_sent
 
 
-def run_server(port: int, certificate: str, private_key: str, expected_responses: int) -> int:
-    """Accept TLS connections until ATS closes after the expected responses."""
+def run_server(port: int, certificate: str, private_key: str, expected_responses: int, stop_file: str) -> int:
+    """Serve until the client response and header assertions finish."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certificate, private_key)
     context.set_alpn_protocols(["h2"])
 
     responses_sent = 0
+    lifecycle = OriginLifecycle(stop_file)
     with socket.create_server(("127.0.0.1", port)) as listener:
-        listener.settimeout(30)
-        while responses_sent < expected_responses:
-            plain_socket, _ = listener.accept()
+        listener.settimeout(0.2)
+        while not lifecycle.stopped:
             try:
-                with context.wrap_socket(plain_socket, server_side=True) as tls_socket:
-                    if tls_socket.selected_alpn_protocol() != "h2":
-                        raise RuntimeError("ATS did not negotiate HTTP/2 with the origin")
-                    responses_sent += serve_connection(tls_socket, expected_responses - responses_sent)
-            except ssl.SSLError:
-                # AuTest's readiness probe opens and closes a plain TCP socket.
+                plain_socket, _ = listener.accept()
+            except TimeoutError:
+                continue
+            plain_socket.settimeout(5)
+            try:
+                tls_socket = context.wrap_socket(plain_socket, server_side=True)
+            except (ssl.SSLError, TimeoutError):
+                # Ignore readiness probes and peers that never finish TLS.
                 plain_socket.close()
+                continue
+            with tls_socket:
+                if tls_socket.selected_alpn_protocol() != "h2":
+                    raise RuntimeError("ATS did not negotiate HTTP/2 with the origin")
+                tls_socket.settimeout(0.2)
+                responses_sent += serve_connection(tls_socket, expected_responses - responses_sent, lifecycle)
 
-    return 0 if responses_sent == expected_responses else 1
+    assert responses_sent == expected_responses, f"Expected {expected_responses} responses, got {responses_sent}"
+    lifecycle.complete()
+    return 0
 
 
 def parse_args() -> argparse.Namespace:
@@ -128,13 +145,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("certificate")
     parser.add_argument("private_key")
     parser.add_argument("expected_responses", type=int)
+    parser.add_argument("stop_file")
     return parser.parse_args()
 
 
 def main() -> int:
     """Run the test origin."""
     args = parse_args()
-    return run_server(args.port, args.certificate, args.private_key, args.expected_responses)
+    return run_server(args.port, args.certificate, args.private_key, args.expected_responses, args.stop_file)
 
 
 if __name__ == "__main__":

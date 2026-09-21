@@ -22,6 +22,8 @@ import socket
 import ssl
 import sys
 
+from origin_lifecycle import OriginLifecycle, send_bytes
+
 from hyperframe.frame import ContinuationFrame, SettingsFrame
 
 from h2.config import H2Configuration
@@ -36,8 +38,9 @@ RESPONSE_BODY = b"retried"
 class RetryOrigin:
     """An HTTP/2 origin that rejects the first POST and accepts its retry."""
 
-    def __init__(self, mode: str) -> None:
+    def __init__(self, mode: str, lifecycle: OriginLifecycle) -> None:
         self.mode = mode
+        self.lifecycle = lifecycle
         self.attempts = 0
         self.extra_bytes = b""
 
@@ -82,13 +85,16 @@ class RetryOrigin:
         """Serve one HTTP/2 connection and report whether the retry succeeded."""
         connection = H2Connection(config=H2Configuration(client_side=False, header_encoding="utf-8"))
         connection.initiate_connection()
-        tls_socket.sendall(connection.data_to_send())
+        send_bytes(tls_socket, connection.data_to_send())
 
         headers_by_stream: dict[int, dict[str, str]] = {}
         bodies_by_stream: dict[int, bytearray] = {}
 
-        while True:
-            data = tls_socket.recv(65535)
+        while not self.lifecycle.stopped:
+            try:
+                data = tls_socket.recv(65535)
+            except TimeoutError:
+                continue
             if not data:
                 return False
 
@@ -102,7 +108,7 @@ class RetryOrigin:
                     if self.mode == "early-rst" and self.attempts == 0:
                         self.attempts += 1
                         self._reject_first_attempt(connection, event.stream_id)
-                        tls_socket.sendall(connection.data_to_send())
+                        send_bytes(tls_socket, connection.data_to_send())
                         return False
                 elif isinstance(event, DataReceived):
                     bodies_by_stream[event.stream_id].extend(event.data)
@@ -144,7 +150,7 @@ class RetryOrigin:
                             wire[offset + 9] |= 0x80
                         offset += 9 + length
                     wire_bytes = bytes(wire)
-                tls_socket.sendall(wire_bytes)
+                send_bytes(tls_socket, wire_bytes)
 
             if retry_succeeded:
                 print(
@@ -155,29 +161,40 @@ class RetryOrigin:
             if close_socket:
                 return False
 
+        return False
 
-def run_server(mode: str, port: int, certificate: str, private_key: str) -> int:
-    """Accept connections until ATS successfully retries the request."""
+
+def run_server(mode: str, port: int, certificate: str, private_key: str, stop_file: str, expected_attempts: int) -> int:
+    """Serve until the client and retry-counter assertions finish."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certificate, private_key)
     context.set_alpn_protocols(["h2"])
 
-    origin = RetryOrigin(mode)
+    lifecycle = OriginLifecycle(stop_file)
+    origin = RetryOrigin(mode, lifecycle)
     with socket.create_server(("127.0.0.1", port)) as listener:
-        listener.settimeout(30)
-        while origin.attempts < 2:
-            plain_socket, _ = listener.accept()
+        listener.settimeout(0.2)
+        while not lifecycle.stopped:
             try:
-                with context.wrap_socket(plain_socket, server_side=True) as tls_socket:
-                    if tls_socket.selected_alpn_protocol() != "h2":
-                        raise RuntimeError("ATS did not negotiate HTTP/2 with the origin")
-                    if origin.serve_connection(tls_socket):
-                        return 0
-            except ssl.SSLError:
-                # AuTest's readiness probe opens and closes a plain TCP socket.
+                plain_socket, _ = listener.accept()
+            except TimeoutError:
+                continue
+            plain_socket.settimeout(5)
+            try:
+                tls_socket = context.wrap_socket(plain_socket, server_side=True)
+            except (ssl.SSLError, TimeoutError):
+                # Ignore readiness probes and peers that never finish TLS.
                 plain_socket.close()
+                continue
+            with tls_socket:
+                if tls_socket.selected_alpn_protocol() != "h2":
+                    raise RuntimeError("ATS did not negotiate HTTP/2 with the origin")
+                tls_socket.settimeout(0.2)
+                origin.serve_connection(tls_socket)
 
-    return 1
+    assert origin.attempts == expected_attempts, f"Expected {expected_attempts} attempts, got {origin.attempts}"
+    lifecycle.complete()
+    return 0
 
 
 def parse_args() -> argparse.Namespace:
@@ -191,13 +208,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("port", type=int)
     parser.add_argument("certificate")
     parser.add_argument("private_key")
+    parser.add_argument("stop_file")
+    parser.add_argument("expected_attempts", type=int)
     return parser.parse_args()
 
 
 def main() -> int:
     """Run the test origin."""
     args = parse_args()
-    return run_server(args.mode, args.port, args.certificate, args.private_key)
+    return run_server(args.mode, args.port, args.certificate, args.private_key, args.stop_file, args.expected_attempts)
 
 
 if __name__ == "__main__":

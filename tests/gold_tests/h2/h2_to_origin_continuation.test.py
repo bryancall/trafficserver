@@ -37,6 +37,9 @@ replay_file = "replay_h2o_continuation/continuation.replay.yaml"
 
 tr = Test.AddTestRun("Outbound HTTP/2 CONTINUATION on a non-IDLE stream")
 tr.Setup.Copy("continuation_origin.py")
+tr.Setup.Copy("origin_lifecycle.py")
+stop_file = f"{tr.RunDirectory}/stop-origin"
+lifecycle_script = f"{tr.RunDirectory}/origin_lifecycle.py"
 
 server = Test.Processes.Process("h2-continuation-origin")
 server_port = get_port(server, "https_port")
@@ -44,10 +47,11 @@ server_pem = os.path.join(Test.Variables.AtsTestToolsDir, "ssl", "server.pem")
 server_key = os.path.join(Test.Variables.AtsTestToolsDir, "ssl", "server.key")
 server.Setup.Copy(server_pem)
 server.Setup.Copy(server_key)
-server.Command = (f"{sys.executable} {tr.RunDirectory}/continuation_origin.py "
-                  f"{server_port} server.pem server.key 3")
+server.Command = (
+    f"{sys.executable} {tr.RunDirectory}/continuation_origin.py "
+    f"{server_port} server.pem server.key 3 {stop_file}")
 server.Ready = When.PortOpen(server_port)
-server.ReturnCode = Any(0, -2)
+server.ReturnCode = 0
 server.Streams.stdout += Testers.ContainsExpression(
     r"sent_continuation_frames=[1-9][0-9]*",
     "The origin must positively verify that it emitted CONTINUATION frames.",
@@ -103,3 +107,10 @@ tr.Setup.Copy("verify_continuation_headers.py")
 tr.Processes.Default.Command = f"{sys.executable} {tr.RunDirectory}/verify_continuation_headers.py {ts.Variables.port}"
 tr.Processes.Default.ReturnCode = 0
 tr.StillRunningAfter = ts
+
+tr.StillRunningAfter = server
+
+tr = Test.AddTestRun("Stop origin after verifying complete response delivery")
+tr.Processes.Default.Command = f"{sys.executable} {lifecycle_script} {stop_file}"
+tr.Processes.Default.ReturnCode = 0
+tr.TimeOut = 15
