@@ -46,6 +46,8 @@
 #include "mgmt/config/ConfigContextDiags.h"
 #include "mgmt/config/ConfigRegistry.h"
 
+#include <algorithm>
+#include <cinttypes>
 #include <openssl/pem.h>
 #include <array>
 #include <cstring>
@@ -69,6 +71,7 @@ char              *SSLConfigParams::ssl_ocsp_user_agent                   = null
 int                SSLConfigParams::ssl_handshake_timeout_in              = 0;
 int                SSLConfigParams::origin_session_cache                  = 1;
 size_t             SSLConfigParams::origin_session_cache_size             = 10240;
+size_t             SSLConfigParams::origin_session_max_size               = SSLConfigParams::ORIGIN_SESSION_MAX_SIZE_DEFAULT;
 size_t             SSLConfigParams::session_cache_number_buckets          = 1024;
 bool               SSLConfigParams::session_cache_skip_on_lock_contention = false;
 size_t             SSLConfigParams::session_cache_max_bucket_size         = 100;
@@ -557,7 +560,25 @@ SSLConfigParams::initialize(ConfigContext ctx)
   // SSL session cache configurations
   ssl_origin_session_cache      = RecGetRecordInt("proxy.config.ssl.origin_session_cache.enabled").value_or(0);
   ssl_origin_session_cache_size = RecGetRecordInt("proxy.config.ssl.origin_session_cache.size").value_or(0);
-  ssl_session_cache             = get_ssl_session_cache_config();
+
+  // The RECC_INT range on this record is applied when records.yaml is parsed, but
+  // initialize_record() registers a value from RecConfigOverrideFromEnvironment() without
+  // running the validity check -- so an environment override arrives here unbounded, and a
+  // negative one becomes an enormous size_t. The ceiling is the only thing keeping
+  // SSLSessionDup()'s serialization buffer inside the event thread stack, so enforce the
+  // range here rather than trusting the record layer to have done it.
+  {
+    int64_t configured = RecGetRecordInt("proxy.config.ssl.origin_session_cache.max_session_size")
+                           .value_or(static_cast<int64_t>(SSLConfigParams::ORIGIN_SESSION_MAX_SIZE_DEFAULT));
+    int64_t bounded = std::clamp(configured, static_cast<int64_t>(SSLConfigParams::ORIGIN_SESSION_MAX_SIZE_MIN),
+                                 static_cast<int64_t>(SSLConfigParams::ORIGIN_SESSION_MAX_SIZE_MAX));
+    if (bounded != configured) {
+      Warning("proxy.config.ssl.origin_session_cache.max_session_size of %" PRId64 " is outside [%zu-%zu], using %" PRId64,
+              configured, SSLConfigParams::ORIGIN_SESSION_MAX_SIZE_MIN, SSLConfigParams::ORIGIN_SESSION_MAX_SIZE_MAX, bounded);
+    }
+    ssl_origin_session_max_size = static_cast<size_t>(bounded);
+  }
+  ssl_session_cache = get_ssl_session_cache_config();
 
   ssl_session_cache_size        = RecGetRecordInt("proxy.config.ssl.session_cache.size").value_or(0);
   ssl_session_cache_num_buckets = RecGetRecordInt("proxy.config.ssl.session_cache.num_buckets").value_or(0);
@@ -568,6 +589,7 @@ SSLConfigParams::initialize(ConfigContext ctx)
 
   SSLConfigParams::origin_session_cache      = ssl_origin_session_cache;
   SSLConfigParams::origin_session_cache_size = ssl_origin_session_cache_size;
+  SSLConfigParams::origin_session_max_size   = ssl_origin_session_max_size;
   SSLConfigParams::session_cache_max_bucket_size =
     static_cast<size_t>(ceil(static_cast<double>(ssl_session_cache_size) / ssl_session_cache_num_buckets));
   SSLConfigParams::session_cache_skip_on_lock_contention = ssl_session_cache_skip_on_contention;

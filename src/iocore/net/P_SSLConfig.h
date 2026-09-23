@@ -66,27 +66,28 @@ struct SSLConfigParams : public ConfigInfo {
   SSLConfigParams();
   ~SSLConfigParams() override;
 
-  char *serverCertPathOnly;
-  char *serverCertChainFilename;
-  char *serverKeyPathOnly;
-  char *serverCACertFilename;
-  char *serverCACertPath;
-  char *configFilePath;
-  char *dhparamsFile;
-  char *cipherSuite;
-  char *client_cipherSuite;
-  int   configExitOnLoadError;
-  int   configLoadConcurrency;
-  int   clientCertLevel;
-  int   verify_depth;
-  int   ssl_origin_session_cache{0};
-  int   ssl_origin_session_cache_size{0};
-  int   ssl_session_cache{0}; // SSL_SESSION_CACHE_MODE
-  int   ssl_session_cache_size{0};
-  int   ssl_session_cache_num_buckets{0};
-  int   ssl_session_cache_skip_on_contention{0};
-  int   ssl_session_cache_timeout{0};
-  int   ssl_session_cache_auto_clear{0};
+  char  *serverCertPathOnly;
+  char  *serverCertChainFilename;
+  char  *serverKeyPathOnly;
+  char  *serverCACertFilename;
+  char  *serverCACertPath;
+  char  *configFilePath;
+  char  *dhparamsFile;
+  char  *cipherSuite;
+  char  *client_cipherSuite;
+  int    configExitOnLoadError;
+  int    configLoadConcurrency;
+  int    clientCertLevel;
+  int    verify_depth;
+  int    ssl_origin_session_cache{0};
+  int    ssl_origin_session_cache_size{0};
+  size_t ssl_origin_session_max_size{0};
+  int    ssl_session_cache{0}; // SSL_SESSION_CACHE_MODE
+  int    ssl_session_cache_size{0};
+  int    ssl_session_cache_num_buckets{0};
+  int    ssl_session_cache_skip_on_contention{0};
+  int    ssl_session_cache_timeout{0};
+  int    ssl_session_cache_auto_clear{0};
   /** Digest of the trust anchors in proxy.config.ssl.CA.cert.filename, for the session id
       context that scopes session resumption. Held here rather than process-wide so that the
       handshake path reads it through the same scoped_config it already acquires, and so that it
@@ -147,9 +148,24 @@ struct SSLConfigParams : public ConfigInfo {
 
   static int    origin_session_cache;
   static size_t origin_session_cache_size;
-  static size_t session_cache_number_buckets;
-  static size_t session_cache_max_bucket_size;
-  static bool   session_cache_skip_on_lock_contention;
+  static size_t origin_session_max_size;
+
+  /** Bounds on the ASN.1 form of a cached origin session, in bytes, for
+   * proxy.config.ssl.origin_session_cache.max_session_size.
+   *
+   * A serialized session carries the peer certificate and the session ticket, so a large
+   * origin certificate -- or any mutual-TLS origin, whose ticket has to encode the client
+   * certificate to resume the authenticated session -- exceeds the 4096 this was fixed at
+   * before it became configurable.  That 4096 is the floor, so no setting caches less than
+   * Traffic Server always did.  The ceiling keeps SSLSessionDup()'s serialization buffer,
+   * which is sized from the session, within the event thread stack.
+   */
+  static constexpr size_t ORIGIN_SESSION_MAX_SIZE_DEFAULT = 8192;
+  static constexpr size_t ORIGIN_SESSION_MAX_SIZE_MIN     = 4096;
+  static constexpr size_t ORIGIN_SESSION_MAX_SIZE_MAX     = 65536;
+  static size_t           session_cache_number_buckets;
+  static size_t           session_cache_max_bucket_size;
+  static bool             session_cache_skip_on_lock_contention;
 
   static swoc::IPRangeSet *proxy_protocol_ip_addrs;
 
