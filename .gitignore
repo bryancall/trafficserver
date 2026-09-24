@@ -212,9 +212,11 @@ src/iocore/cache/unit_tests/var/trafficserver/cache.db
 
 # LLM / AI
 .cursor/
-.claude/
+.claude/*
 !.claude/CLAUDE.md
-.agents/
+!.claude/skills/
+.agents/*
+!.agents/skills
 .codex/
 !.codex/
 .codex/*
