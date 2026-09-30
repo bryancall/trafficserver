@@ -79,6 +79,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <string>
