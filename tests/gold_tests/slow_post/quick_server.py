@@ -32,6 +32,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--drain-request', action='store_true', help="Drain the entire request before closing the connection")
     parser.add_argument(
         '--abort-response-headers', action='store_true', help="Abort the response in the midst of sending the response headers")
+    parser.add_argument(
+        '--error-close', action='store_true', help="Reply with an error status and Connection: close instead of a 200 OK")
     return parser.parse_args()
 
 
@@ -58,14 +60,20 @@ def accept_connection(sock: socket.socket) -> socket.socket:
     return sock.accept()[0]
 
 
-def send_response(sock: socket.socket, abort_early: bool) -> None:
+def send_response(sock: socket.socket, abort_early: bool, error_close: bool) -> None:
     """Send an HTTP response.
 
     :param sock: The socket to write to.
     :param abort_early: If True, abort the response before sending the body.
+    :param error_close: If True, send an error status with Connection: close.
     """
     if abort_early:
         response = "HTTP/1."
+    elif error_close:
+        response = ("HTTP/1.1 420 Be Calm\r\n"
+                    "Content-Length: 0\r\n"
+                    "Connection: close\r\n"
+                    "\r\n")
     else:
         response = ("HTTP/1.1 200 OK\r\n"
                     "Content-Length: 0\r\n"
@@ -94,7 +102,7 @@ def main() -> int:
 
                 # Send a response now, before the body is read. This implements
                 # the "quick" attribute of this quick_server.
-                send_response(sock, args.abort_response_headers)
+                send_response(sock, args.abort_response_headers, args.error_close)
 
                 if args.abort_response_headers:
                     # We're done.
