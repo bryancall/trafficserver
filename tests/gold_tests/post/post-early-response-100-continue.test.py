@@ -145,11 +145,18 @@ AddWithheldBodyScenario(
 # The same withheld body without the Expect header, where a request body tunnel does
 # exist.  Keeping it on the same build means a failure in the scenario above is
 # attributable to the header rather than to the harness.
-# The origin's early response ends the tunnel, and is forwarded to the client at once
-# with the client connection closed.  The origin connection was still owed the rest of the
-# body, so the guard must keep it out of the pool.
+# An early error response with Connection: close ends the tunnel, and is forwarded to the
+# client at once with the client connection closed.  The origin connection was still owed
+# the rest of the body, so the guard must keep it out of the pool.  A keep-alive early
+# response would instead keep the tunnel open and defer the response until the body
+# completes, which post-early-response.test.py covers.
 AddWithheldBodyScenario(
-    'plain', 'POST answered early with no Expect header, then a following request', '', True, early_status=r'HTTP/1\.1 420')
+    'plain',
+    'POST answered early with no Expect header, then a following request',
+    '--path /early-close',
+    True,
+    post_target='/early-close',
+    early_status=r'HTTP/1\.1 420')
 
 # A 1xx that is neither 100 nor 103.  ATS dispatches those as final responses, so the
 # declared body is never coming and the connection must not be pooled.  Without this the

@@ -78,6 +78,11 @@ class QuickServerTest:
             server.Command += '--drain-request '
         if self._should_abort_response_headers:
             server.Command += '--abort-response-headers '
+        if self._use_request_transform:
+            # ATS aborts the request body tunnel only for an early error response
+            # carrying Connection: close; otherwise it defers the response until the
+            # body completes, which a partial POST never does.
+            server.Command += '--error-close '
         # PortOpenv4 assumes psutil always returns named address tuples. Some
         # Python 3.14/psutil combinations return plain tuples, so use the
         # connection-based readiness check that quick_server already tolerates.
@@ -127,7 +132,7 @@ class QuickServerTest:
             p.Command = (f'{sys.executable} {self._partial_post_client} '
                          f'127.0.0.1 {self._ts.Variables.port}')
             p.ReturnCode = 0
-            p.Streams.All += Testers.ContainsExpression('HTTP/1.1 200 OK', 'Verify client received the server response')
+            p.Streams.All += Testers.ContainsExpression('HTTP/1.1 420', 'Verify client received the server response')
         else:
             tr.Setup.CopyAs(self._slow_post_client, Test.RunDirectory)
             client_command = (f'{sys.executable} {self._slow_post_client} '

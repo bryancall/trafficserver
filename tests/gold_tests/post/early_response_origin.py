@@ -37,6 +37,14 @@ EARLY_RESPONSE = (b'HTTP/1.1 420 Be Calm\r\n'
                   b'Connection: keep-alive\r\n'
                   b'\r\n')
 
+# The same early response, but asking for the connection to be closed.  An error status
+# with Connection: close is what makes ATS abort the request body tunnel instead of
+# deferring the response until the body completes.
+EARLY_CLOSE_RESPONSE = (b'HTTP/1.1 420 Be Calm\r\n'
+                        b'Content-Length: 0\r\n'
+                        b'Connection: close\r\n'
+                        b'\r\n')
+
 CONTINUE_RESPONSE = b'HTTP/1.1 100 Continue\r\n\r\n'
 
 # A 1xx that is neither 100 nor 103.  ATS dispatches those as final responses, so an origin
@@ -154,7 +162,11 @@ def serve(conn: socket.socket, conn_id: int) -> None:
             if re.search(rb'\r\nexpect:\s*100-continue', head, re.IGNORECASE):
                 print(f'CONN {conn_id} SAW-EXPECT {ordinal}', flush=True)
 
-            if b' /early' in target:
+            if b' /early-close' in target:
+                # Answer before reading the body and ask for a close, then discard the body.
+                conn.sendall(EARLY_CLOSE_RESPONSE)
+                drain(conn, declared, conn_id)
+            elif b' /early' in target:
                 # Answer before reading the body, then discard it.
                 conn.sendall(EARLY_RESPONSE)
                 drain(conn, declared, conn_id)
