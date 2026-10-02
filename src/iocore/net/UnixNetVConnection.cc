@@ -785,6 +785,11 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
       read_reschedule(nh, this);
     }
 
+    if (c != s->vio.cont || !buf.reader()) {
+      write_reschedule(nh, this);
+      return;
+    }
+
     if (!(buf.reader()->is_read_avail_more_than(0))) {
       write_disable(nh, this);
       return;
