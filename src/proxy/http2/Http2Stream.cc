@@ -184,7 +184,12 @@ Http2Stream::main_event_handler(int event, void *edata)
   reentrancy_count++;
   if (e == _read_vio_event) {
     _read_vio_event = nullptr;
-    this->signal_read_event(e->callback_event);
+    // A final event retried after a mutex miss must survive a throttle that started meanwhile.
+    if (_is_final_read_event(e->callback_event)) {
+      this->signal_final_read_event(e->callback_event);
+    } else {
+      this->signal_read_event(e->callback_event);
+    }
     reentrancy_count--;
     return 0;
   } else if (e == _write_vio_event) {
@@ -257,7 +262,12 @@ Http2Stream::main_event_handler(int event, void *edata)
     _timeout.update_inactivity();
     if (e->cookie == &read_vio) {
       if (read_vio.mutex && read_vio.cont && this->_sm) {
-        this->signal_read_event(event);
+        // A completion scheduled by reenable() must survive the consumer throttling again before it is dispatched.
+        if (_is_final_read_event(event)) {
+          this->signal_final_read_event(event);
+        } else {
+          this->signal_read_event(event);
+        }
       }
     } else {
       this->update_read_request(true);
@@ -391,11 +401,14 @@ Http2Stream::send_headers(Http2ConnectionState & /* cstate ATS_UNUSED */)
         // get its content from the VIO
         // This can break if the implementation
         // changes.
-        this->signal_read_event(VC_EVENT_EOS);
+        //
+        // If the consumer has throttled the read VIO, the EOS waits for
+        // reenable(), so nothing is flushed until the consumer drains.
+        this->signal_final_read_event(VC_EVENT_EOS);
       } else {
         // Request headers.
         this->read_vio.ndone = this->read_vio.nbytes;
-        this->signal_read_event(VC_EVENT_READ_COMPLETE);
+        this->signal_final_read_event(VC_EVENT_READ_COMPLETE);
       }
     } else {
       // End of header but not end of stream, must have some body frames coming
@@ -522,13 +535,14 @@ Http2Stream::do_io_read(Continuation *c, int64_t nbytes, MIOBuffer *buf)
     read_vio.buffer.clear();
   }
 
-  read_vio.mutex           = c ? c->mutex : this->mutex;
-  read_vio.cont            = c;
-  read_vio.nbytes          = nbytes;
-  read_vio.ndone           = gated_ndone;
-  read_vio.vc_server       = this;
-  read_vio.op              = VIO::READ;
-  this->_read_event_paused = nbytes == 0;
+  read_vio.mutex             = c ? c->mutex : this->mutex;
+  read_vio.cont              = c;
+  read_vio.nbytes            = nbytes;
+  read_vio.ndone             = gated_ndone;
+  read_vio.vc_server         = this;
+  read_vio.op                = VIO::READ;
+  this->_read_event_paused   = nbytes == 0;
+  this->_deferred_read_event = VC_EVENT_NONE;
 
   if (this->_read_event_paused) {
     if (this->_read_vio_event) {
@@ -763,7 +777,7 @@ Http2Stream::update_read_request(bool call_update)
   ink_release_assert(this->_thread == this_ethread());
 
   SCOPED_MUTEX_LOCK(lock, read_vio.mutex, this_ethread());
-  if (this->_read_event_paused || read_vio.nbytes == 0 || read_vio.is_disabled()) {
+  if (this->_is_read_gated() || read_vio.is_disabled()) {
     return;
   }
 
@@ -868,16 +882,7 @@ Http2Stream::update_write_request(bool call_update)
       this->parsing_header_done = true;
       Http2StreamDebug("update_write_request parsing done, read %d bytes", bytes_used);
 
-      // Only honor `Connection: close` -> graceful-shutdown on the inbound
-      // (client-facing) H/2 session, where the header lives on a response we
-      // are about to send back to the client and is a per-client signal to
-      // drain the H/2 client session. On an outbound (origin-facing) H/2
-      // session the same parsing path runs against the outgoing *request*,
-      // and a single client request carrying `Connection: close` must not
-      // be allowed to graceful-shutdown a shared H/2 origin connection that
-      // is multiplexing many other clients' transactions. (`Connection` is
-      // also a hop-by-hop header forbidden on the H/2 wire by RFC 9113
-      // 8.2.2, so it cannot represent an end-to-end origin signal here.)
+      // A client request must not drain a shared origin session.
       if (!this->is_outbound_connection()) {
         MIMEField *field = this->_send_header.field_find(static_cast<std::string_view>(MIME_FIELD_CONNECTION));
         if (field) {
@@ -945,8 +950,7 @@ void
 Http2Stream::signal_read_event(int event)
 {
   if (this->_sm == nullptr || this->read_vio.cont == nullptr || this->read_vio.cont->mutex == nullptr ||
-      this->read_vio.op == VIO::NONE || this->_read_event_paused || this->read_vio.nbytes == 0 || this->read_vio.is_disabled() ||
-      this->terminate_stream) {
+      this->read_vio.op == VIO::NONE || this->_is_read_gated() || this->read_vio.is_disabled() || this->terminate_stream) {
     return;
   }
 
@@ -968,6 +972,25 @@ Http2Stream::signal_read_event(int event)
   reentrancy_count--;
   // Clean stream up if the terminate flag is set and we are at the bottom of the handler stack
   terminate_if_possible();
+}
+
+/** Signal the event that ends the read side, or hold it until reenable() if the consumer has the read VIO disabled.
+
+  A consumer that throttles its producer disables the read VIO. The END_STREAM that arrives during that
+  window is the only end-of-read signal the stream will see, so it must not be dropped.
+ */
+void
+Http2Stream::signal_final_read_event(int event)
+{
+  if (this->_is_read_gated()) {
+    return;
+  }
+  if (this->read_vio.is_disabled()) {
+    Http2StreamDebug("defer %s until the read VIO is re-enabled", get_vc_event_name(event));
+    this->_deferred_read_event = event;
+    return;
+  }
+  this->signal_read_event(event);
 }
 
 void
@@ -1058,6 +1081,13 @@ Http2Stream::reenable(VIO *vio)
       SCOPED_MUTEX_LOCK(ssn_lock, _proxy_ssn->mutex, this_ethread());
       Http2ConnectionState &connection_state = this->get_connection_state();
       connection_state.restart_receiving(this);
+      if (this->_deferred_read_event != VC_EVENT_NONE && this->_sm != nullptr && this->read_vio.cont != nullptr) {
+        // Schedule rather than call back: the consumer re-enabling us is still on the stack. If it throttles
+        // again before the event is dispatched, main_event_handler() defers the event once more.
+        this->read_event = this->send_tracked_event(this->read_event, this->_deferred_read_event, &this->read_vio);
+        Http2StreamDebug("rescheduled deferred %s", get_vc_event_name(this->_deferred_read_event));
+        this->_deferred_read_event = VC_EVENT_NONE;
+      }
     }
   }
 }

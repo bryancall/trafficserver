@@ -44,7 +44,16 @@ sessions:
             encoding: esc_json
             fields:
               - [ Host, pool.h2o.example.com ]
+              - [ Connection, close ]
               - [ uuid, pool-reuse-1 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: pool.h2o.example.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
         server-response:
           status: 200
           reason: OK
@@ -65,6 +74,7 @@ sessions:
     transactions:
       - all: { headers: { fields: [[ uuid, pool-reuse-2 ]]}}
         client-request:
+          delay: 3s
           version: '1.1'
           scheme: http
           method: GET
@@ -73,7 +83,16 @@ sessions:
             encoding: esc_json
             fields:
               - [ Host, pool.h2o.example.com ]
+              - [ Connection, close ]
               - [ uuid, pool-reuse-2 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: pool.h2o.example.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
         server-response:
           status: 200
           reason: OK
@@ -102,7 +121,16 @@ sessions:
             encoding: esc_json
             fields:
               - [ Host, pool.h2o.example.com ]
+              - [ Connection, close ]
               - [ uuid, pool-reuse-3 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: pool.h2o.example.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
         server-response:
           status: 200
           reason: OK
@@ -131,7 +159,16 @@ sessions:
             encoding: esc_json
             fields:
               - [ Host, pool.h2o.example.com ]
+              - [ Connection, close ]
               - [ uuid, pool-reuse-4 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: pool.h2o.example.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
         server-response:
           status: 200
           reason: OK
@@ -160,7 +197,16 @@ sessions:
             encoding: esc_json
             fields:
               - [ Host, pool.h2o.example.com ]
+              - [ Connection, close ]
               - [ uuid, pool-reuse-5 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: pool.h2o.example.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
         server-response:
           status: 200
           reason: OK

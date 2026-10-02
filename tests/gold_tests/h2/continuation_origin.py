@@ -21,12 +21,14 @@ import argparse
 import socket
 import ssl
 import sys
+import time
 
 from origin_lifecycle import OriginLifecycle, send_bytes
 
+from hyperframe.frame import HeadersFrame, ContinuationFrame
 from h2.config import H2Configuration
 from h2.connection import H2Connection
-from h2.events import DataReceived, StreamEnded
+from h2.events import DataReceived, RequestReceived, StreamEnded, PingAckReceived, StreamReset
 
 HTTP2_FRAME_HEADER_SIZE = 9
 HTTP2_FRAME_TYPE_CONTINUATION = 0x09
@@ -57,11 +59,16 @@ def serve_connection(tls_socket: ssl.SSLSocket, expected_responses: int, lifecyc
     send_bytes(tls_socket, connection.data_to_send())
 
     responses_sent = 0
+    paths: dict[int, str] = {}
+    pending_304_ping = False
+    ping_deadline = 0.0
     # Do not initiate connection shutdown after sending the expected
     # responses. A large header block spans multiple TLS records, and closing
     # here can race the peer draining the final CONTINUATION and DATA frames.
     # Instead, wait for the explicit stop request after client verification.
-    while not lifecycle.stopped:
+    while not lifecycle.stopped or pending_304_ping:
+        if pending_304_ping and time.monotonic() > ping_deadline:
+            raise AssertionError("ATS did not acknowledge the PING after the empty 304 DATA")
         try:
             data = tls_socket.recv(65535)
         except TimeoutError:
@@ -70,25 +77,76 @@ def serve_connection(tls_socket: ssl.SSLSocket, expected_responses: int, lifecyc
             return responses_sent
 
         for event in connection.receive_data(data):
-            if isinstance(event, DataReceived):
+            if isinstance(event, StreamReset) and paths.get(event.stream_id) == "/304-data":
+                raise AssertionError(f"ATS reset the valid 304 after empty DATA: {event.error_code}")
+            if isinstance(event, PingAckReceived):
+                if event.ping_data == b"earlyhdr":
+                    lifecycle.stop_file.with_suffix(".early").touch()
+                else:
+                    assert event.ping_data == b"304check"
+                    pending_304_ping = False
+                    print("304_empty_data_accepted=1", flush=True)
+                continue
+            if isinstance(event, RequestReceived):
+                paths[event.stream_id] = dict(event.headers)[":path"]
+                if paths[event.stream_id] != "/early":
+                    continue
+            elif isinstance(event, DataReceived):
                 connection.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+                continue
             elif isinstance(event, StreamEnded):
+                if paths[event.stream_id] == "/early":
+                    continue
+            else:
+                continue
+            if paths[event.stream_id] == "/slow":
+                # Exceed the initial-header timeout after the full request arrived.
+                time.sleep(3)
+            if paths[event.stream_id] == "/304-data":
+                connection.send_headers(event.stream_id, [(":status", "304"), ("content-length", "123")])
+                send_bytes(tls_socket, connection.data_to_send())
+                # Force a later read, after ATS has converted the response headers.
+                time.sleep(0.1)
+                connection.send_data(event.stream_id, b"", end_stream=True)
+                connection.ping(b"304check")
+                pending_304_ping = True
+                ping_deadline = time.monotonic() + 5
+                send_bytes(tls_socket, connection.data_to_send())
+                responses_sent += 1
+            else:
                 # Together these values are intentionally larger than the
                 # default 16 KiB maximum frame size even after HPACK Huffman
                 # encoding. Each field remains below ATS's per-field limit.
                 padding_one = f"{event.stream_id:08x}-" + ("0123456789abcdef" * 1024)
                 padding_two = f"{event.stream_id:08x}-" + ("fedcba9876543210" * 1024)
-                connection.send_headers(
-                    event.stream_id,
-                    [
-                        (":status", "200"),
-                        ("content-length", "4"),
-                        ("x-continuation-padding-one", padding_one),
-                        ("x-continuation-padding-two", padding_two),
-                    ],
-                )
-                connection.send_data(event.stream_id, b"okay", end_stream=True)
+                headers = [(":status", "200")]
+                if paths[event.stream_id] != "/trailers":
+                    headers.extend(
+                        [
+                            ("content-length", "4"), ("x-continuation-padding-one", padding_one),
+                            ("x-continuation-padding-two", padding_two)
+                        ])
+                connection.send_headers(event.stream_id, headers)
+                connection.send_data(event.stream_id, b"okay", end_stream=paths[event.stream_id] != "/trailers")
+                if paths[event.stream_id] == "/trailers":
+                    send_bytes(tls_socket, connection.data_to_send())
+                    connection.send_headers(event.stream_id, [("x-trailer-one", "one"), ("x-trailer-two", "two")], end_stream=True)
+                    wire = connection.data_to_send()
+                    assert wire[3] == 1 and len(wire) == 9 + int.from_bytes(wire[:3], "big")
+                    # Force CONTINUATION without requiring large downstream trailers.
+                    head = HeadersFrame(event.stream_id)
+                    head.flags.add("END_STREAM")
+                    head.data = wire[9:10]
+                    continuation = ContinuationFrame(event.stream_id)
+                    continuation.flags.add("END_HEADERS")
+                    continuation.data = wire[10:]
+                    send_bytes(tls_socket, head.serialize() + continuation.serialize())
+                    print("sent_trailer_continuation=1", flush=True)
+                    responses_sent += 1
+                    continue
 
+                if paths[event.stream_id] == "/early":
+                    connection.ping(b"earlyhdr")
                 wire_bytes = connection.data_to_send()
                 continuation_frames = count_frames(wire_bytes, HTTP2_FRAME_TYPE_CONTINUATION)
                 if continuation_frames == 0:

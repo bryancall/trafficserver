@@ -455,14 +455,9 @@ HttpSessionManager::acquire_session(HttpSM *sm, sockaddr const *ip, const char *
     }
   }
 
-  if (thread_retry) {
-    if (retval == HSMresult_t::DONE) {
-      // The caller counts the successful reuse; retain the failed probe too.
-      Metrics::Counter::increment(http_rsb.origin_reuse_fail);
-    } else {
-      // Let the caller account for the failed probe exactly once.
-      retval = HSMresult_t::RETRY;
-    }
+  if (thread_retry && this->get_pool_type() != TS_SERVER_SESSION_SHARING_POOL_THREAD) {
+    // The caller accounts for the global probe's result independently.
+    Metrics::Counter::increment(http_rsb.origin_reuse_fail);
   }
   return retval;
 }

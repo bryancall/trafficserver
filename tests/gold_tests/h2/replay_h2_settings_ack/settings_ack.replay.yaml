@@ -40,6 +40,14 @@ sessions:
             fields:
               - [ Host, settings-ack.example.com ]
               - [ uuid, settings-ack-1 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: settings-ack.example.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
         server-response:
           status: 200
           reason: OK
@@ -71,6 +79,14 @@ sessions:
             fields:
               - [ Host, settings-ack.example.com ]
               - [ uuid, settings-ack-2 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: settings-ack.example.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
         server-response:
           status: 200
           reason: OK
@@ -102,6 +118,14 @@ sessions:
             fields:
               - [ Host, settings-ack.example.com ]
               - [ uuid, settings-ack-3 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: settings-ack.example.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
         server-response:
           status: 200
           reason: OK
@@ -133,6 +157,14 @@ sessions:
             fields:
               - [ Host, settings-ack.example.com ]
               - [ uuid, settings-ack-4 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: settings-ack.example.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
         server-response:
           status: 200
           reason: OK
@@ -164,6 +196,14 @@ sessions:
             fields:
               - [ Host, settings-ack.example.com ]
               - [ uuid, settings-ack-5 ]
+        proxy-request:
+          protocol:
+            stack: http2
+            tls:
+              sni: settings-ack.example.com
+              proxy-verify-mode: 0
+              proxy-provided-cert: false
+          version: '2'
         server-response:
           status: 200
           reason: OK

@@ -40,7 +40,7 @@ tr.Processes.Default.StartBefore(ts)
 tr.Processes.Default.Command = f"{sys.executable} {tr.RunDirectory}/settings_ack_client.py {ts.Variables.ssl_port}"
 tr.Processes.Default.ReturnCode = 0
 tr.Processes.Default.Streams.stdout = Testers.ContainsExpression(
-    "dynamic_settings_acknowledged=[3-9]", "At least three solicited SETTINGS ACKs must be accepted.")
+    "dynamic_settings_acknowledged=([3-9]|[1-9][0-9]+)", "At least three solicited SETTINGS ACKs must be accepted.")
 tr.StillRunningAfter = ts
 tr.TimeOut = 15
 

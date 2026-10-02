@@ -6057,8 +6057,7 @@ HttpSM::do_http_server_open(bool raw, bool only_direct)
       break;
     case HSMresult_t::RETRY:
       Metrics::Counter::increment(http_rsb.origin_reuse_fail);
-      //  Could not get shared pool lock
-      //   FIX: should retry lock
+      // Pool locking or transaction allocation failed; open a new connection.
       break;
     default:
       hsm_release_assert(0);
@@ -6665,6 +6664,9 @@ HttpSM::handle_post_failure()
   if (t_state.current.state == HttpTransact::STATE_UNDEFINED || t_state.current.state == HttpTransact::CONNECTION_ALIVE) {
     t_state.set_connect_fail(server_txn->get_netvc()->lerrno);
     t_state.current.state = retry ? HttpTransact::CONNECTION_ERROR : HttpTransact::CONNECTION_CLOSED;
+  } else if (retry && t_state.current.state == HttpTransact::CONNECTION_CLOSED) {
+    // The upload tunnel already recorded EPIPE; a clean FIN can have lerrno == 0.
+    t_state.current.state = HttpTransact::CONNECTION_ERROR;
   }
   call_transact_and_set_next_state(HttpTransact::HandleResponse);
 }

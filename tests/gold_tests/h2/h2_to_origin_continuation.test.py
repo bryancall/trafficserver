@@ -33,6 +33,7 @@ response on a stream that is past the IDLE state.
 
 Test.ContinueOnFail = True
 
+# Raw frame helpers are required for incomplete uploads and forced fragmentation.
 replay_file = "replay_h2o_continuation/continuation.replay.yaml"
 
 tr = Test.AddTestRun("Outbound HTTP/2 CONTINUATION on a non-IDLE stream")
@@ -49,13 +50,17 @@ server.Setup.Copy(server_pem)
 server.Setup.Copy(server_key)
 server.Command = (
     f"{sys.executable} {tr.RunDirectory}/continuation_origin.py "
-    f"{server_port} server.pem server.key 3 {stop_file}")
+    f"{server_port} server.pem server.key 7 {stop_file}")
 server.Ready = When.PortOpen(server_port)
 server.ReturnCode = 0
 server.Streams.stdout += Testers.ContainsExpression(
     r"sent_continuation_frames=[1-9][0-9]*",
     "The origin must positively verify that it emitted CONTINUATION frames.",
 )
+server.Streams.stdout += Testers.ContainsExpression("sent_trailer_continuation=1", "The origin must split the trailer block too.")
+
+server.Streams.stdout += Testers.ContainsExpression(
+    "304_empty_data_accepted=1", "ATS must process the empty DATA before acknowledging the following PING.")
 
 ts = Test.MakeATSProcess("ts", enable_tls=True)
 ts.addDefaultSSLFiles()
@@ -72,6 +77,7 @@ ts.Disk.records_config.update(
         'proxy.config.http.server_session_sharing.match': 'ip',
         'proxy.config.ssl.client.verify.server.policy': 'PERMISSIVE',
         'proxy.config.http.cache.http': 0,
+        'proxy.config.http2.incomplete_header_timeout_in': 1,
         # The custom origin emits a header block larger than this value and
         # positively verifies that it generated CONTINUATION frames.
         'proxy.config.http2.max_frame_size': 16384,
@@ -97,7 +103,7 @@ tr.TimeOut = 60
 #      traffic.out) would mean rcv_continuation_frame called
 #      `new_transaction` on an outbound stream whose state machine
 #      already exists (the SM was created when ATS issued the request).
-ts.Disk.diags_log.Content = Testers.ExcludesExpression(
+ts.Disk.diags_log.Content += Testers.ExcludesExpression(
     "continuation bad state", "ATS must not raise a PROTOCOL_ERROR for outbound CONTINUATION frames in OPEN/HALF_CLOSED_LOCAL")
 ts.Disk.traffic_out.Content = Testers.ExcludesExpression(
     "_sm == nullptr", "ATS must not re-create an outbound HTTP/2 transaction on receipt of CONTINUATION")
@@ -109,6 +115,16 @@ tr.Processes.Default.ReturnCode = 0
 tr.StillRunningAfter = ts
 
 tr.StillRunningAfter = server
+
+for mode in ("early", "trailers", "slow", "304-data"):
+    tr = Test.AddTestRun(f"Verify CONTINUATION and payload handling: {mode}")
+    tr.Setup.Copy("continuation_probe.py")
+    tr.Processes.Default.Command = (
+        f"{sys.executable} {tr.RunDirectory}/continuation_probe.py {ts.Variables.port} {ts.Variables.ssl_port} {mode} {stop_file}")
+    tr.Processes.Default.ReturnCode = 0
+    tr.TimeOut = 20
+    tr.StillRunningAfter = ts
+    tr.StillRunningAfter = server
 
 tr = Test.AddTestRun("Stop origin after verifying complete response delivery")
 tr.Processes.Default.Command = f"{sys.executable} {lifecycle_script} {stop_file}"

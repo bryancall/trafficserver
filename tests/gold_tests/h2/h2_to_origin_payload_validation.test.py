@@ -63,7 +63,7 @@ tr.TimeOut = 60
 # These warnings would indicate a regression of the outbound payload
 # preclusion logic. They must not appear when ATS correctly recognizes the
 # original HEAD or conditional GET request method.
-ts.Disk.diags_log.Content = Testers.ExcludesExpression(
+ts.Disk.diags_log.Content += Testers.ExcludesExpression(
     "Bad payload length", "ATS must not report a bad payload length for HEAD/304 outbound H2 responses")
 ts.Disk.diags_log.Content += Testers.ExcludesExpression(
     "recv data bad payload length", "ATS must not raise a stream PROTOCOL_ERROR for HEAD/304 outbound H2 responses")
