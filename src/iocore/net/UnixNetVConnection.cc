@@ -785,7 +785,13 @@ UnixNetVConnection::net_write_io(NetHandler *nh)
       read_reschedule(nh, this);
     }
 
-    if (c != s->vio.cont || !buf.reader()) {
+    // A POST half-close in the handler shut down the write side; nothing is left to write.
+    if (!buf.reader()) {
+      return;
+    }
+
+    // The handler replaced the write VIO while writes were enabled, so nothing else requeues this VC.
+    if (c != s->vio.cont) {
       write_reschedule(nh, this);
       return;
     }
