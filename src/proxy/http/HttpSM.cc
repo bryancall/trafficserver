@@ -2139,73 +2139,26 @@ HttpSM::state_read_server_response_header(int event, void *data)
       server_entry->vc_write_handler = &HttpSM::tunnel_handler;
     }
 
-    // POST body tunnel management on early server response.
-    //
-    // Design table:
-    //
-    //                1xx       2xx       3xx/4xx/5xx
-    // Keep-Alive    open *1   open *1   open *2
-    // Conn:close    open *3   open *3   CLOSE *4
-    //
-    // *1 Nothing suggests the server wants to close.
-    // *2 Server indicated Keep-Alive — willing to keep connection for next request.
-    // *3 Connection: close is not a request for immediate abort; body still sent.
-    // *4 Server indicated error + close — abort tunnel, mark NO_KEEPALIVE.
-    //
-    // "open"  = keep POST body tunnel alive, send body completely.
-    // "CLOSE" = abort tunnel immediately, mark connections NO_KEEPALIVE.
-    //
-    // HEAD is CLOSE in every cell; see below.
-    //
-    // If the tunnel is kept open, the request body should be sent out completely
-    // unless the client stops sending it.
-    //
-    // The table applies to methods whose content carries meaning.  Content in a HEAD request
-    // cannot alter the meaning or target of the request, so holding the response back until that
-    // body completes changes nothing and can stall the transaction.  Abort instead, and reuse
-    // neither connection because the request is framed ambiguously for the next hop.  Reachable
-    // only when reject_head_with_content is disabled.
+    // If there is a post body in transit, give up on it
     if (tunnel.is_tunnel_alive()) {
-      SMDbg(dbg_ctl_http_tproxy, "Tunnel alive");
-      HTTPStatus status_code = t_state.hdr_info.server_response.status_get();
-
-      // Check if Connection: close header is present
-      bool const connection_close = !t_state.hdr_info.server_response.is_keep_alive_set();
-      bool const request_is_head  = t_state.hdr_info.server_request.method_get_wksidx() == HTTP_WKSIDX_HEAD;
-
-      // Abort tunnel for HEAD, or if Connection: close is present AND status is error (3xx/4xx/5xx).
-      // The upper bound is numeric because an origin may send a code that HTTPStatus does not
-      // enumerate; the enum stops at 505, so codes such as 508 or 599 would otherwise be missed.
-      bool const should_abort = request_is_head || (connection_close && status_code >= HTTPStatus::MULTIPLE_CHOICES &&
-                                                    static_cast<int>(status_code) <= 599);
-
-      if (should_abort) {
-        if (request_is_head) {
-          SMDbg(dbg_ctl_http_tproxy, "Aborting tunnel. Content in a HEAD request has no defined semantics");
-        } else {
-          SMDbg(dbg_ctl_http_tproxy, "Aborting tunnel. Connection: close header present and status is %d (3xx/4xx/5xx)",
-                static_cast<int>(status_code));
-        }
-        tunnel.abort_tunnel();
-        // abort_tunnel() cancels I/O but does not close VCs or clean up
-        // vc_table entries.  When a request transform is active the
-        // post_transform_info entry still references the TransformVConnection
-        // with in_tunnel=true, which causes cleanup_entry() to skip
-        // do_io_close() — leaking the VC.  Close it explicitly here.
-        if (post_transform_info.entry != nullptr) {
-          post_transform_info.entry->vc->do_io_close();
-          vc_table.cleanup_entry(post_transform_info.entry);
-          post_transform_info.entry = nullptr;
-          // .vc stays non-null so transform_cleanup() skips the already-closed chain.
-          // tunnel_handler_post_or_put() is unreachable after
-          // abort_tunnel() since the tunnel is dead and reset.
-        }
-
-        // Close connections for cleanup
-        t_state.client_info.keep_alive     = HTTPKeepAlive::NO_KEEPALIVE;
-        t_state.current.server->keep_alive = HTTPKeepAlive::NO_KEEPALIVE;
+      tunnel.abort_tunnel();
+      // abort_tunnel() cancels I/O but does not close VCs or clean up
+      // vc_table entries.  When a request transform is active the
+      // post_transform_info entry still references the TransformVConnection
+      // with in_tunnel=true, which causes cleanup_entry() to skip
+      // do_io_close() — leaking the VC.  Close it explicitly here.
+      if (post_transform_info.entry != nullptr) {
+        post_transform_info.entry->vc->do_io_close();
+        vc_table.cleanup_entry(post_transform_info.entry);
+        post_transform_info.entry = nullptr;
+        // .vc stays non-null so transform_cleanup() skips the already-closed chain.
+        // tunnel_handler_post_or_put() is unreachable after
+        // abort_tunnel() since the tunnel is dead and reset.
       }
-      // Otherwise, keep tunnel open (no action needed - tunnel remains alive)
+      // Make sure client connection is closed when we are done in case there is cruft left over
+      t_state.client_info.keep_alive = HTTPKeepAlive::NO_KEEPALIVE;
+      // Similarly the server connection should also be closed
+      t_state.current.server->keep_alive = HTTPKeepAlive::NO_KEEPALIVE;
     }
   }
 
@@ -2259,48 +2212,13 @@ HttpSM::state_read_server_response_header(int event, void *data)
       this->disable_redirect();
     }
 
-    HTTPStatus const status_code = t_state.hdr_info.server_response.status_get();
-    bool const       is_1xx      = (status_code >= HTTPStatus::CONTINUE && status_code < HTTPStatus::OK);
-
-    if (is_1xx && tunnel.is_tunnel_alive() && t_state.hdr_info.client_request.m_100_continue_sent) {
-      // Prior to the defer logic below, 1xx responses were always
-      // processed immediately and the body tunnel was never active
-      // when setup_100_continue_transfer() ran.  Now that non-1xx
-      // responses are deferred, a 1xx can arrive while the tunnel
-      // is still running — so we must decide: absorb or forward.
-      //
-      // Client already received an auto-sent 100 (POST/PUT with
-      // send_100_continue_response).  The origin's 1xx is redundant.
-      //
-      // Cap the server read VIO: the parser is in DONE state from this
-      // 1xx and must not be invoked again until reset.  milestones and
-      // server_response stay as-is so tunnel_handler_post() sees
-      // SERVER_READ_HEADER_DONE != 0 with a 1xx status_code and calls
-      // setup_server_read_response_header() to read the real response.
-      SMDbg(dbg_ctl_http_seq, "It seems like we are getting a duplicate 1xx — client already has 100 (status %d)",
-            static_cast<int>(status_code));
-      server_entry->read_vio->nbytes = server_entry->read_vio->ndone;
-      return 0;
-    } else if (tunnel.is_tunnel_alive() && !is_1xx) {
-      // Tunnel alive, non-1xx — defer.  The body finishes first, then
-      // tunnel_handler_post() resumes response processing.
-      //
-      // Set nbytes = INT64_MAX so the iocore doesn't fire a premature
-      // READ_COMPLETE.  Route any arriving events to
-      // state_server_response_defer_read which absorbs them.
-      SMDbg(dbg_ctl_http_seq, "Defer processing response until post body is processed (status %d)", static_cast<int>(status_code));
-      server_entry->read_vio->nbytes = INT64_MAX;
-      server_entry->vc_read_handler  = &HttpSM::state_server_response_defer_read;
-      return 0;
-    } else {
-      // Either tunnel dead (any response), or 1xx that the client needs
-      // (tunnel alive but client hasn't received 100 yet — e.g. GET with
-      // Expect: 100-Continue).  Process immediately.
-      // For the 1xx + tunnel-active case, setup_100_continue_transfer()
-      // handles it by writing directly to the UA VC.
-      SMDbg(dbg_ctl_http_seq, "Continue processing response (tunnel_alive=%d, status %d)", tunnel.is_tunnel_alive(),
-            static_cast<int>(status_code));
+    // Go ahead and process the hooks assuming any body tunnel has already completed
+    if (!tunnel.is_tunnel_alive()) {
+      SMDbg(dbg_ctl_http_seq, "Continue processing response");
       do_api_callout();
+    } else {
+      SMDbg(dbg_ctl_http_seq, "Defer processing response until post body is processed");
+      server_entry->read_vio->disable(); // Disable the read until we finish the tunnel
     }
     break;
   }
@@ -2316,43 +2234,12 @@ HttpSM::state_read_server_response_header(int event, void *data)
   return 0;
 }
 
-// Absorb server read events while the POST body tunnel is still running and we
-// already parsed the response header.
-int
-HttpSM::state_server_response_defer_read(int event, void *data)
-{
-  STATE_ENTER(state_server_response_defer_read, event);
-
-  switch (event) {
-  case VC_EVENT_READ_READY:
-  case VC_EVENT_READ_COMPLETE:
-    return 0;
-
-  case VC_EVENT_EOS:
-    server_entry->eos = true;
-    return 0;
-
-  case VC_EVENT_ERROR:
-  case VC_EVENT_INACTIVITY_TIMEOUT:
-  case VC_EVENT_ACTIVE_TIMEOUT:
-    handle_server_setup_error(event, data);
-    return 0;
-
-  default:
-    ink_release_assert(!"state_server_response_defer_read: unexpected event");
-    return 0;
-  }
-}
-
 int
 HttpSM::state_send_server_request_header(int event, void *data)
 {
   ink_assert(server_entry != nullptr);
   ink_assert(server_entry->eos == false);
-  // This handler may be called for both write-side events (normal path)
-  // and read-side events (timeout/error before vc_read_handler is set to
-  // state_read_server_response_header).
-  ink_assert(server_entry->write_vio == (VIO *)data || server_entry->read_vio == (VIO *)data);
+  ink_assert(server_entry->write_vio == (VIO *)data);
   STATE_ENTER(state_send_server_request_header, event);
 
   int method;
@@ -3157,26 +3044,13 @@ HttpSM::tunnel_handler_post(int event, void *data)
       break;
     }
     // Is the response header ready and waiting?
+    // If so, go ahead and do the hook processing
     if (milestones[TS_MILESTONE_SERVER_READ_HEADER_DONE] != 0) {
-      HTTPStatus const status_code = t_state.hdr_info.server_response.status_get();
-
-      if (status_code >= HTTPStatus::CONTINUE && status_code < HTTPStatus::OK) {
-        // Already processed and deferred. Don't re-process it - set up to read the final response.
-        // If we do not do this, we will end up in a loop of processing the 100 Continue responses
-        SMDbg(dbg_ctl_http, "Tunnel complete, 1xx already processed, reading final response");
-        setup_server_read_response_header();
-      } else {
-        t_state.current.state         = HttpTransact::CONNECTION_ALIVE;
-        t_state.transact_return_point = HttpTransact::HandleResponse;
-        HttpTransact::strip_at_headers(t_state.hdr_info.server_response, HttpTransact::AtHeaderSource::ORIGIN_RESPONSE, sm_id);
-        t_state.api_next_action = HttpTransact::StateMachineAction_t::API_READ_RESPONSE_HDR;
-        do_api_callout();
-      }
-    } else {
-      // Response header not ready yet, set up to read it
-      // This happens when the POST body completes but the server hasn't
-      // sent ANY response yet (not even an 1xx response)
-      setup_server_read_response_header();
+      t_state.current.state         = HttpTransact::CONNECTION_ALIVE;
+      t_state.transact_return_point = HttpTransact::HandleResponse;
+      HttpTransact::strip_at_headers(t_state.hdr_info.server_response, HttpTransact::AtHeaderSource::ORIGIN_RESPONSE, sm_id);
+      t_state.api_next_action = HttpTransact::StateMachineAction_t::API_READ_RESPONSE_HDR;
+      do_api_callout();
     }
     break;
   default:
@@ -3353,14 +3227,6 @@ HttpSM::tunnel_handler_100_continue(int event, void *data)
       handle_server_setup_error(VC_EVENT_EOS, server_entry->read_vio);
     } else {
       do_setup_client_request_body_tunnel(HttpVC_t::SERVER_VC);
-
-      // We need to set up to read the next server response if there's no request body (request with 103 Early Hints)
-      // early hints tests catch this case.
-      if (!_ua.get_txn()->has_request_body(t_state.hdr_info.request_content_length,
-                                           t_state.client_info.transfer_encoding == HttpTransact::TransferEncoding_t::CHUNKED)) {
-        SMDbg(dbg_ctl_http, "No request body, setting up to read next server response");
-        setup_server_read_response_header();
-      }
     }
   } else {
     terminate_sm = true;
@@ -4230,8 +4096,16 @@ HttpSM::tunnel_handler_post_ua(int event, HttpTunnelProducer *p)
     //   server and close the ua
     p->handler_state = static_cast<int>(HttpSmPost_t::UA_FAIL);
     set_ua_abort(HttpTransact::ABORTED, event);
-
     tunnel.chain_abort_all(p);
+    // the in_tunnel status on both the ua & and
+    //   it's consumer must already be set to true.  Previously
+    //   we were setting it again to true but incorrectly in
+    //   the case of a transform
+    hsm_release_assert(_ua.get_entry()->in_tunnel == true);
+    if (p->consumer_list.head && p->consumer_list.head->vc_type == HttpTunnelType_t::TRANSFORM) {
+      hsm_release_assert(post_transform_info.entry->in_tunnel == true);
+    } // server side may have completed before the user agent side, so it may no longer be in tunnel
+
     // In the error case, start to take down the client session. There should
     // be no reuse here
     vc_table.remove_entry(this->_ua.get_entry());
@@ -4368,9 +4242,8 @@ HttpSM::tunnel_handler_post_server(int event, HttpTunnelConsumer *c)
     } else {
       ua_producer = c->producer;
     }
-    // When is_buffering_request_body is true the ua_producer is an HT_STATIC
-    // producer (vc = HTTP_TUNNEL_STATIC_PRODUCER = 0x1), not a real client VC.
-    // In the normal path ua_producer->vc == _ua.get_txn().
+    // A buffered request body, which an origin retry replays, comes from an HT_STATIC
+    // producer whose vc is the HTTP_TUNNEL_STATIC_PRODUCER sentinel rather than the client.
     ink_assert(ua_producer->vc_type == HttpTunnelType_t::HTTP_CLIENT || ua_producer->vc_type == HttpTunnelType_t::STATIC);
     if (ua_producer->vc_type == HttpTunnelType_t::HTTP_CLIENT) {
       ink_assert(ua_producer->vc == _ua.get_txn());
@@ -4388,19 +4261,19 @@ HttpSM::tunnel_handler_post_server(int event, HttpTunnelConsumer *c)
     // do not shut down the client read
     if (enable_redirection) {
       if (ua_producer->vc_type == HttpTunnelType_t::STATIC && event != VC_EVENT_ERROR && event != VC_EVENT_EOS) {
-        // Use _ua.get_txn() instead of ua_producer->vc because the latter may be
-        // the sentinel HTTP_TUNNEL_STATIC_PRODUCER (0x1) when is_buffering_request_body.
+        // Read from the client itself: ua_producer->vc may be the static producer sentinel.
         _ua.get_entry()->read_vio = _ua.get_txn()->do_io_read(this, INT64_MAX, _ua.get_txn()->get_remote_reader()->mbuf);
+        // ua_producer->vc->do_io_shutdown(IO_SHUTDOWN_READ);
       } else {
         if (ua_producer->vc_type == HttpTunnelType_t::STATIC && t_state.redirect_info.redirect_in_process) {
           post_failed = true;
         }
       }
     } else {
-      // Use _ua.get_txn() — the real UA VConnection — for the do_io_read.
-      // ua_producer->vc may be the sentinel 0x1 when the post body came from
-      // a static buffer (is_buffering_request_body / HT_STATIC producer).
+      // Read from the client itself: ua_producer->vc may be the static producer sentinel.
       _ua.get_entry()->read_vio = _ua.get_txn()->do_io_read(this, INT64_MAX, _ua.get_txn()->get_remote_reader()->mbuf);
+      // we should not shutdown read side of the client here to prevent sending a reset
+      // ua_producer->vc->do_io_shutdown(IO_SHUTDOWN_READ);
     } // end of added logic
 
     // We want to shutdown the tunnel here and see if there
@@ -7274,12 +7147,6 @@ HttpSM::attach_server_session()
   server_entry->vc               = server_txn;
   server_entry->vc_type          = HttpVC_t::SERVER_VC;
   server_entry->vc_write_handler = &HttpSM::state_send_server_request_header;
-  // Set read handler so that timeout/error/EOS events on the read side
-  // are handled properly.  Without this, if an inactivity timeout fires
-  // before setup_server_read_response_header() sets the real read handler
-  // (e.g. during a request body transform), main_handler dispatches through
-  // a NULL vc_read_handler causing a SIGSEGV.
-  server_entry->vc_read_handler = &HttpSM::state_send_server_request_header;
 
   NetVConnection *server_vc = server_txn->get_netvc();
 
@@ -7552,30 +7419,6 @@ HttpSM::setup_100_continue_transfer()
   client_response_hdr_bytes = write_header_into_buffer(&t_state.hdr_info.client_response, buf);
   ink_assert(client_response_hdr_bytes > 0);
 
-  if (tunnel.is_tunnel_active()) {
-    // With the defer logic in state_read_server_response_header(),
-    // the body tunnel can now be active when we reach here.  Previously
-    // 1xx was always processed before the tunnel started, so this
-    // path was never hit.
-    //
-    //
-    // We cannot call tunnel.reset() — it asserts active == false.
-    // Write the 1xx directly to the UA VC using the same pattern as the
-    // auto-send.
-    //
-    SMDbg(dbg_ctl_http, "Tunnel active, writing 1xx directly to UA VC");
-
-    if (_ua.get_entry()->write_buffer) {
-      free_MIOBuffer(_ua.get_entry()->write_buffer);
-    }
-    _ua.get_entry()->write_buffer = buf;
-    _ua.get_entry()->write_vio    = _ua.get_txn()->do_io_write(this, client_response_hdr_bytes, buf_start);
-
-    t_state.hdr_info.client_response.destroy();
-    server_entry->read_vio->nbytes = server_entry->read_vio->ndone;
-    return;
-  }
-
   HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::tunnel_handler_100_continue);
 
   // Clear the decks before we set up new producers.  As things stand, we cannot have two static operators
@@ -7594,9 +7437,8 @@ HttpSM::setup_100_continue_transfer()
   _ua.get_entry()->in_tunnel = true;
   tunnel.tunnel_run(p);
 
-  // Not calling setup_server_read_response_header() here.
-  // If we set up the read here the 200 OK can arrive before client_response is destroyed in
-  // tunnel_handler_100_continue(), causing an assertion failure(HttpTransactHeaders.cc)
+  // Set up the header response read again.  Already processed the 100 response
+  setup_server_read_response_header();
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -7720,15 +7562,7 @@ HttpSM::setup_internal_transfer(HttpSMHandler handler_arg)
     // Clear the decks before we setup the new producers
     // As things stand, we cannot have two static producers operating at
     // once
-    // Got some assertions failures in the autests when calling reset() here, so we're killing the tunnel instead
-    // If the tunnel is still active (e.g., from POST body buffering during redirect),
-    // kill it first before resetting
-    if (tunnel.is_tunnel_active()) {
-      SMDbg(dbg_ctl_http_tunnel, "Tunnel still active during setup_internal_transfer, killing it");
-      tunnel.kill_tunnel(); // this does a reset.
-    } else {
-      tunnel.reset();
-    }
+    tunnel.reset();
 
     // Setup the tunnel to the client
     HttpTunnelProducer *p = tunnel.add_producer(HTTP_TUNNEL_STATIC_PRODUCER, nbytes, buf_start, (HttpProducerHandler) nullptr,

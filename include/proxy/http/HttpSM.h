@@ -400,7 +400,6 @@ private:
   int state_raw_http_server_open(int event, void *data);
   int state_send_server_request_header(int event, void *data);
   int state_read_server_response_header(int event, void *data);
-  int state_server_response_defer_read(int event, void *data);
 
   // API
   int state_request_wait_for_transform_read(int event, void *data);
