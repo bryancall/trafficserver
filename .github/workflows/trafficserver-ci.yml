@@ -35,7 +35,7 @@ env:
   LC_ALL: C.UTF-8
   LANG: C.UTF-8
   CCACHE_DIR: /tmp/ats-ccache
-  AUTEST_NPROC: 4
+  AUTEST_MAX_WORKERS: 8
 
 defaults:
   run:
@@ -210,7 +210,7 @@ jobs:
             --init \
             --cap-add=SYS_PTRACE \
             --network=host \
-            --env AUTEST_NPROC \
+            --env AUTEST_MAX_WORKERS \
             --env CCACHE_DIR=/tmp/ccache \
             --env GITHUB_WORKSPACE=/workspace \
             --env LANG \
@@ -292,12 +292,21 @@ jobs:
           cd build/tests
           uv sync
 
-          autest_args=(--sandbox /tmp/sandbox)
-          if grep -q parallel_mode autest.sh; then
-            autest_args=(-j "${AUTEST_NPROC}" -v "${autest_args[@]}")
+          # Each worker runs a full ATS plus its origins and clients, so allow
+          # two CPUs per worker and never more workers than CPUs.
+          autest_workers=$(( $(nproc) / 2 ))
+          if (( autest_workers > AUTEST_MAX_WORKERS )); then
+            autest_workers=${AUTEST_MAX_WORKERS}
+          elif (( autest_workers < 1 )); then
+            autest_workers=1
           fi
 
-          echo "Running AuTest with ${AUTEST_NPROC} workers"
+          autest_args=(--sandbox /tmp/sandbox)
+          if grep -q parallel_mode autest.sh; then
+            autest_args=(-j "${autest_workers}" -v "${autest_args[@]}")
+          fi
+
+          echo "Running AuTest with ${autest_workers} workers on $(nproc) CPUs"
           autest_status=0
           ./autest.sh "${autest_args[@]}" </dev/null || autest_status=$?
 
