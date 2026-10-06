@@ -669,6 +669,14 @@ protected:
   /// Invoke the callbacks for the current hook.
   swoc::Errata invoke_callbacks();
 
+  /** Log an exception from directive invocation and fail the transaction.
+   *
+   * @param what Description of the exception.
+   *
+   * This keeps an exception from escaping to TS and terminating the process.
+   */
+  void handle_invoke_exception(char const *what);
+
   swoc::MemSpan<void> overflow_storage_for(ReservedSpan const &span);
 
   /// Used for generating transient feature expression values.

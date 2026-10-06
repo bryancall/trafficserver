@@ -123,20 +123,43 @@ Context::invoke_callbacks()
   return {};
 }
 
+void
+Context::handle_invoke_exception(char const *what)
+{
+  TSError("[%s] Failing transaction after exception during %.*s hook: %s", Config::PLUGIN_TAG.data(),
+          static_cast<int>(HookName[_cur_hook].size()), HookName[_cur_hook].data(), what);
+  _transient_writer.reset();
+  this->transient_discard();
+  // Directives such as "with" restore these on normal exit only.
+  _active     = NIL_FEATURE;
+  _active_ext = NIL_FEATURE;
+  if (_cur_hook == Hook::REMAP) {
+    _txn.status_set(TS_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+  } else if (_cur_hook != Hook::TXN_CLOSE) {
+    _global_status = TS_EVENT_HTTP_ERROR;
+  }
+}
+
 Errata
 Context::invoke_for_hook(Hook hook)
 {
   _cur_hook = hook;
   this->clear_cache();
 
-  // Run the top level directives in the config first.
-  if (_cfg) {
-    for (auto const &handle : _cfg->hook_directives(hook)) {
-      _terminal_p = false;   // reset before each top level invocation.
-      handle->invoke(*this); // need to log errors here.
+  try {
+    // Run the top level directives in the config first.
+    if (_cfg) {
+      for (auto const &handle : _cfg->hook_directives(hook)) {
+        _terminal_p = false;   // reset before each top level invocation.
+        handle->invoke(*this); // need to log errors here.
+      }
     }
+    this->invoke_callbacks();
+  } catch (std::exception const &e) {
+    this->handle_invoke_exception(e.what());
+  } catch (...) {
+    this->handle_invoke_exception("unknown exception");
   }
-  this->invoke_callbacks();
 
   _cur_hook = Hook::INVALID;
 
@@ -153,22 +176,28 @@ Context::invoke_for_remap(Config &rule_cfg, TSRemapRequestInfo *rri)
 
   // What about directive storage?
 
-  // Remap rule directives.
-  _terminal_p = false; // reset before each top level invocation.
-  for (auto const &handle : rule_cfg.hook_directives(_cur_hook)) {
-    handle->invoke(*this); // need to log errors here.
-    if (_terminal_p) {
-      break;
-    }
-  }
-  // Now the global config directives for REMAP
-  if (_cfg) {
-    for (auto const &handle : _cfg->hook_directives(_cur_hook)) {
-      _terminal_p = false;   // reset before each top level invocation.
+  try {
+    // Remap rule directives.
+    _terminal_p = false; // reset before each top level invocation.
+    for (auto const &handle : rule_cfg.hook_directives(_cur_hook)) {
       handle->invoke(*this); // need to log errors here.
+      if (_terminal_p) {
+        break;
+      }
     }
+    // Now the global config directives for REMAP
+    if (_cfg) {
+      for (auto const &handle : _cfg->hook_directives(_cur_hook)) {
+        _terminal_p = false;   // reset before each top level invocation.
+        handle->invoke(*this); // need to log errors here.
+      }
+    }
+    this->invoke_callbacks(); // Any accumulated callbacks.
+  } catch (std::exception const &e) {
+    this->handle_invoke_exception(e.what());
+  } catch (...) {
+    this->handle_invoke_exception("unknown exception");
   }
-  this->invoke_callbacks(); // Any accumulated callbacks.
 
   // Revert from remap style invocation.
   _cur_hook   = Hook::INVALID;
