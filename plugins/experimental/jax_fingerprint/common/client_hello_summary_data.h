@@ -67,6 +67,11 @@ struct ClientHelloSummary {
    * render them; @ref supported_versions_have_grease tracks their presence
    * for callers that need a cheap presence check. */
   std::vector<std::uint16_t> supported_versions;
+  /** SignatureScheme values from the signature_algorithms extension.
+   *
+   * Wire order, duplicates, and GREASE values are preserved.  Empty when
+   * the extension was absent. */
+  std::vector<std::uint16_t> signature_algorithms;
   /** True when the cipher suite list contained one or more GREASE values. */
   bool ciphers_have_grease = false;
   /** True when the extension list contained one or more GREASE values. */
@@ -75,6 +80,8 @@ struct ClientHelloSummary {
   bool curves_have_grease = false;
   /** True when the supported_versions list contained one or more GREASE values. */
   bool supported_versions_have_grease = false;
+  /** True when the signature_algorithms list contained one or more GREASE values. */
+  bool signature_algorithms_have_grease = false;
 };
 
 } // namespace ja3

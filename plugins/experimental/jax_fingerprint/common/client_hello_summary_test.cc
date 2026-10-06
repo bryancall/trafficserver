@@ -157,6 +157,66 @@ TEST_CASE("supported_groups parsing")
   }
 }
 
+TEST_CASE("signature_algorithms parsing")
+{
+  SECTION("Preserves wire order and duplicates")
+  {
+    unsigned char const        buf[]{0x00, 0x06, 0x04, 0x03, 0x08, 0x05, 0x08, 0x05};
+    std::vector<std::uint16_t> algorithms;
+    bool                       saw_grease = false;
+
+    ja3::parse_signature_algorithms(buf, sizeof(buf), algorithms, saw_grease);
+
+    CHECK(std::vector<std::uint16_t>{0x0403, 0x0805, 0x0805} == algorithms);
+    CHECK_FALSE(saw_grease);
+  }
+
+  SECTION("Tracks GREASE values while preserving them in the parsed list")
+  {
+    unsigned char const        buf[]{0x00, 0x04, 0x1A, 0x1A, 0x04, 0x03};
+    std::vector<std::uint16_t> algorithms;
+    bool                       saw_grease = false;
+
+    ja3::parse_signature_algorithms(buf, sizeof(buf), algorithms, saw_grease);
+
+    CHECK(std::vector<std::uint16_t>{0x1A1A, 0x0403} == algorithms);
+    CHECK(saw_grease);
+  }
+
+  SECTION("Honors the declared vector length")
+  {
+    unsigned char const        buf[]{0x00, 0x02, 0x04, 0x03, 0xBE, 0xEF};
+    std::vector<std::uint16_t> algorithms;
+    bool                       saw_grease = false;
+
+    ja3::parse_signature_algorithms(buf, sizeof(buf), algorithms, saw_grease);
+
+    CHECK(std::vector<std::uint16_t>{0x0403} == algorithms);
+  }
+
+  SECTION("Clamps a truncated vector and drops a trailing odd byte")
+  {
+    unsigned char const        buf[]{0x00, 0x08, 0x04, 0x03, 0x08};
+    std::vector<std::uint16_t> algorithms;
+    bool                       saw_grease = false;
+
+    ja3::parse_signature_algorithms(buf, sizeof(buf), algorithms, saw_grease);
+
+    CHECK(std::vector<std::uint16_t>{0x0403} == algorithms);
+  }
+
+  SECTION("A body too short for the length prefix produces no values")
+  {
+    unsigned char const        buf[]{0x00};
+    std::vector<std::uint16_t> algorithms;
+    bool                       saw_grease = false;
+
+    ja3::parse_signature_algorithms(buf, sizeof(buf), algorithms, saw_grease);
+
+    CHECK(algorithms.empty());
+  }
+}
+
 TEST_CASE("ec_point_formats parsing")
 {
   SECTION("Honors the declared vector length")

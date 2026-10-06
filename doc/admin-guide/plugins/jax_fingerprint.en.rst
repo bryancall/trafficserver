@@ -82,10 +82,14 @@ methods are:
    * - ``JA3_RAW_V2``
      - Raw v2 JA3 string with a ``-``-separated leading TLS version list:
        the ClientHello ``legacy_version`` followed by the
-       ``supported_versions`` extension values, GREASE stripped.
+       ``supported_versions`` extension values, GREASE stripped. A sixth
+       field follows the EC point formats: the ``signature_algorithms``
+       extension values in wire order with duplicates preserved, so the JA4
+       ``c`` section can be recomputed from the raw string. The field is
+       empty, leaving a trailing comma, when the extension is absent.
    * - ``JA3_RAW_GREASE_V2``
-     - Raw v2 JA3 string with the same leading TLS version list as
-       ``JA3_RAW_V2``, but with GREASE values preserved.
+     - Raw v2 JA3 string with the same fields as ``JA3_RAW_V2``, but with
+       GREASE values preserved.
    * - ``JA4``
      - JA4 fingerprint (TLS ClientHello-based).
    * - ``JA4H``

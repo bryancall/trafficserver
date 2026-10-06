@@ -118,7 +118,7 @@ TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versi
     summary.point_formats      = {0x00};
 
     auto raw = ja3::build_raw_v2(summary, false);
-    CHECK(raw == "771-772-771,4865-4866,0-43,29-23,0");
+    CHECK(raw == "771-772-771,4865-4866,0-43,29-23,0,");
   }
 
   SECTION("Legacy TLS 1.2 client (no supported_versions) emits legacy_version alone")
@@ -131,7 +131,7 @@ TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versi
     summary.point_formats  = {0x00};
 
     auto raw = ja3::build_raw_v2(summary, false);
-    CHECK(raw == "771,47,0,23,0");
+    CHECK(raw == "771,47,0,23,0,");
   }
 
   SECTION("Probing client with unregistered codepoint preserves both values")
@@ -147,7 +147,7 @@ TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versi
     // 0x7E02 is the production probing codepoint that motivated v2.6-draft;
     // the list-form leading field keeps it visible alongside 0x0304.
     auto raw = ja3::build_raw_v2(summary, false);
-    CHECK(raw == "771-32258-772,47,43,23,0");
+    CHECK(raw == "771-32258-772,47,43,23,0,");
   }
 
   SECTION("preserve_grease=false strips GREASE from the version list but keeps legacy_version")
@@ -161,7 +161,7 @@ TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versi
     summary.point_formats      = {0x00};
 
     auto raw = ja3::build_raw_v2(summary, false);
-    CHECK(raw == "771-772-771,4865,43,29,0");
+    CHECK(raw == "771-772-771,4865,43,29,0,");
   }
 
   SECTION("preserve_grease=true preserves GREASE everywhere including the version list")
@@ -175,7 +175,7 @@ TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versi
     summary.point_formats      = {0x00};
 
     auto raw = ja3::build_raw_v2(summary, true);
-    CHECK(raw == "771-56026-772-771,2570-4865,2570-43,2570-29,0");
+    CHECK(raw == "771-56026-772-771,2570-4865,2570-43,2570-29,0,");
   }
 
   SECTION("All-GREASE supported_versions reduces to legacy_version in the leading field")
@@ -189,7 +189,7 @@ TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versi
     summary.point_formats      = {0x00};
 
     auto raw = ja3::build_raw_v2(summary, false);
-    CHECK(raw == "771,47,43,23,0");
+    CHECK(raw == "771,47,43,23,0,");
   }
 }
 
@@ -208,6 +208,85 @@ TEST_CASE("ja3::build_raw_v2 leaves the legacy ja3::build_raw unchanged")
   // legacy builder, which would break X-JA3-Sig interoperability with every
   // public JA3 dataset.
   CHECK(ja3::build_raw(summary.legacy_version, summary, false) == "771,4865,43,29,0");
+}
+
+TEST_CASE("ja3::build_raw_v2 appends the signature algorithms as a sixth field")
+{
+  // Values from a production Safari TLS 1.3 ClientHello (YTSATS-5002).
+  ja3::ClientHelloSummary summary;
+  summary.legacy_version     = 0x0303;
+  summary.supported_versions = {0x2A2A, 0x0304, 0x0303};
+  summary.ciphers            = {0x4A4A, 4866,  4867,  4865, 49196, 49195, 52393, 49200, 49199, 52392, 49162,
+                                49161,  49172, 49171, 157,  156,   53,    47,    49160, 49170, 10};
+  summary.extensions         = {0, 23, 65281, 10, 11, 16, 5, 13, 18, 51, 45, 43, 27};
+  summary.curves             = {0x5A5A, 4588, 29, 23, 24, 25};
+  summary.point_formats      = {0x00};
+  // 2053 (rsa_pss_rsae_sha384) is repeated on the wire and JA4 hashes it as it appears.
+  summary.signature_algorithms = {1027, 2052, 1025, 1283, 2053, 2053, 1281, 2054, 1537, 513};
+
+  SECTION("TLS 1.3 client with GREASE stripped")
+  {
+    CHECK(ja3::build_raw_v2(summary, false) ==
+          "771-772-771,4866-4867-4865-49196-49195-52393-49200-49199-52392-49162-49161-49172-49171-157-156-53-47-49160-49170-10,"
+          "0-23-65281-10-11-16-5-13-18-51-45-43-27,4588-29-23-24-25,0,1027-2052-1025-1283-2053-2053-1281-2054-1537-513");
+  }
+
+  SECTION("TLS 1.3 client with GREASE preserved")
+  {
+    CHECK(ja3::build_raw_v2(summary, true) ==
+          "771-10794-772-771,19018-4866-4867-4865-49196-49195-52393-49200-49199-52392-49162-49161-49172-49171-157-156-53-47-49160-"
+          "49170-10,0-23-65281-10-11-16-5-13-18-51-45-43-27,23130-4588-29-23-24-25,0,1027-2052-1025-1283-2053-2053-1281-2054-1537-"
+          "513");
+  }
+}
+
+TEST_CASE("ja3::build_raw_v2 signature algorithms field handling")
+{
+  ja3::ClientHelloSummary summary;
+  summary.legacy_version     = 0x0303;
+  summary.supported_versions = {0x0304};
+  summary.ciphers            = {0x1301};
+  summary.extensions         = {0x000D, 0x002B};
+  summary.curves             = {0x001D};
+  summary.point_formats      = {0x00};
+
+  SECTION("Duplicates are preserved in wire order")
+  {
+    summary.signature_algorithms = {0x0804, 0x0403, 0x0804};
+    CHECK(ja3::build_raw_v2(summary, false) == "771-772,4865,13-43,29,0,2052-1027-2052");
+  }
+
+  SECTION("A GREASE signature scheme is kept in place when preserving GREASE")
+  {
+    summary.signature_algorithms = {0x0403, 0x1A1A, 0x0804};
+    CHECK(ja3::build_raw_v2(summary, true) == "771-772,4865,13-43,29,0,1027-6682-2052");
+  }
+
+  SECTION("A GREASE signature scheme is dropped when stripping GREASE")
+  {
+    summary.signature_algorithms = {0x0403, 0x1A1A, 0x0804};
+    CHECK(ja3::build_raw_v2(summary, false) == "771-772,4865,13-43,29,0,1027-2052");
+  }
+
+  SECTION("An all-GREASE list leaves an empty sixth field when stripping GREASE")
+  {
+    summary.signature_algorithms = {0x1A1A};
+    CHECK(ja3::build_raw_v2(summary, false) == "771-772,4865,13-43,29,0,");
+  }
+
+  SECTION("No signature_algorithms extension leaves an empty sixth field")
+  {
+    summary.extensions = {0x002B};
+    CHECK(ja3::build_raw_v2(summary, false) == "771-772,4865,43,29,0,");
+    CHECK(ja3::build_raw_v2(summary, true) == "771-772,4865,43,29,0,");
+  }
+
+  SECTION("The v1 builder never emits the signature algorithms")
+  {
+    summary.signature_algorithms = {0x0403, 0x0804};
+    CHECK(ja3::build_raw(summary.legacy_version, summary, false) == "771,4865,13-43,29,0");
+    CHECK(ja3::build_raw(summary.legacy_version, summary, true) == "771,4865,13-43,29,0");
+  }
 }
 
 TEST_CASE("ja3::md5_hash_raw differs when only the version differs")

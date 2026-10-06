@@ -37,6 +37,7 @@ using ClientHelloSummaryCache = std::unordered_map<TSVConn, std::unique_ptr<ja3:
 
 constexpr unsigned int EXT_SUPPORTED_GROUPS{0x000A};
 constexpr unsigned int EXT_EC_POINT_FORMATS{0x000B};
+constexpr unsigned int EXT_SIGNATURE_ALGORITHMS{0x000D};
 constexpr unsigned int EXT_SUPPORTED_VERSIONS{0x002B};
 
 std::mutex              summary_cache_mutex;
@@ -98,6 +99,10 @@ ja3::build_client_hello_summary(TSClientHello ch)
 
   if (TS_SUCCESS == TSClientHelloExtensionGet(ch, EXT_EC_POINT_FORMATS, &buf, &buflen)) {
     parse_ec_point_formats(buf, buflen, summary.point_formats);
+  }
+
+  if (TS_SUCCESS == TSClientHelloExtensionGet(ch, EXT_SIGNATURE_ALGORITHMS, &buf, &buflen)) {
+    parse_signature_algorithms(buf, buflen, summary.signature_algorithms, summary.signature_algorithms_have_grease);
   }
 
   return summary;

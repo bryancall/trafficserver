@@ -147,6 +147,44 @@ parse_supported_groups(unsigned char const *buf, std::size_t buflen, std::vector
 }
 
 /**
+ * @brief Parse signature_algorithms values from an extension body.
+ *
+ * Wire format per RFC 8446 section 4.2.3: a two-byte length prefix followed
+ * by a list of two-byte SignatureScheme codepoints.  Wire order and
+ * duplicates are preserved because JA4 hashes the list as it appears, and
+ * GREASE values are preserved so wire-faithful consumers can render them.
+ *
+ * @param[in] buf Pointer to the extension body bytes.
+ * @param[in] buflen Number of bytes available in @p buf.
+ * @param[out] signature_algorithms Destination vector for parsed SignatureScheme values.
+ * @param[out] saw_grease Set to true when one or more parsed values are GREASE.
+ * @return None.
+ */
+inline void
+parse_signature_algorithms(unsigned char const *buf, std::size_t buflen, std::vector<std::uint16_t> &signature_algorithms,
+                           bool &saw_grease)
+{
+  if (buf == nullptr || buflen < 2) {
+    return;
+  }
+
+  std::size_t algorithms_len = (static_cast<std::size_t>(buf[0]) << 8) | buf[1];
+  if (buflen < algorithms_len + 2) {
+    algorithms_len = buflen - 2;
+  }
+  if ((algorithms_len % 2) != 0) {
+    --algorithms_len;
+  }
+
+  signature_algorithms.reserve(signature_algorithms.size() + (algorithms_len / 2));
+  for (std::size_t i = 0; i + 1 < algorithms_len; i += 2) {
+    std::uint16_t const algorithm  = (static_cast<std::uint16_t>(buf[2 + i]) << 8) | buf[2 + i + 1];
+    saw_grease                    |= ja3::is_grease(algorithm);
+    signature_algorithms.push_back(algorithm);
+  }
+}
+
+/**
  * @brief Parse ec_point_formats values from an extension body.
  *
  * @param[in] buf Pointer to the extension body bytes.

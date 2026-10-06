@@ -55,8 +55,9 @@ std::string build_raw(std::uint16_t tls_version, ClientHelloSummary const &summa
 /**
  * @brief Build the v2-flavored raw JA3 string from a parsed ClientHello summary.
  *
- * Identical to @ref build_raw except for the leading TLS version field,
- * which is rendered as a `-`-separated list:
+ * Identical to @ref build_raw except for the leading TLS version field and
+ * a trailing sixth field.  The leading field is rendered as a `-`-separated
+ * list:
  *   @c legacy_version[-sv_entry]*
  * with the @c supported_versions extension entries (extension @c 0x002B)
  * appended in wire order.  The list form is the v2.6-draft recomputability
@@ -66,10 +67,16 @@ std::string build_raw(std::uint16_t tls_version, ClientHelloSummary const &summa
  * integer leading field used by canonical JA3 cannot carry that information
  * and was the root cause of the @c j2:32258 production bug (YTSATS-4918).
  *
+ * The sixth field holds the @c signature_algorithms extension values
+ * (extension @c 0x000D) in wire order with duplicates preserved, so that
+ * JA4's c section can be recomputed from the raw string.  The field is
+ * empty, leaving a trailing comma, when the extension is absent:
+ *   @c versions,ciphers,extensions,curves,point_formats,signature_algorithms
+ *
  * @param[in] summary Parsed ClientHello data shared by JA3-derived methods.
  * @param[in] preserve_grease When false, GREASE values (RFC 8701) are
- *   stripped from the version list and from ciphers, extensions, and
- *   curves.  @c legacy_version is never GREASE per RFC 8446 section 4.1.2 and is
+ *   stripped from the version list and from ciphers, extensions, curves,
+ *   and signature algorithms.  @c legacy_version is never GREASE per RFC 8446 section 4.1.2 and is
  *   always emitted.  When true, GREASE values are preserved everywhere.
  * @return The v2-flavored raw JA3 string.
  */

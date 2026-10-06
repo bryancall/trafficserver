@@ -39,9 +39,9 @@ namespace
 
 // Render a list of u16 values as JA3's "-"-separated decimal field, with
 // optional GREASE filtering.  The body is identical for every JA3 field
-// (ciphers, extensions, curves, and the v2 version list); inlining it here
-// keeps build_raw and build_raw_v2 from re-implementing the same loop four
-// times each.
+// (ciphers, extensions, curves, and the v2 signature algorithms); inlining it
+// here keeps build_raw and build_raw_v2 from re-implementing the same loop for
+// each field.
 void
 append_dash_list(std::string &out, std::vector<std::uint16_t> const &values, bool preserve_grease)
 {
@@ -108,6 +108,12 @@ ja3::build_raw_v2(ClientHelloSummary const &summary, bool preserve_grease)
   }
   raw.push_back(',');
   append_ja3_body(raw, summary, preserve_grease);
+
+  // The signature algorithms trail the JA3 body so that fields 1-5 keep
+  // their positions.  The comma is emitted even when the extension is absent
+  // so that consumers can always split the string into six fields.
+  raw.push_back(',');
+  append_dash_list(raw, summary.signature_algorithms, preserve_grease);
   return raw;
 }
 
