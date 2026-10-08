@@ -9250,6 +9250,23 @@ TSClientHello::TSExtensionTypeList::end()
   return TSClientHello::TSExtensionTypeList::Iterator(&ite);
 }
 
+TSClientHello::TSExtensionTypeList::Iterator
+TSClientHello::TSRawExtensionTypeList::begin()
+{
+  ink_assert(_ch);
+  auto ite = static_cast<TLSSNISupport::ClientHello *>(_ch)->raw_begin();
+  // The temporal pointer is for the memcpy in the constructor. It's only used in the constructor.
+  return TSClientHello::TSExtensionTypeList::Iterator(&ite);
+}
+
+TSClientHello::TSExtensionTypeList::Iterator
+TSClientHello::TSRawExtensionTypeList::end()
+{
+  auto ite = static_cast<TLSSNISupport::ClientHello *>(_ch)->raw_end();
+  // The temporal pointer is for the memcpy in the constructor. It's only used in the constructor.
+  return TSClientHello::TSExtensionTypeList::Iterator(&ite);
+}
+
 TSClientHello::TSExtensionTypeList::Iterator &
 TSClientHello::TSExtensionTypeList::Iterator::operator++()
 {

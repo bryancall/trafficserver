@@ -1088,6 +1088,18 @@ public:
     void *_ch;
   };
 
+  class TSRawExtensionTypeList
+  {
+  public:
+    TSRawExtensionTypeList(void *ch) : _ch(ch) {}
+
+    TSExtensionTypeList::Iterator begin();
+    TSExtensionTypeList::Iterator end();
+
+  private:
+    void *_ch;
+  };
+
   TSClientHello(void *ch) : _client_hello(ch) {}
 
   ~TSClientHello() = default;
@@ -1112,6 +1124,14 @@ public:
   get_extension_types() const
   {
     return TSExtensionTypeList(_client_hello);
+  }
+
+  // Returns an iterable container of every extension type ID in the ClientHello, in wire order
+  // Unlike get_extension_types(), this includes GREASE values and types the TLS library does not recognize
+  TSRawExtensionTypeList
+  get_extension_types_raw() const
+  {
+    return TSRawExtensionTypeList(_client_hello);
   }
 
   // Internal accessor for API implementation

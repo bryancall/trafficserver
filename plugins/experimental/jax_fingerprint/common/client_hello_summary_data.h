@@ -54,8 +54,19 @@ struct ClientHelloSummary {
   std::uint16_t effective_tls_version = 0;
   /** Cipher suites exactly as sent in the ClientHello. */
   std::vector<std::uint16_t> ciphers;
-  /** Extension types exactly as sent in the ClientHello. */
+  /** Extension types as reported by the TLS library, in wire order.
+   *
+   * On OpenSSL this omits GREASE and every extension type OpenSSL does not
+   * recognize.  The v1-compatible methods (JA3, JA3_RAW, JA3_RAW_GREASE,
+   * JAWS) use this list so their output stays identical to ja3_fingerprint
+   * and to previously logged data. */
   std::vector<std::uint16_t> extensions;
+  /** Every extension type exactly as sent in the ClientHello, in wire order.
+   *
+   * Includes GREASE and extension types the TLS library does not recognize.
+   * The v2 methods (JA3_V2, JA3_RAW_V2, JA3_RAW_GREASE_V2, JAWSV2) and JA4
+   * use this list. */
+  std::vector<std::uint16_t> raw_extensions;
   /** Supported groups / curves from the supported_groups extension. */
   std::vector<std::uint16_t> curves;
   /** EC point formats from the ec_point_formats extension. */
@@ -74,8 +85,10 @@ struct ClientHelloSummary {
   std::vector<std::uint16_t> signature_algorithms;
   /** True when the cipher suite list contained one or more GREASE values. */
   bool ciphers_have_grease = false;
-  /** True when the extension list contained one or more GREASE values. */
+  /** True when @ref extensions contained one or more GREASE values. */
   bool extensions_have_grease = false;
+  /** True when @ref raw_extensions contained one or more GREASE values. */
+  bool raw_extensions_have_grease = false;
   /** True when the supported_groups list contained one or more GREASE values. */
   bool curves_have_grease = false;
   /** True when the supported_versions list contained one or more GREASE values. */

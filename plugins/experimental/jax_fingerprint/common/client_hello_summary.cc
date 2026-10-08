@@ -71,6 +71,11 @@ add_extensions(ja3::ClientHelloSummary &summary, TSClientHello ch)
     summary.extensions_have_grease |= ja3::is_grease(extension);
     summary.extensions.push_back(extension);
   }
+  for (auto ext_type : ch.get_extension_types_raw()) {
+    auto const extension                = static_cast<std::uint16_t>(ext_type);
+    summary.raw_extensions_have_grease |= ja3::is_grease(extension);
+    summary.raw_extensions.push_back(extension);
+  }
 }
 
 } // end anonymous namespace

@@ -62,11 +62,12 @@ append_dash_list(std::string &out, std::vector<std::uint16_t> const &values, boo
 }
 
 void
-append_ja3_body(std::string &raw, ja3::ClientHelloSummary const &summary, bool preserve_grease)
+append_ja3_body(std::string &raw, std::vector<std::uint16_t> const &extensions, ja3::ClientHelloSummary const &summary,
+                bool preserve_grease)
 {
   append_dash_list(raw, summary.ciphers, preserve_grease);
   raw.push_back(',');
-  append_dash_list(raw, summary.extensions, preserve_grease);
+  append_dash_list(raw, extensions, preserve_grease);
   raw.push_back(',');
   append_dash_list(raw, summary.curves, preserve_grease);
   raw.push_back(',');
@@ -79,13 +80,14 @@ append_ja3_body(std::string &raw, ja3::ClientHelloSummary const &summary, bool p
 } // anonymous namespace
 
 std::string
-ja3::build_raw(std::uint16_t tls_version, ClientHelloSummary const &summary, bool preserve_grease)
+ja3::build_raw(std::uint16_t tls_version, std::vector<std::uint16_t> const &extensions, ClientHelloSummary const &summary,
+               bool preserve_grease)
 {
   std::string raw;
   raw.reserve(256);
   raw.append(std::to_string(tls_version));
   raw.push_back(',');
-  append_ja3_body(raw, summary, preserve_grease);
+  append_ja3_body(raw, extensions, summary, preserve_grease);
   return raw;
 }
 
@@ -107,7 +109,7 @@ ja3::build_raw_v2(ClientHelloSummary const &summary, bool preserve_grease)
     raw.append(std::to_string(version));
   }
   raw.push_back(',');
-  append_ja3_body(raw, summary, preserve_grease);
+  append_ja3_body(raw, summary.raw_extensions, summary, preserve_grease);
 
   // The signature algorithms trail the JA3 body so that fields 1-5 keep
   // their positions.  The comma is emitted even when the extension is absent

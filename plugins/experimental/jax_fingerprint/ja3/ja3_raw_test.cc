@@ -54,20 +54,20 @@ TEST_CASE("ja3::build_raw uses the caller-supplied TLS version")
 
   SECTION("Passing legacy_version emits the legacy TLS version (v1 behavior)")
   {
-    auto raw = ja3::build_raw(summary.legacy_version, summary, false);
+    auto raw = ja3::build_raw(summary.legacy_version, summary.extensions, summary, false);
     CHECK(raw == "771,4865-4866,0-43,29-23,0");
   }
 
   SECTION("Passing effective_tls_version emits the negotiated TLS version (v2 behavior)")
   {
-    auto raw = ja3::build_raw(summary.effective_tls_version, summary, false);
+    auto raw = ja3::build_raw(summary.effective_tls_version, summary.extensions, summary, false);
     CHECK(raw == "772,4865-4866,0-43,29-23,0");
   }
 
   SECTION("Bodies are identical except for the version field")
   {
-    auto v1 = ja3::build_raw(summary.legacy_version, summary, false);
-    auto v2 = ja3::build_raw(summary.effective_tls_version, summary, false);
+    auto v1 = ja3::build_raw(summary.legacy_version, summary.extensions, summary, false);
+    auto v2 = ja3::build_raw(summary.effective_tls_version, summary.extensions, summary, false);
     CHECK(v1.substr(3) == v2.substr(3));
   }
 }
@@ -84,13 +84,13 @@ TEST_CASE("ja3::build_raw GREASE handling is independent of the TLS version sour
 
   SECTION("preserve_grease=false strips GREASE in v2 output")
   {
-    auto raw = ja3::build_raw(summary.effective_tls_version, summary, false);
+    auto raw = ja3::build_raw(summary.effective_tls_version, summary.extensions, summary, false);
     CHECK(raw == "772,4865,43,29,");
   }
 
   SECTION("preserve_grease=true preserves GREASE in v2 output")
   {
-    auto raw = ja3::build_raw(summary.effective_tls_version, summary, true);
+    auto raw = ja3::build_raw(summary.effective_tls_version, summary.extensions, summary, true);
     CHECK(raw == "772,2570-4865,2570-43,2570-29,");
   }
 }
@@ -113,7 +113,7 @@ TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versi
     summary.legacy_version     = 0x0303;
     summary.supported_versions = {0x0304, 0x0303};
     summary.ciphers            = {0x1301, 0x1302};
-    summary.extensions         = {0x0000, 0x002B};
+    summary.raw_extensions     = {0x0000, 0x002B};
     summary.curves             = {0x001D, 0x0017};
     summary.point_formats      = {0x00};
 
@@ -126,7 +126,7 @@ TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versi
     ja3::ClientHelloSummary summary;
     summary.legacy_version = 0x0303;
     summary.ciphers        = {0x002F};
-    summary.extensions     = {0x0000};
+    summary.raw_extensions = {0x0000};
     summary.curves         = {0x0017};
     summary.point_formats  = {0x00};
 
@@ -140,7 +140,7 @@ TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versi
     summary.legacy_version     = 0x0303;
     summary.supported_versions = {0x7E02, 0x0304};
     summary.ciphers            = {0x002F};
-    summary.extensions         = {0x002B};
+    summary.raw_extensions     = {0x002B};
     summary.curves             = {0x0017};
     summary.point_formats      = {0x00};
 
@@ -156,7 +156,7 @@ TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versi
     summary.legacy_version     = 0x0303;
     summary.supported_versions = {0xDADA, 0x0304, 0x0303};
     summary.ciphers            = {0x0A0A, 0x1301};
-    summary.extensions         = {0x0A0A, 0x002B};
+    summary.raw_extensions     = {0x0A0A, 0x002B};
     summary.curves             = {0x0A0A, 0x001D};
     summary.point_formats      = {0x00};
 
@@ -170,7 +170,7 @@ TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versi
     summary.legacy_version     = 0x0303;
     summary.supported_versions = {0xDADA, 0x0304, 0x0303};
     summary.ciphers            = {0x0A0A, 0x1301};
-    summary.extensions         = {0x0A0A, 0x002B};
+    summary.raw_extensions     = {0x0A0A, 0x002B};
     summary.curves             = {0x0A0A, 0x001D};
     summary.point_formats      = {0x00};
 
@@ -184,7 +184,7 @@ TEST_CASE("ja3::build_raw_v2 leading field is a list of legacy + supported_versi
     summary.legacy_version     = 0x0303;
     summary.supported_versions = {0xDADA, 0xEAEA};
     summary.ciphers            = {0x002F};
-    summary.extensions         = {0x002B};
+    summary.raw_extensions     = {0x002B};
     summary.curves             = {0x0017};
     summary.point_formats      = {0x00};
 
@@ -207,7 +207,7 @@ TEST_CASE("ja3::build_raw_v2 leaves the legacy ja3::build_raw unchanged")
   // every TLS 1.3 client.  Confirm v2 work didn't accidentally alter the
   // legacy builder, which would break X-JA3-Sig interoperability with every
   // public JA3 dataset.
-  CHECK(ja3::build_raw(summary.legacy_version, summary, false) == "771,4865,43,29,0");
+  CHECK(ja3::build_raw(summary.legacy_version, summary.extensions, summary, false) == "771,4865,43,29,0");
 }
 
 TEST_CASE("ja3::build_raw_v2 appends the signature algorithms as a sixth field")
@@ -218,7 +218,7 @@ TEST_CASE("ja3::build_raw_v2 appends the signature algorithms as a sixth field")
   summary.supported_versions = {0x2A2A, 0x0304, 0x0303};
   summary.ciphers            = {0x4A4A, 4866,  4867,  4865, 49196, 49195, 52393, 49200, 49199, 52392, 49162,
                                 49161,  49172, 49171, 157,  156,   53,    47,    49160, 49170, 10};
-  summary.extensions         = {0, 23, 65281, 10, 11, 16, 5, 13, 18, 51, 45, 43, 27};
+  summary.raw_extensions     = {0, 23, 65281, 10, 11, 16, 5, 13, 18, 51, 45, 43, 27};
   summary.curves             = {0x5A5A, 4588, 29, 23, 24, 25};
   summary.point_formats      = {0x00};
   // 2053 (rsa_pss_rsae_sha384) is repeated on the wire and JA4 hashes it as it appears.
@@ -246,7 +246,7 @@ TEST_CASE("ja3::build_raw_v2 signature algorithms field handling")
   summary.legacy_version     = 0x0303;
   summary.supported_versions = {0x0304};
   summary.ciphers            = {0x1301};
-  summary.extensions         = {0x000D, 0x002B};
+  summary.raw_extensions     = {0x000D, 0x002B};
   summary.curves             = {0x001D};
   summary.point_formats      = {0x00};
 
@@ -276,7 +276,7 @@ TEST_CASE("ja3::build_raw_v2 signature algorithms field handling")
 
   SECTION("No signature_algorithms extension leaves an empty sixth field")
   {
-    summary.extensions = {0x002B};
+    summary.raw_extensions = {0x002B};
     CHECK(ja3::build_raw_v2(summary, false) == "771-772,4865,43,29,0,");
     CHECK(ja3::build_raw_v2(summary, true) == "771-772,4865,43,29,0,");
   }
@@ -284,8 +284,8 @@ TEST_CASE("ja3::build_raw_v2 signature algorithms field handling")
   SECTION("The v1 builder never emits the signature algorithms")
   {
     summary.signature_algorithms = {0x0403, 0x0804};
-    CHECK(ja3::build_raw(summary.legacy_version, summary, false) == "771,4865,13-43,29,0");
-    CHECK(ja3::build_raw(summary.legacy_version, summary, true) == "771,4865,13-43,29,0");
+    CHECK(ja3::build_raw(summary.legacy_version, summary.raw_extensions, summary, false) == "771,4865,13-43,29,0");
+    CHECK(ja3::build_raw(summary.legacy_version, summary.raw_extensions, summary, true) == "771,4865,13-43,29,0");
   }
 }
 
@@ -299,8 +299,34 @@ TEST_CASE("ja3::md5_hash_raw differs when only the version differs")
   summary.curves                = {0x001D};
   summary.point_formats         = {0x00};
 
-  auto v1_raw = ja3::build_raw(summary.legacy_version, summary, false);
-  auto v2_raw = ja3::build_raw(summary.effective_tls_version, summary, false);
+  auto v1_raw = ja3::build_raw(summary.legacy_version, summary.extensions, summary, false);
+  auto v2_raw = ja3::build_raw(summary.effective_tls_version, summary.extensions, summary, false);
 
   CHECK(ja3::md5_hash_raw(v1_raw) != ja3::md5_hash_raw(v2_raw));
+}
+
+TEST_CASE("ja3 raw builders choose between the reported and raw extension lists")
+{
+  // OpenSSL reports only the extensions it recognizes, so the raw list adds
+  // the GREASE extensions and ALPS (17513) a Chrome ClientHello carries.
+  ja3::ClientHelloSummary summary;
+  summary.legacy_version     = 0x0303;
+  summary.supported_versions = {0x0304};
+  summary.ciphers            = {0x1301};
+  summary.extensions         = {0x0000, 0x002B};
+  summary.raw_extensions     = {0x2A2A, 0x0000, 0x002B, 0x4469, 0x9A9A};
+  summary.curves             = {0x001D};
+  summary.point_formats      = {0x00};
+
+  SECTION("The v1 builder is unaffected by the raw list")
+  {
+    CHECK(ja3::build_raw(summary.legacy_version, summary.extensions, summary, false) == "771,4865,0-43,29,0");
+    CHECK(ja3::build_raw(summary.legacy_version, summary.extensions, summary, true) == "771,4865,0-43,29,0");
+  }
+
+  SECTION("The v2 builder emits the raw list")
+  {
+    CHECK(ja3::build_raw_v2(summary, false) == "771-772,4865,0-43-17513,29,0,");
+    CHECK(ja3::build_raw_v2(summary, true) == "771-772,4865,10794-0-43-17513-39578,29,0,");
+  }
 }

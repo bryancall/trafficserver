@@ -107,6 +107,16 @@ TLS 1.3 clients per RFC 8446 §4.1.2) so that downstream consumers of those
 fingerprints are not impacted. New deployments that want version-aware
 fingerprints should use the ``_V2`` variants.
 
+The methods also differ in which ClientHello extensions they see. On
+OpenSSL builds, the TLS library only reports the extensions it recognizes,
+dropping GREASE values and unknown types such as ALPS (``17513``). The
+v1-compatible methods (``JA3``, ``JA3_RAW``, ``JA3_RAW_GREASE``, and
+``JAWS``) keep using that list so that their output stays identical to the
+:doc:`ja3_fingerprint.en` plugin and to previously logged data. ``JA4``,
+``JA3_V2``, ``JA3_RAW_V2``, ``JA3_RAW_GREASE_V2``, and ``JAWSV2`` use every
+extension as it appeared on the wire, which ``JA4`` requires to match other
+JA4 implementations. On BoringSSL builds, both lists are identical.
+
 .. option:: --mode <overwrite|keep|append>
 
 This option specifies what to do if requests from clients have the header names that are specified

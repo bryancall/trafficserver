@@ -35,7 +35,7 @@ void
 on_client_hello(JAxContext *ctx, TSVConn vconn, PluginConfig const &)
 {
   if (auto const *summary = ja3::get_or_create_client_hello_summary(vconn); summary != nullptr) {
-    std::string raw = ja3::build_raw(summary->legacy_version, *summary, false);
+    std::string raw = ja3::build_raw(summary->legacy_version, summary->extensions, *summary, false);
     Dbg(dbg_ctl, "Hashing %s", raw.c_str());
     ctx->set_fingerprint(ja3::md5_hash_raw(raw));
   }

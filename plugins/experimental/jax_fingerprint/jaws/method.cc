@@ -39,7 +39,7 @@ namespace
 static std::string
 get_fingerprint(ja3::ClientHelloSummary const &summary)
 {
-  std::string ja3_raw = ja3::build_raw(summary.legacy_version, summary, false);
+  std::string ja3_raw = ja3::build_raw(summary.legacy_version, summary.extensions, summary, false);
   Dbg(dbg_ctl, "JAWS raw JA3: %s", ja3_raw.c_str());
   return JAWS::score(ja3_raw);
 }

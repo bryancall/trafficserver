@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ja3
 {
@@ -43,14 +44,21 @@ namespace ja3
  * extension per RFC 8446).  Use @ref build_raw_v2 for the list-form raw v2
  * leading field.
  *
+ * The extension list is likewise supplied by the caller: the v1-compatible
+ * methods pass @c summary.extensions, the list as reported by the TLS
+ * library, so their output stays identical to ja3_fingerprint, while JA3_V2
+ * passes @c summary.raw_extensions.
+ *
  * @param[in] tls_version TLS version to emit as the first JA3 field.
+ * @param[in] extensions Extension types to emit as the third JA3 field.
  * @param[in] summary Parsed ClientHello data shared by JA3-derived methods.
  * @param[in] preserve_grease When false, GREASE values (RFC 8701) are
  *   stripped from ciphers, extensions, and curves (standard JA3 behavior).
  *   When true, GREASE values are preserved in the output.
  * @return The raw JA3 string.
  */
-std::string build_raw(std::uint16_t tls_version, ClientHelloSummary const &summary, bool preserve_grease);
+std::string build_raw(std::uint16_t tls_version, std::vector<std::uint16_t> const &extensions, ClientHelloSummary const &summary,
+                      bool preserve_grease);
 
 /**
  * @brief Build the v2-flavored raw JA3 string from a parsed ClientHello summary.
@@ -66,6 +74,10 @@ std::string build_raw(std::uint16_t tls_version, ClientHelloSummary const &summa
  * @c version_part bitfield exactly as the producer emitted it.  The single-
  * integer leading field used by canonical JA3 cannot carry that information
  * and was the root cause of the @c j2:32258 production bug (YTSATS-4918).
+ *
+ * The extension field holds @c summary.raw_extensions, every extension type
+ * on the wire, including GREASE and types the TLS library does not
+ * recognize.
  *
  * The sixth field holds the @c signature_algorithms extension values
  * (extension @c 0x000D) in wire order with duplicates preserved, so that

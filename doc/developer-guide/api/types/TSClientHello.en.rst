@@ -34,6 +34,10 @@ Synopsis
 
    A type alias for an iterable container of extension type IDs.
 
+.. type:: TSClientHello::TSRawExtensionTypeList
+
+   An iterable container of every extension type ID in the ClientHello, in wire order.
+
 
 Description
 ===========
@@ -75,6 +79,18 @@ The following methods are available to access ClientHello data:
    This method abstracts the differences between BoringSSL (which uses an extensions
    buffer) and OpenSSL (which uses an extension_ids array), providing a consistent
    interface regardless of the SSL library in use.
+
+   On OpenSSL, this list only contains the extensions that OpenSSL recognizes.
+   GREASE values and other unrecognized extension types are omitted. Use
+   :func:`get_extension_types_raw()` for the complete list.
+
+.. function:: TSClientHello::TSRawExtensionTypeList get_extension_types_raw() const
+
+   Returns an iterable container of every extension type ID in the ClientHello,
+   in the order the client sent them. Unlike :func:`get_extension_types()`, this
+   includes GREASE values and extension types the SSL library does not
+   recognize. On OpenSSL, the list is read from the raw ClientHello message. On
+   BoringSSL, it is identical to :func:`get_extension_types()`.
 
 .. function:: void* _get_internal() const
 
