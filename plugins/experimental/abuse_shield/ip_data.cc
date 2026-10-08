@@ -139,11 +139,11 @@ RuleBuckets::has_debt() const
   return std::any_of(buckets_.begin(), buckets_.end(), [](auto const &item) { return item.second->tokens() < 0; });
 }
 
-void
+size_t
 RuleBuckets::prune(const std::unordered_set<std::string> &active_rules)
 {
   std::lock_guard lock(mutex_);
-  std::erase_if(buckets_, [&active_rules](auto const &item) { return !active_rules.contains(item.first); });
+  return std::erase_if(buckets_, [&active_rules](auto const &item) { return !active_rules.contains(item.first); });
 }
 
 } // namespace abuse_shield
