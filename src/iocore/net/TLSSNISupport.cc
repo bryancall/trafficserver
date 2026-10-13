@@ -22,6 +22,7 @@
  */
 #include "iocore/net/SSLSNIConfig.h"
 #include "iocore/net/TLSSNISupport.h"
+#include "SSLStats.h"
 #include "tscore/ink_assert.h"
 #include "tscore/ink_config.h"
 #include "tscore/ink_inet.h"
@@ -146,6 +147,7 @@ TLSSNISupport::on_client_hello_message(const uint8_t *msg, size_t len)
 {
   _has_raw_extension_types = parse_client_hello_extension_types(msg, len, _raw_extension_types);
   if (!_has_raw_extension_types) {
+    Metrics::Counter::increment(ssl_rsb.client_hello_raw_parse_failure);
     Dbg(dbg_ctl_ssl_sni, "Could not parse the extensions of the raw ClientHello");
   }
 }
@@ -195,7 +197,13 @@ TLSSNISupport::parse_client_hello_extension_types(const uint8_t *msg, size_t msg
 
   // legacy_version(2) random(32) session_id<0..32> cipher_suites<2..2^16-2> compression_methods<1..2^8-1>
   size_t len = 0;
-  if (!skip(2 + 32) || !read_u8(len) || !skip(len) || !read_u16(len) || !skip(len) || !read_u8(len) || !skip(len)) {
+  if (!skip(2 + 32) || !read_u8(len) || len > 32 || !skip(len)) {
+    return false;
+  }
+  if (!read_u16(len) || len < 2 || len % 2 != 0 || !skip(len)) {
+    return false;
+  }
+  if (!read_u8(len) || len < 1 || !skip(len)) {
     return false;
   }
 
@@ -257,6 +265,9 @@ TLSSNISupport::_clear()
 {
   hints_from_sni = {};
   _sni_server_name.reset();
+  // Release the buffer: SSLNetVConnection is recycled without running its destructor.
+  std::vector<int>().swap(_raw_extension_types);
+  _has_raw_extension_types = false;
 }
 
 const char *
@@ -333,6 +344,9 @@ TLSSNISupport::ClientHello::begin()
 {
   ink_assert(_chc);
 #if HAVE_SSL_CTX_SET_CLIENT_HELLO_CB
+  if (auto snis = TLSSNISupport::getInstance(_chc); snis && snis->_has_raw_extension_types) {
+    return ExtensionIdIterator(snis->_raw_extension_types.data(), snis->_raw_extension_types.size(), 0);
+  }
   if (_ext_ids == nullptr) {
     SSL_client_hello_get1_extensions_present(_chc, &_ext_ids, &_ext_len);
   }
@@ -347,6 +361,10 @@ TLSSNISupport::ClientHello::end()
 {
   ink_assert(_chc);
 #if HAVE_SSL_CTX_SET_CLIENT_HELLO_CB
+  if (auto snis = TLSSNISupport::getInstance(_chc); snis && snis->_has_raw_extension_types) {
+    auto const n = snis->_raw_extension_types.size();
+    return ExtensionIdIterator(snis->_raw_extension_types.data(), n, n);
+  }
   if (_ext_ids == nullptr) {
     SSL_client_hello_get1_extensions_present(_chc, &_ext_ids, &_ext_len);
   }
@@ -354,31 +372,6 @@ TLSSNISupport::ClientHello::end()
 #elif HAVE_SSL_CTX_SET_SELECT_CERTIFICATE_CB
   return ExtensionIdIterator(_chc->extensions, _chc->extensions_len, _chc->extensions_len);
 #endif
-}
-
-TLSSNISupport::ClientHello::ExtensionIdIterator
-TLSSNISupport::ClientHello::raw_begin()
-{
-  ink_assert(_chc);
-#if HAVE_SSL_CTX_SET_CLIENT_HELLO_CB
-  if (auto snis = TLSSNISupport::getInstance(_chc); snis && snis->_has_raw_extension_types) {
-    return ExtensionIdIterator(snis->_raw_extension_types.data(), snis->_raw_extension_types.size(), 0);
-  }
-#endif
-  return begin();
-}
-
-TLSSNISupport::ClientHello::ExtensionIdIterator
-TLSSNISupport::ClientHello::raw_end()
-{
-  ink_assert(_chc);
-#if HAVE_SSL_CTX_SET_CLIENT_HELLO_CB
-  if (auto snis = TLSSNISupport::getInstance(_chc); snis && snis->_has_raw_extension_types) {
-    auto const n = snis->_raw_extension_types.size();
-    return ExtensionIdIterator(snis->_raw_extension_types.data(), n, n);
-  }
-#endif
-  return end();
 }
 
 TLSSNISupport::ClientHello::~ClientHello()

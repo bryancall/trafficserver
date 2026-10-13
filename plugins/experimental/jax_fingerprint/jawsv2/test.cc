@@ -25,6 +25,7 @@
  */
 
 #include "jawsv2.h"
+#include "common/client_hello_parsing.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -63,6 +64,15 @@ TEST_CASE("JAWS v2 GREASE detection")
     CHECK_FALSE(jawsv2::is_grease(0xC02F));
     CHECK_FALSE(jawsv2::is_grease(0xFFFF));
     CHECK_FALSE(jawsv2::is_grease(0x0A0B));
+  }
+
+  SECTION("Values matching the 0x?A?A mask with differing high nibbles are not flagged.")
+  {
+    CHECK_FALSE(jawsv2::is_grease(0x1A2A));
+    CHECK_FALSE(jawsv2::is_grease(0x0AFA));
+    CHECK_FALSE(ja3::is_grease(0x1A2A));
+    CHECK_FALSE(ja3::is_grease(0x0AFA));
+    CHECK(ja3::is_grease(0x1A1A));
   }
 }
 

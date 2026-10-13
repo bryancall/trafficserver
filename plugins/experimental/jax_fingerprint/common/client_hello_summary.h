@@ -33,10 +33,11 @@ namespace ja3
 /**
  * @brief Build a parsed ClientHello summary from ATS TLS handshake data.
  *
+ * @param[in] vconn The ATS virtual connection owning the ClientHello.
  * @param[in] ch The ATS ClientHello object to summarize.
  * @return The parsed ClientHello summary.
  */
-ClientHelloSummary build_client_hello_summary(TSClientHello ch);
+ClientHelloSummary build_client_hello_summary(TSVConn vconn, TSClientHello ch);
 
 /**
  * @brief Get or create a cached ClientHello summary for a vconn.

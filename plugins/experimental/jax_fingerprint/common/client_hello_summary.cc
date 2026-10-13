@@ -25,6 +25,8 @@
 
 #include <plugin.h>
 
+#include <openssl/ssl.h>
+
 #include <cstddef>
 #include <memory>
 #include <mutex>
@@ -64,31 +66,53 @@ add_ciphers(ja3::ClientHelloSummary &summary, TSClientHello ch)
 }
 
 void
-add_extensions(ja3::ClientHelloSummary &summary, TSClientHello ch)
+add_extension(std::vector<std::uint16_t> &extensions, bool &have_grease, int ext_type)
+{
+  auto const extension  = static_cast<std::uint16_t>(ext_type);
+  have_grease          |= ja3::is_grease(extension);
+  extensions.push_back(extension);
+}
+
+void
+add_extensions(ja3::ClientHelloSummary &summary, TSVConn vconn, TSClientHello ch)
 {
   for (auto ext_type : ch.get_extension_types()) {
-    auto const extension            = static_cast<std::uint16_t>(ext_type);
-    summary.extensions_have_grease |= ja3::is_grease(extension);
-    summary.extensions.push_back(extension);
+    add_extension(summary.raw_extensions, summary.raw_extensions_have_grease, ext_type);
   }
-  for (auto ext_type : ch.get_extension_types_raw()) {
-    auto const extension                = static_cast<std::uint16_t>(ext_type);
-    summary.raw_extensions_have_grease |= ja3::is_grease(extension);
-    summary.raw_extensions.push_back(extension);
+
+#ifdef OPENSSL_IS_BORINGSSL
+  (void)vconn;
+  summary.extensions             = summary.raw_extensions;
+  summary.extensions_have_grease = summary.raw_extensions_have_grease;
+#else
+  // TSClientHello lists every extension on the wire. The v1-compatible
+  // methods instead keep OpenSSL's own list, which omits GREASE and the
+  // extensions OpenSSL does not recognize, so that their output stays
+  // identical to ja3_fingerprint and to previously logged data.
+  auto  *ssl = reinterpret_cast<SSL *>(TSVConnSslConnectionGet(vconn));
+  int   *ids = nullptr;
+  size_t len = 0;
+
+  if (ssl != nullptr && SSL_client_hello_get1_extensions_present(ssl, &ids, &len) == 1) {
+    for (size_t i = 0; i < len; ++i) {
+      add_extension(summary.extensions, summary.extensions_have_grease, ids[i]);
+    }
+    OPENSSL_free(ids);
   }
+#endif
 }
 
 } // end anonymous namespace
 
 ja3::ClientHelloSummary
-ja3::build_client_hello_summary(TSClientHello ch)
+ja3::build_client_hello_summary(TSVConn vconn, TSClientHello ch)
 {
   ClientHelloSummary summary;
   summary.legacy_version        = ch.get_version();
   summary.effective_tls_version = summary.legacy_version;
 
   add_ciphers(summary, ch);
-  add_extensions(summary, ch);
+  add_extensions(summary, vconn, ch);
 
   unsigned char const *buf{};
   std::size_t          buflen{};
@@ -129,7 +153,7 @@ ja3::get_or_create_client_hello_summary(TSVConn vconn)
     return nullptr;
   }
 
-  auto  summary = std::make_unique<ClientHelloSummary>(build_client_hello_summary(ch));
+  auto  summary = std::make_unique<ClientHelloSummary>(build_client_hello_summary(vconn, ch));
   auto *result  = summary.get();
 
   std::lock_guard<std::mutex> lock(summary_cache_mutex);

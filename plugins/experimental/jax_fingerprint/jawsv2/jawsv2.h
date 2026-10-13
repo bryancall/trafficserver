@@ -340,7 +340,8 @@ inline constexpr std::array<uint8_t, 4> POINT_FORMAT_ANCHORS_V2 = {
 /**
  * @brief Check whether a 16-bit value is a GREASE value per RFC 8701.
  *
- * GREASE values follow the pattern @c 0x?A?A where @c ? is any hex digit.
+ * The 16 GREASE values are @c 0x?A?A where both @c ? are the same hex
+ * digit, such as @c 0x1A1A.
  *
  * @param[in] value The 16-bit value to check.
  * @return True if @p value is a GREASE value, false otherwise.
@@ -348,7 +349,7 @@ inline constexpr std::array<uint8_t, 4> POINT_FORMAT_ANCHORS_V2 = {
 inline constexpr bool
 is_grease(uint16_t value)
 {
-  return (value & 0x0F0F) == 0x0A0A;
+  return (value & 0x0F0F) == 0x0A0A && (value >> 8) == (value & 0xFF);
 }
 
 /**

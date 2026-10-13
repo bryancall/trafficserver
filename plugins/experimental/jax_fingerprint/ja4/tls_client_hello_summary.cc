@@ -88,7 +88,7 @@ TLSClientHelloSummary::TLSClientHelloSummary(ja4::Datasource::Protocol protocol,
 
   // Extensions
   auto count = 0;
-  for (auto &&type : this->_ch.get_extension_types_raw()) {
+  for (auto &&type : this->_ch.get_extension_types()) {
     (void)type;
     ++count;
   }
@@ -100,7 +100,7 @@ TLSClientHelloSummary::TLSClientHelloSummary(ja4::Datasource::Protocol protocol,
     this->_slow_extension_storage = std::make_unique<uint16_t[]>(count);
     this->_extensions             = this->_slow_extension_storage.get();
   }
-  for (auto &&type : this->_ch.get_extension_types_raw()) {
+  for (auto &&type : this->_ch.get_extension_types()) {
     if (type == EXT_SNI) {
       this->_has_SNI = true;
       continue;

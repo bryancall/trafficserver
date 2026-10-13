@@ -73,20 +73,18 @@ public:
       size_t _offset  = 0;
     };
 
-    uint16_t            getVersion();
-    std::string_view    getCipherSuites();
-    ExtensionIdIterator begin();
-    ExtensionIdIterator end();
-
+    uint16_t         getVersion();
+    std::string_view getCipherSuites();
     /** Iterate every extension type in the ClientHello in wire order.
      *
-     * Unlike begin() and end(), this includes GREASE values and extension
-     * types the TLS library does not recognize. OpenSSL omits those from its
-     * parsed ClientHello, so on OpenSSL this walks the extension types
-     * recorded from the raw ClientHello message.
+     * This includes GREASE values and extension types the TLS library does
+     * not recognize. OpenSSL omits those from its parsed ClientHello, so on
+     * OpenSSL this walks the extension types recorded from the raw
+     * ClientHello message, falling back to OpenSSL's parsed list if the raw
+     * message could not be parsed.
      */
-    ExtensionIdIterator raw_begin();
-    ExtensionIdIterator raw_end();
+    ExtensionIdIterator begin();
+    ExtensionIdIterator end();
 
     /**
      * @return 1 if successful

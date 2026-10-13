@@ -34,12 +34,12 @@ namespace ja3
  * @brief Check whether a 16-bit TLS value is a GREASE value.
  *
  * @param[in] value The 16-bit TLS value to inspect.
- * @return True when @p value matches the RFC 8701 GREASE pattern.
+ * @return True when @p value is one of the 16 RFC 8701 GREASE values.
  */
 constexpr bool
 is_grease(std::uint16_t value)
 {
-  return (value & 0x0F0F) == 0x0A0A;
+  return (value & 0x0F0F) == 0x0A0A && (value >> 8) == (value & 0xFF);
 }
 
 /**
