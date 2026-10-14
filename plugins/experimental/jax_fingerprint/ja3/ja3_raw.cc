@@ -61,6 +61,30 @@ append_dash_list(std::string &out, std::vector<std::uint16_t> const &values, boo
   }
 }
 
+// Render ALPN protocol IDs as "-"-separated lowercase hex of their bytes.  The
+// IDs are arbitrary bytes and commonly contain "-", ",", or "/", so they cannot
+// be emitted as text without breaking the field structure.
+void
+append_alpn_list(std::string &out, std::vector<std::string> const &protocols, bool preserve_grease)
+{
+  constexpr char hex_digits[] = "0123456789abcdef";
+
+  bool first = true;
+  for (auto const &protocol : protocols) {
+    if (!preserve_grease && ja3::is_grease_alpn(protocol)) {
+      continue;
+    }
+    if (!first) {
+      out.push_back('-');
+    }
+    first = false;
+    for (unsigned char const byte : protocol) {
+      out.push_back(hex_digits[byte >> 4]);
+      out.push_back(hex_digits[byte & 0x0F]);
+    }
+  }
+}
+
 void
 append_ja3_body(std::string &raw, std::vector<std::uint16_t> const &extensions, ja3::ClientHelloSummary const &summary,
                 bool preserve_grease)
@@ -111,11 +135,14 @@ ja3::build_raw_v2(ClientHelloSummary const &summary, bool preserve_grease)
   raw.push_back(',');
   append_ja3_body(raw, summary.raw_extensions, summary, preserve_grease);
 
-  // The signature algorithms trail the JA3 body so that fields 1-5 keep
-  // their positions.  The comma is emitted even when the extension is absent
-  // so that consumers can always split the string into six fields.
+  // The signature algorithms and ALPN protocol IDs trail the JA3 body so that
+  // fields 1-5 keep their positions.  Each comma is emitted even when its
+  // extension is absent so that consumers can always split the string into
+  // seven fields.
   raw.push_back(',');
   append_dash_list(raw, summary.signature_algorithms, preserve_grease);
+  raw.push_back(',');
+  append_alpn_list(raw, summary.alpn_protocols, preserve_grease);
   return raw;
 }
 

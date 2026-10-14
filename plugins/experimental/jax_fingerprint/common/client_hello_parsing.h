@@ -25,6 +25,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 namespace ja3
@@ -40,6 +41,20 @@ constexpr bool
 is_grease(std::uint16_t value)
 {
   return (value & 0x0F0F) == 0x0A0A && (value >> 8) == (value & 0xFF);
+}
+
+/**
+ * @brief Check whether an ALPN protocol ID is a GREASE value.
+ *
+ * @param[in] protocol The ALPN protocol ID bytes.
+ * @return True when @p protocol is two bytes long and those bytes form one
+ *   of the 16 RFC 8701 GREASE values.
+ */
+constexpr bool
+is_grease_alpn(std::string_view protocol)
+{
+  return protocol.size() == 2 && is_grease((static_cast<std::uint16_t>(static_cast<unsigned char>(protocol[0])) << 8) |
+                                           static_cast<unsigned char>(protocol[1]));
 }
 
 /**
@@ -181,6 +196,43 @@ parse_signature_algorithms(unsigned char const *buf, std::size_t buflen, std::ve
     std::uint16_t const algorithm  = (static_cast<std::uint16_t>(buf[2 + i]) << 8) | buf[2 + i + 1];
     saw_grease                    |= ja3::is_grease(algorithm);
     signature_algorithms.push_back(algorithm);
+  }
+}
+
+/**
+ * @brief Parse protocol IDs from an application_layer_protocol_negotiation extension body.
+ *
+ * Wire format per RFC 7301 section 3.1: a two-byte length prefix followed by
+ * a ProtocolNameList of one-byte-length-prefixed protocol IDs.  Wire order,
+ * duplicates, and GREASE IDs are preserved.  Parsing stops at the first
+ * zero-length or truncated ID, keeping the IDs parsed before it.
+ *
+ * @param[in] buf Pointer to the extension body bytes.
+ * @param[in] buflen Number of bytes available in @p buf.
+ * @param[out] protocols Destination vector for the parsed protocol IDs, which
+ *   view into @p buf.
+ * @return None.
+ */
+inline void
+parse_alpn(unsigned char const *buf, std::size_t buflen, std::vector<std::string_view> &protocols)
+{
+  if (buf == nullptr || buflen < 2) {
+    return;
+  }
+
+  std::size_t list_len = (static_cast<std::size_t>(buf[0]) << 8) | buf[1];
+  if (buflen < list_len + 2) {
+    list_len = buflen - 2;
+  }
+
+  std::size_t const end = list_len + 2;
+  for (std::size_t i = 2; i < end;) {
+    std::size_t const protocol_len = buf[i];
+    if (protocol_len == 0 || protocol_len > end - i - 1) {
+      break;
+    }
+    protocols.emplace_back(reinterpret_cast<char const *>(&buf[i + 1]), protocol_len);
+    i += protocol_len + 1;
   }
 }
 

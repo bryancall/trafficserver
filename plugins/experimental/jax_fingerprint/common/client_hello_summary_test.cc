@@ -26,6 +26,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 TEST_CASE("supported_versions parsing")
@@ -215,6 +216,81 @@ TEST_CASE("signature_algorithms parsing")
 
     CHECK(algorithms.empty());
   }
+}
+
+TEST_CASE("ALPN parsing")
+{
+  SECTION("Preserves wire order and duplicates")
+  {
+    unsigned char const           buf[]{0x00, 0x0F, 0x02, 'h', '2', 0x08, 'h', 't', 't', 'p', '/', '1', '.', '1', 0x02, 'h', '2'};
+    std::vector<std::string_view> protocols;
+
+    ja3::parse_alpn(buf, sizeof(buf), protocols);
+
+    CHECK(std::vector<std::string_view>{"h2", "http/1.1", "h2"} == protocols);
+  }
+
+  SECTION("Preserves GREASE protocol IDs")
+  {
+    unsigned char const           buf[]{0x00, 0x06, 0x02, 0x3A, 0x3A, 0x02, 'h', '2'};
+    std::vector<std::string_view> protocols;
+
+    ja3::parse_alpn(buf, sizeof(buf), protocols);
+
+    REQUIRE(protocols.size() == 2);
+    CHECK(ja3::is_grease_alpn(protocols[0]));
+    CHECK(protocols[1] == "h2");
+  }
+
+  SECTION("Honors the declared list length")
+  {
+    unsigned char const           buf[]{0x00, 0x03, 0x02, 'h', '2', 0x02, 'h', '3'};
+    std::vector<std::string_view> protocols;
+
+    ja3::parse_alpn(buf, sizeof(buf), protocols);
+
+    CHECK(std::vector<std::string_view>{"h2"} == protocols);
+  }
+
+  SECTION("Stops at a protocol ID that overruns the list")
+  {
+    unsigned char const           buf[]{0x00, 0x07, 0x02, 'h', '2', 0x05, 'h', '3', '-'};
+    std::vector<std::string_view> protocols;
+
+    ja3::parse_alpn(buf, sizeof(buf), protocols);
+
+    CHECK(std::vector<std::string_view>{"h2"} == protocols);
+  }
+
+  SECTION("Stops at a zero-length protocol ID")
+  {
+    unsigned char const           buf[]{0x00, 0x06, 0x02, 'h', '2', 0x00, 0x01, 'x'};
+    std::vector<std::string_view> protocols;
+
+    ja3::parse_alpn(buf, sizeof(buf), protocols);
+
+    CHECK(std::vector<std::string_view>{"h2"} == protocols);
+  }
+
+  SECTION("A body too short for the length prefix produces no values")
+  {
+    unsigned char const           buf[]{0x00};
+    std::vector<std::string_view> protocols;
+
+    ja3::parse_alpn(buf, sizeof(buf), protocols);
+
+    CHECK(protocols.empty());
+  }
+}
+
+TEST_CASE("ALPN GREASE detection")
+{
+  CHECK(ja3::is_grease_alpn(std::string_view{"\x0A\x0A", 2}));
+  CHECK(ja3::is_grease_alpn(std::string_view{"\xFA\xFA", 2}));
+  CHECK_FALSE(ja3::is_grease_alpn(std::string_view{"\x0A\x1A", 2}));
+  CHECK_FALSE(ja3::is_grease_alpn("h2"));
+  CHECK_FALSE(ja3::is_grease_alpn(std::string_view{"\x0A\x0A\x0A", 3}));
+  CHECK_FALSE(ja3::is_grease_alpn(""));
 }
 
 TEST_CASE("ec_point_formats parsing")

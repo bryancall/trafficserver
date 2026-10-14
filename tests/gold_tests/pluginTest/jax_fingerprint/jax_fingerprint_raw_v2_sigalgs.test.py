@@ -51,13 +51,14 @@ ts.Disk.records_config.update(
 ts.Disk.plugin_config.AddLines(
     [f'jax_fingerprint.so --standalone --method {method} --log-filename {method.lower()}' for method in METHODS])
 
-# The raw v2 string has six comma-separated fields; the sixth holds the
-# signature algorithms. One line is logged per connection, in order.
+# The raw v2 string has seven comma-separated fields; the sixth holds the
+# signature algorithms. openssl s_client sends no ALPN extension here, so the
+# seventh is empty. One line is logged per connection, in order.
 logs = []
 for method in METHODS:
     log = ts.Disk.File(os.path.join(ts.Variables.LOGDIR, f'{method.lower()}.log'), id=method.lower())
     log.Content += Testers.ContainsExpression(
-        r'[^\n]*'.join(rf'{method}: [0-9-]+(,[0-9-]*){{4}},{code_points}\n' for _, code_points in SIGALGS),
+        r'[^\n]*'.join(rf'{method}: [0-9-]+(,[0-9-]*){{4}},{code_points},\n' for _, code_points in SIGALGS),
         f'Verify each {method} string ends with the signature algorithms in wire order.',
         reflags=re.MULTILINE)
     logs.append((method, log))

@@ -30,7 +30,9 @@
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace
 {
@@ -40,6 +42,7 @@ using ClientHelloSummaryCache = std::unordered_map<TSVConn, std::unique_ptr<ja3:
 constexpr unsigned int EXT_SUPPORTED_GROUPS{0x000A};
 constexpr unsigned int EXT_EC_POINT_FORMATS{0x000B};
 constexpr unsigned int EXT_SIGNATURE_ALGORITHMS{0x000D};
+constexpr unsigned int EXT_ALPN{0x0010};
 constexpr unsigned int EXT_SUPPORTED_VERSIONS{0x002B};
 
 std::mutex              summary_cache_mutex;
@@ -132,6 +135,13 @@ ja3::build_client_hello_summary(TSVConn vconn, TSClientHello ch)
 
   if (TS_SUCCESS == TSClientHelloExtensionGet(ch, EXT_SIGNATURE_ALGORITHMS, &buf, &buflen)) {
     parse_signature_algorithms(buf, buflen, summary.signature_algorithms, summary.signature_algorithms_have_grease);
+  }
+
+  if (TS_SUCCESS == TSClientHelloExtensionGet(ch, EXT_ALPN, &buf, &buflen)) {
+    std::vector<std::string_view> protocols;
+
+    parse_alpn(buf, buflen, protocols);
+    summary.alpn_protocols.assign(protocols.begin(), protocols.end());
   }
 
   return summary;

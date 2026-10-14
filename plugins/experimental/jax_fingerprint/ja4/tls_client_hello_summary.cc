@@ -26,10 +26,13 @@
 #include "ja4.h"
 
 #include "tls_client_hello_summary.h"
+#include "common/client_hello_parsing.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <openssl/sha.h>
+#include <string_view>
+#include <vector>
 
 namespace
 {
@@ -123,21 +126,14 @@ TLSClientHelloSummary::get_first_alpn()
   unsigned char const *buf{};
   std::size_t          buflen{};
 
-  if (TS_SUCCESS == TSClientHelloExtensionGet(this->_ch, EXT_ALPN, &buf, &buflen)) {
-    // The first two bytes are a 16bit encoding of the total length.
-    if (buflen < 4) {
-      return {};
-    }
-
-    unsigned char first_ALPN_length = buf[2];
-    if (first_ALPN_length == 0 || first_ALPN_length > (buflen - 3)) {
-      return {};
-    }
-
-    return {reinterpret_cast<const char *>(&(buf[3])), first_ALPN_length};
-  } else {
+  if (TS_SUCCESS != TSClientHelloExtensionGet(this->_ch, EXT_ALPN, &buf, &buflen)) {
     return {};
   }
+
+  std::vector<std::string_view> protocols;
+
+  ja3::parse_alpn(buf, buflen, protocols);
+  return protocols.empty() ? std::string_view{} : protocols.front();
 }
 
 void

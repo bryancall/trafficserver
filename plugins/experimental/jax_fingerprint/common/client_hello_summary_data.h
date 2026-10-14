@@ -29,6 +29,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace ja3
@@ -83,6 +84,11 @@ struct ClientHelloSummary {
    * Wire order, duplicates, and GREASE values are preserved.  Empty when
    * the extension was absent. */
   std::vector<std::uint16_t> signature_algorithms;
+  /** Protocol IDs from the application_layer_protocol_negotiation extension.
+   *
+   * Wire order, duplicates, and GREASE IDs are preserved.  Empty when the
+   * extension was absent. */
+  std::vector<std::string> alpn_protocols;
   /** True when the cipher suite list contained one or more GREASE values. */
   bool ciphers_have_grease = false;
   /** True when @ref extensions contained one or more GREASE values. */

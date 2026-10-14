@@ -85,8 +85,12 @@ methods are:
        ``supported_versions`` extension values, GREASE stripped. A sixth
        field follows the EC point formats: the ``signature_algorithms``
        extension values in wire order with duplicates preserved, so the JA4
-       ``c`` section can be recomputed from the raw string. The field is
-       empty, leaving a trailing comma, when the extension is absent.
+       ``c`` section can be recomputed from the raw string. A seventh field
+       holds the ``application_layer_protocol_negotiation`` (ALPN) protocol
+       IDs in wire order with duplicates preserved, each rendered as the
+       lowercase hex of its bytes (``h2`` is ``6832``) because protocol IDs
+       may contain ``-`` or ``,``. Each of these fields is empty, leaving a
+       trailing comma, when its extension is absent.
    * - ``JA3_RAW_GREASE_V2``
      - Raw v2 JA3 string with the same fields as ``JA3_RAW_V2``, but with
        GREASE values preserved.

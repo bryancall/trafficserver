@@ -40,6 +40,7 @@ CIPHERS = [
 SIGNATURE_ALGORITHMS = [0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601]
 GROUPS = [0x1A1A, 0x001D, 0x0017, 0x0018]
 SUPPORTED_VERSIONS = [0x3A3A, 0x0304, 0x0303]
+ALPN_PROTOCOLS = [b'h2', b'http/1.1']
 
 EXT_SERVER_NAME = 0x0000
 EXT_ALPN = 0x0010
@@ -67,7 +68,7 @@ def u16_list(values: list[int]) -> bytes:
 def extensions() -> list[tuple[int, bytes]]:
     '''Return the ClientHello extensions, in Chrome's wire order.'''
     server_name = u16_prefixed(b'\x00' + u16_prefixed(SERVER_NAME))
-    alpn = u16_prefixed(u8_prefixed(b'h2') + u8_prefixed(b'http/1.1'))
+    alpn = u16_prefixed(b''.join(u8_prefixed(p) for p in ALPN_PROTOCOLS))
     groups = u16_prefixed(u16_list(GROUPS))
     key_share = u16_prefixed(u16_list([0x1A1A]) + u16_prefixed(b'\x00') + u16_list([0x001D]) + u16_prefixed(os.urandom(32)))
     supported_versions = u8_prefixed(u16_list(SUPPORTED_VERSIONS))
@@ -145,7 +146,8 @@ def expected_ja3_raw_v2(preserve_grease: bool) -> str:
     types = [t for t, _ in extensions()]
     return (
         f'{versions},{dash_list(CIPHERS, preserve_grease)},{dash_list(types, preserve_grease)},'
-        f'{dash_list(GROUPS, preserve_grease)},0,{dash_list(SIGNATURE_ALGORITHMS, preserve_grease)}')
+        f'{dash_list(GROUPS, preserve_grease)},0,{dash_list(SIGNATURE_ALGORITHMS, preserve_grease)},'
+        f"{'-'.join(p.hex() for p in ALPN_PROTOCOLS)}")
 
 
 def main() -> int:
