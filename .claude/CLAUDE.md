@@ -2,6 +2,17 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Production skills
+
+The `build-dev-rpm`, `deploy-dev-rpm`, and `release-edge` skills are maintained
+in the [ats-prod plugin](https://github.com/yahoo-Edge/edge-skills/tree/master/ats-prod)
+in `edge-skills`. Install the shared plugin, then restart Claude Code:
+
+```bash
+claude plugin marketplace add yahoo-Edge/edge-skills
+claude plugin install ats-prod@edge-skills
+```
+
 ## Project Overview
 
 Apache Traffic Server (ATS) is a high-performance HTTP/HTTPS caching proxy
