@@ -38,7 +38,8 @@ class JaxLogFieldClosedConnectionTest:
     _ja3_pattern: str = r'ja3=[0-9a-f]{32}'
     _ja4_pattern: str = r'ja4=t13[0-9a-z_]+'
     _ja4h_pattern: str = r'ja4h=ge[0-9a-z_]{9,}'
-    _ja3_raw_grease_v2_pattern: str = r'ja3rawg2=771[-,0-9]*[0-9]'
+    # Seven comma-separated fields. The last, ALPN, is empty when the client offers none.
+    _ja3_raw_grease_v2_pattern: str = r'ja3rawg2=771[-0-9]*(,[-0-9a-f]*){6}'
     _jawsv2_pattern: str = r'jawsv2=j2:[-|0-9a-fg]+'
 
     def __init__(self) -> None:
