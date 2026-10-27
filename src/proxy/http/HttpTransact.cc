@@ -83,21 +83,6 @@ DbgCtl dbg_ctl_parent_down{"parent_down"};
 DbgCtl dbg_ctl_url_rewrite{"url_rewrite"};
 DbgCtl dbg_ctl_ip_allow{"ip_allow"};
 
-std::string_view
-get_at_header_source_name(HttpTransact::AtHeaderSource source)
-{
-  using AtHeaderSource = HttpTransact::AtHeaderSource;
-
-  switch (source) {
-  case AtHeaderSource::CLIENT_REQUEST:
-    return "client request";
-  case AtHeaderSource::ORIGIN_RESPONSE:
-    return "origin response";
-  }
-
-  return "unknown source";
-}
-
 Metrics::Counter::AtomicType *
 get_at_header_source_metric(HttpTransact::AtHeaderSource source)
 {
@@ -116,19 +101,14 @@ get_at_header_source_metric(HttpTransact::AtHeaderSource source)
 void
 log_stripped_at_headers(HttpTransact::AtHeaderSource source, std::int64_t sm_id, std::uint64_t stripped_count)
 {
-  auto const source_name = get_at_header_source_name(source);
-
   switch (source) {
   case HttpTransact::AtHeaderSource::CLIENT_REQUEST:
     SiteThrottledWarning("[%" PRId64 "] stripped %" PRIu64 " internal @ headers from client request", sm_id, stripped_count);
-    return;
+    break;
   case HttpTransact::AtHeaderSource::ORIGIN_RESPONSE:
     SiteThrottledWarning("[%" PRId64 "] stripped %" PRIu64 " internal @ headers from origin response", sm_id, stripped_count);
-    return;
+    break;
   }
-
-  SiteThrottledWarning("[%" PRId64 "] stripped %" PRIu64 " internal @ headers from %.*s", sm_id, stripped_count,
-                       static_cast<int>(source_name.size()), source_name.data());
 }
 } // namespace
 

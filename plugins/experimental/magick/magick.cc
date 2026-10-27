@@ -71,8 +71,6 @@ using byte = unsigned char;
 
 namespace
 {
-GlobalPlugin *plugin;
-
 DbgCtl dbg_ctl{PLUGIN_TAG};
 } // namespace
 
@@ -791,5 +789,5 @@ TSPluginInit(int argc, const char **argv)
   // first argument is the path to the public key used to verify query parameter magick's content.
   const char *const key = argv[1];
 
-  plugin = new GlobalHookPlugin(key);
+  new GlobalHookPlugin(key);
 }
