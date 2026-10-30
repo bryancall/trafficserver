@@ -1,0 +1,197 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+#
+# Verify that every Vary field line in a cached response is honored when
+# selecting an alternate. RFC 9110 section 5.3 makes multiple Vary field lines
+# equivalent to one comma-joined line, so a header nominated only by a later
+# Vary line must still prevent serving the cached response to a request whose
+# value for that header differs.
+#
+
+meta:
+  version: "1.0"
+
+urtest:
+  description: 'Verify that all Vary field lines are honored for alternate selection'
+
+  dns:
+    name: 'dns-vary-multiple-fields'
+
+  server:
+    name: 'server-vary-multiple-fields'
+
+  client:
+    name: 'client-vary-multiple-fields'
+
+  ats:
+    name: 'ts-vary-multiple-fields'
+    process_config:
+      enable_cache: true
+
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: 'http_match|cache'
+
+    remap_config:
+      - from: "http://example.com/"
+        to: "http://backend.example.com:{SERVER_HTTP_PORT}/"
+
+sessions:
+- transactions:
+
+  # Vary: Accept-Encoding followed by a separate Vary: Cookie line.
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /split-vary/cookie-second
+      headers:
+        fields:
+        - [ uuid, cookie-second-alice-fill ]
+        - [ Host, example.com ]
+        - [ Accept-Encoding, gzip ]
+        - [ Cookie, user=alice ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 16 ]
+        - [ Cache-Control, max-age=300 ]
+        - [ Vary, Accept-Encoding ]
+        - [ Vary, Cookie ]
+        - [ X-Response-User, alice ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Response-User, { value: alice, as: equal } ]
+
+  # A different Cookie must not be served alice's cached response.
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /split-vary/cookie-second
+      headers:
+        fields:
+        - [ uuid, cookie-second-bob ]
+        - [ Host, example.com ]
+        - [ Accept-Encoding, gzip ]
+        - [ Cookie, user=bob ]
+      delay: 100ms
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 16 ]
+        - [ Cache-Control, max-age=300 ]
+        - [ Vary, Accept-Encoding ]
+        - [ Vary, Cookie ]
+        - [ X-Response-User, bob ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Response-User, { value: bob, as: equal } ]
+
+  # The original Cookie still matches its cached alternate.
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /split-vary/cookie-second
+      headers:
+        fields:
+        - [ uuid, cookie-second-alice-hit ]
+        - [ Host, example.com ]
+        - [ Accept-Encoding, gzip ]
+        - [ Cookie, user=alice ]
+      delay: 100ms
+
+    server-response:
+      status: 500
+      reason: Not Used
+      headers:
+        fields:
+        - [ Content-Length, 0 ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Response-User, { value: alice, as: equal } ]
+
+  # Vary: Cookie followed by a separate Vary: Accept-Encoding line.
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /split-vary/encoding-second
+      headers:
+        fields:
+        - [ uuid, encoding-second-gzip-fill ]
+        - [ Host, example.com ]
+        - [ Accept-Encoding, gzip ]
+        - [ Cookie, user=alice ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 16 ]
+        - [ Cache-Control, max-age=300 ]
+        - [ Vary, Cookie ]
+        - [ Vary, Accept-Encoding ]
+        - [ X-Response-Encoding, gzip ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Response-Encoding, { value: gzip, as: equal } ]
+
+  - client-request:
+      method: "GET"
+      version: "1.1"
+      url: /split-vary/encoding-second
+      headers:
+        fields:
+        - [ uuid, encoding-second-br ]
+        - [ Host, example.com ]
+        - [ Accept-Encoding, br ]
+        - [ Cookie, user=alice ]
+      delay: 100ms
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 16 ]
+        - [ Cache-Control, max-age=300 ]
+        - [ Vary, Cookie ]
+        - [ Vary, Accept-Encoding ]
+        - [ X-Response-Encoding, br ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Response-Encoding, { value: br, as: equal } ]
