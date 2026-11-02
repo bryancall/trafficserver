@@ -35,25 +35,38 @@ class ConnectingEntry : public Continuation
 public:
   ConnectingEntry() = default;
   ~ConnectingEntry() override;
+  /** Retain a connection-tracker reservation until the connection completes.
+   *
+   * @param group Reserved outbound connection group owned by this entry.
+   */
+  void                    enable_outbound_connection_tracking(std::shared_ptr<ConnectionTracker::Group> group);
   void                    remove_entry();
   int                     state_http_server_open(int event, void *data);
   static PoolableSession *create_server_session(HttpSM *root_sm, NetVConnection *netvc, MIOBuffer *netvc_read_buffer,
                                                 IOBufferReader *netvc_reader);
 
 public:
-  std::string        sni;
-  std::string        cert_name;
-  IpEndpoint         ipaddr;
-  std::string        hostname;
+  std::string sni;
+  std::string cert_name;
+  IpEndpoint  ipaddr;
+  std::string hostname;
+  /** The state machines waiting on this connection attempt.
+   *
+   * Every member is a live HttpSM for as long as it is in the set: an SM
+   * removes itself via HttpSM::cancel_pending_server_connection() before it
+   * is destroyed. Fetch per-transaction state (the UA transaction, txn_conf,
+   * timeouts) from a member at the point of use. Never cache such state in
+   * this entry, because the entry outlives any individual queued SM.
+   */
   std::set<HttpSM *> connect_sms;
-  ProxyTransaction  *ua_txn              = nullptr;
   NetVConnection    *netvc               = nullptr;
   bool               is_no_plugin_tunnel = false;
 
 private:
-  MIOBuffer      *_netvc_read_buffer = nullptr;
-  IOBufferReader *_netvc_reader      = nullptr;
-  Action         *_pending_action    = nullptr;
+  std::shared_ptr<ConnectionTracker::Group> _conn_track_group;
+  MIOBuffer                                *_netvc_read_buffer = nullptr;
+  IOBufferReader                           *_netvc_reader      = nullptr;
+  Action                                   *_pending_action    = nullptr;
 };
 
 struct IpHelper {

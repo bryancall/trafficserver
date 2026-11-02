@@ -35,7 +35,7 @@ env:
   LC_ALL: C.UTF-8
   LANG: C.UTF-8
   CCACHE_DIR: /tmp/ats-ccache
-  AUTEST_MAX_WORKERS: 8
+  URTEST_MAX_WORKERS: 8
 
 defaults:
   run:
@@ -184,33 +184,33 @@ jobs:
           path: artifacts
           if-no-files-found: ignore
 
-  autests:
-    name: AuTests
+  urtests:
+    name: Uranium tests
     runs-on:
       group: yahoo-enterprise-runners
       labels: yahoo-enterprise-ubuntu-x86
     timeout-minutes: 180
     env:
-      AUTEST_IMAGE: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
+      URTEST_IMAGE: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Start host-networked AuTest container
+      - name: Start host-networked Uranium test container
         run: |
           set -euo pipefail
 
-          autest_container="ats-autest-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          echo "AUTEST_CONTAINER=${autest_container}" >> "${GITHUB_ENV}"
+          urtest_container="ats-urtest-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "URTEST_CONTAINER=${urtest_container}" >> "${GITHUB_ENV}"
 
           mkdir -p "${HOME}/ccache"
-          docker pull "${AUTEST_IMAGE}"
+          docker pull "${URTEST_IMAGE}"
           docker run --detach --rm \
-            --name "${autest_container}" \
+            --name "${urtest_container}" \
             --init \
             --cap-add=SYS_PTRACE \
             --network=host \
-            --env AUTEST_MAX_WORKERS \
+            --env URTEST_MAX_WORKERS \
             --env CCACHE_DIR=/tmp/ccache \
             --env GITHUB_WORKSPACE=/workspace \
             --env LANG \
@@ -218,18 +218,18 @@ jobs:
             --volume "${GITHUB_WORKSPACE}:/workspace:rw" \
             --volume "${HOME}/ccache:/tmp/ccache:rw" \
             --workdir /workspace \
-            "${AUTEST_IMAGE}" \
+            "${URTEST_IMAGE}" \
             tail -f /dev/null
 
-          docker inspect --format 'network mode: {{.HostConfig.NetworkMode}}' "${autest_container}"
-          docker exec "${autest_container}" git config --global --add safe.directory /workspace
+          docker inspect --format 'network mode: {{.HostConfig.NetworkMode}}' "${urtest_container}"
+          docker exec "${urtest_container}" git config --global --add safe.directory /workspace
 
       - name: Configure
-        run: docker exec "${AUTEST_CONTAINER}" cmake -B build --preset ci-fedora-autest
+        run: docker exec "${URTEST_CONTAINER}" cmake -B build --preset ci-fedora-urtest
 
       - name: Report available CPUs
         run: |
-          docker exec --interactive "${AUTEST_CONTAINER}" bash <<'CPU_REPORT'
+          docker exec --interactive "${URTEST_CONTAINER}" bash <<'CPU_REPORT'
           set -euo pipefail
 
           echo "nproc: $(nproc)"
@@ -251,22 +251,23 @@ jobs:
           CPU_REPORT
 
       - name: Build
-        run: docker exec "${AUTEST_CONTAINER}" bash -c 'cmake --build build --parallel "$(nproc)" -v'
+        run: docker exec "${URTEST_CONTAINER}" bash -c 'cmake --build build --parallel "$(nproc)" -v'
 
       - name: Install
-        run: docker exec "${AUTEST_CONTAINER}" cmake --install build
+        run: docker exec "${URTEST_CONTAINER}" cmake --install build
 
-      - name: Run AuTests
+      - name: Run Uranium tests
         run: |
           set +e
-          docker exec --interactive "${AUTEST_CONTAINER}" bash <<'AUTEST_SCRIPT'
+          docker exec --interactive "${URTEST_CONTAINER}" bash <<'URTEST_SCRIPT'
           set -x
           set +e
 
           export PATH="/opt/bin:${PATH}"
           export PATH="/opt/go/bin:${PATH}"
 
-          export_dir="${GITHUB_WORKSPACE}/artifacts/autest"
+          export_dir="${GITHUB_WORKSPACE}/artifacts/urtest"
+          sandbox=/tmp/sandbox
           mkdir -p "${export_dir}"
 
           prune_sandbox_artifacts() {
@@ -275,73 +276,61 @@ jobs:
             find "${artifact_root}" \( -name '*.sock' -o -name '*.socket' -o -name 'cache.db' \) -delete
           }
 
-          archive_sandbox() {
-            local sandbox_dir="${export_dir}/sandbox"
-            local archive_path="${export_dir}/autest-sandbox.tar.gz"
-
-            if [[ -d "${sandbox_dir}" ]]; then
-              if tar -C "${export_dir}" -czf "${archive_path}" sandbox; then
-                rm -rf "${sandbox_dir}"
-                ls -lh "${archive_path}"
-              else
-                echo "Failed to create ${archive_path}; leaving expanded sandbox artifacts."
-              fi
-            fi
-          }
-
-          cd build/tests
-          uv sync
-
           # Each worker runs a full ATS plus its origins and clients, so allow
           # two CPUs per worker and never more workers than CPUs.
-          autest_workers=$(( $(nproc) / 2 ))
-          if (( autest_workers > AUTEST_MAX_WORKERS )); then
-            autest_workers=${AUTEST_MAX_WORKERS}
-          elif (( autest_workers < 1 )); then
-            autest_workers=1
+          urtest_workers=$(( $(nproc) / 2 ))
+          if (( urtest_workers > URTEST_MAX_WORKERS )); then
+            urtest_workers=${URTEST_MAX_WORKERS}
+          elif (( urtest_workers < 1 )); then
+            urtest_workers=1
           fi
 
-          autest_args=(--sandbox /tmp/sandbox)
-          if grep -q parallel_mode autest.sh; then
-            autest_args=(-j "${autest_workers}" -v "${autest_args[@]}")
-          fi
+          echo "Running Uranium tests with ${urtest_workers} workers on $(nproc) CPUs"
+          urtest_status=0
+          build/tests/urtest.sh \
+            --no-run-in-container \
+            -n "${urtest_workers}" \
+            --sandbox "${sandbox}" \
+            --junitxml="${export_dir}/urtest-results.xml" \
+            -v \
+            -ra \
+            </dev/null || urtest_status=$?
 
-          echo "Running AuTest with ${autest_workers} workers on $(nproc) CPUs"
-          autest_status=0
-          ./autest.sh "${autest_args[@]}" </dev/null || autest_status=$?
-
-          if [[ ! -d /tmp/sandbox/ ]]; then
-            echo "AuTest execution fundamentally failed. No tests were run."
-            touch "${export_dir}/Autest_failures"
+          if [[ ! -f "${export_dir}/urtest-results.xml" ]]; then
+            echo "Uranium test execution fundamentally failed. No tests were run."
+            touch "${export_dir}/Urtest_failures"
             exit 1
-          elif (( autest_status != 0 )); then
-            echo "AuTest tests failed."
-            touch "${export_dir}/Autest_failures"
-            cp -rf /tmp/sandbox/ "${export_dir}"
+          elif (( urtest_status != 0 )); then
+            echo "Uranium tests failed."
+            touch "${export_dir}/Urtest_failures"
+            if [[ -d "${sandbox}" ]]; then
+              # Only failed tests keep their sandboxes.
+              tar -C "$(dirname "${sandbox}")" -czf "${export_dir}/urtest-sandbox.tar.gz" \
+                --exclude='*.sock' --exclude='*.socket' --exclude='cache.db' "$(basename "${sandbox}")"
+              ls -lh "${export_dir}/urtest-sandbox.tar.gz"
+            fi
             prune_sandbox_artifacts "${export_dir}"
-            archive_sandbox
-            ls "${export_dir}"
-            exit "${autest_status}"
+            exit "${urtest_status}"
           else
-            touch "${export_dir}/No_autest_failures"
+            touch "${export_dir}/No_urtest_failures"
           fi
-          AUTEST_SCRIPT
-          autest_status=$?
+          URTEST_SCRIPT
+          urtest_status=$?
           set -e
 
-          if (( autest_status != 0 )); then
-            exit "${autest_status}"
+          if (( urtest_status != 0 )); then
+            exit "${urtest_status}"
           fi
 
-          if [[ ! -f "${GITHUB_WORKSPACE}/artifacts/autest/No_autest_failures" ]]; then
-            echo "AuTest did not write its success marker."
+          if [[ ! -f "${GITHUB_WORKSPACE}/artifacts/urtest/No_urtest_failures" ]]; then
+            echo "Uranium tests did not write their success marker."
             exit 1
           fi
 
       - name: Collect logs
         if: always()
         run: |
-          docker exec --interactive "${AUTEST_CONTAINER}" bash <<'COLLECT_LOGS'
+          docker exec --interactive "${URTEST_CONTAINER}" bash <<'COLLECT_LOGS'
           mkdir -p "${GITHUB_WORKSPACE}/artifacts/logs"
           cp -a build/Testing "${GITHUB_WORKSPACE}/artifacts/logs/" 2>/dev/null || true
           cp -a /tmp/ats/var/log/trafficserver "${GITHUB_WORKSPACE}/artifacts/logs/ats" 2>/dev/null || true
@@ -349,16 +338,16 @@ jobs:
           find "${GITHUB_WORKSPACE}/artifacts" \( -name '*.sock' -o -name '*.socket' -o -name 'cache.db' \) -delete 2>/dev/null || true
           COLLECT_LOGS
 
-      - name: Stop AuTest container
+      - name: Stop Uranium test container
         if: always()
         run: |
           set +e
 
-          if [[ -n "${AUTEST_CONTAINER:-}" ]] && docker inspect "${AUTEST_CONTAINER}" >/dev/null 2>&1; then
+          if [[ -n "${URTEST_CONTAINER:-}" ]] && docker inspect "${URTEST_CONTAINER}" >/dev/null 2>&1; then
             runner_uid=$(id -u)
             runner_gid=$(id -g)
 
-            docker exec "${AUTEST_CONTAINER}" bash -c '
+            docker exec "${URTEST_CONTAINER}" bash -c '
               for path in /workspace/build /workspace/artifacts; do
                 if [[ -e "${path}" ]]; then
                   chown -R "$1:$2" "${path}"
@@ -366,13 +355,13 @@ jobs:
               done
             ' -- "${runner_uid}" "${runner_gid}"
 
-            docker rm --force "${AUTEST_CONTAINER}"
+            docker rm --force "${URTEST_CONTAINER}"
           fi
 
-      - name: Upload logs and AuTest artifacts
+      - name: Upload logs and Uranium test artifacts
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: autest-logs
+          name: urtest-logs
           path: artifacts
           if-no-files-found: ignore

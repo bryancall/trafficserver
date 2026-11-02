@@ -368,6 +368,21 @@ ssl_client_hello_callback(const SSL_CLIENT_HELLO *client_hello)
   TLSSNISupport::ClientHello ch = {client_hello};
 #endif
 
+  TLSEventSupport *es = TLSEventSupport::getInstance(s);
+  // The TLS library calls back again once a paused ClientHello hook reenables, by which time the
+  // ClientHello work and its hooks have run and the hook state has moved on. Dispatching from
+  // that state would hand the next stage's hooks TS_EVENT_SSL_CLIENT_HELLO.
+  if (es != nullptr && es->finished_client_hello_hooks()) {
+    if (SSLNetVConnection *netvc = SSLNetVCAccess(s); netvc && netvc->getSSLHandShakeRejected()) {
+      return CLIENT_HELLO_ERROR;
+    }
+    // Renegotiation carries a new ClientHello, whose SNI actions must still run.
+    TLSBasicSupport *tbs = TLSBasicSupport::getInstance(s);
+    if (tbs == nullptr || !tbs->is_tls_handshake_complete()) {
+      return CLIENT_HELLO_SUCCESS;
+    }
+  }
+
   if (auto *tbs = TLSBasicSupport::getInstance(s); tbs != nullptr) {
     tbs->capture_tls_offered_signature_algorithms(ssl_client_offered_signature_algorithms(ch));
   }
@@ -387,8 +402,10 @@ ssl_client_hello_callback(const SSL_CLIENT_HELLO *client_hello)
     return CLIENT_HELLO_ERROR;
   }
 
-  TLSEventSupport *es = TLSEventSupport::getInstance(s);
   if (es) {
+    if (es->finished_client_hello_hooks()) {
+      return CLIENT_HELLO_SUCCESS;
+    }
     bool reenabled = es->callHooks(TS_EVENT_SSL_CLIENT_HELLO);
     if (!reenabled) {
       return CLIENT_HELLO_RETRY;
@@ -432,6 +449,29 @@ ssl_msg_callback(int write_p, int /* version ATS_UNUSED */, int content_type, co
 }
 #endif
 
+bool
+applySNISettingsAfterCertHooks(SSL *ssl, SSLNetVConnection *sslnetvc)
+{
+#if TS_HAS_TLS_SESSION_TICKET
+  // After replacing the SSL_CTX, make sure the overridden ca_cert_file is still set
+  if (sslnetvc) {
+    setClientCertCACerts(ssl, sslnetvc->get_ca_cert_file(), sslnetvc->get_ca_cert_dir());
+  }
+
+  if (!ssl_apply_sni_session_ticket_properties(ssl)) {
+    return false;
+  }
+#endif
+
+#if HAVE_SSL_CTX_SET_SELECT_CERTIFICATE_CB
+  // BoringSSL keeps the session id context with the certificate, so the SSL_CTX switch discards it
+  // too. This still runs ahead of BoringSSL's session lookup.
+  return bind_session_id_context_to_verify_scope(ssl);
+#else
+  return true;
+#endif
+}
+
 /**
  * Called before either the server or the client certificate is used
  * Return 1 on success, 0 on error, or -1 to pause, -2 to retry
@@ -439,9 +479,11 @@ ssl_msg_callback(int write_p, int /* version ATS_UNUSED */, int content_type, co
 static int
 ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
 {
-  TLSCertSwitchSupport *tcss     = TLSCertSwitchSupport::getInstance(ssl);
-  TLSEventSupport      *tes      = TLSEventSupport::getInstance(ssl);
-  SSLNetVConnection    *sslnetvc = dynamic_cast<SSLNetVConnection *>(tcss);
+  TLSCertSwitchSupport *tcss             = TLSCertSwitchSupport::getInstance(ssl);
+  TLSEventSupport      *tes              = TLSEventSupport::getInstance(ssl);
+  TLSBasicSupport      *tbs              = TLSBasicSupport::getInstance(ssl);
+  SSLNetVConnection    *sslnetvc         = dynamic_cast<SSLNetVConnection *>(tcss);
+  bool const            is_renegotiation = tbs != nullptr && tbs->is_tls_handshake_complete();
   bool                  reenabled;
   int                   retval = 1;
 
@@ -461,6 +503,12 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
     }
   }
 
+  // Reject renegotiation even when completed cert hooks let us skip certificate selection.
+  if (is_renegotiation && !SSLConfigParams::ssl_allow_client_renegotiation) {
+    Dbg(dbg_ctl_ssl_load, "ssl_cert_callback trying to renegotiate from the client");
+    return 0;
+  }
+
   SSLCertContextType ctxType = SSLCertContextType::GENERIC;
 #ifndef HAVE_NATIVE_DUAL_CERT_SUPPORT
   if (arg != nullptr) {
@@ -472,22 +520,28 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
 
   if (tcss) {
     if (tes) {
-      // Do the common certificate lookup only once.  If we pause
-      // and restart processing, do not execute the common logic again
-      if (!tes->calledHooks(TS_EVENT_SSL_CERT)) {
+      bool const hooks_finished = tes->finished_cert_hooks();
+
+      // On retry, keep a context selected by a completed cert hook. A new handshake
+      // must retain the existing certificate lookup behavior.
+      if ((!hooks_finished || is_renegotiation) && !tes->calledHooks(TS_EVENT_SSL_CERT)) {
         retval = tcss->selectCertificate(ssl, ctxType);
         if (retval != 1) {
           return retval;
         }
       }
 
-      // Call the plugin cert code
-      reenabled = tes->callHooks(TS_EVENT_SSL_CERT);
-      // If it did not re-enable, return the code to
-      // stop the accept processing
-      if (!reenabled) {
-        retval = -1; // Pause
-      } else if (sslnetvc && sslnetvc->getSSLHandShakeRejected()) {
+      // Later phases must not receive the cert event when the library retries this callback.
+      if (!hooks_finished) {
+        // Call the plugin cert code
+        reenabled = tes->callHooks(TS_EVENT_SSL_CERT);
+        // If it did not re-enable, return the code to
+        // stop the accept processing
+        if (!reenabled) {
+          retval = -1; // Pause
+        }
+      }
+      if (retval == 1 && sslnetvc && sslnetvc->getSSLHandShakeRejected()) {
         retval = 0; // A plugin rejected the handshake
       }
     } else {
@@ -499,18 +553,9 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
     }
   }
 
-#if TS_HAS_TLS_SESSION_TICKET
-  if (retval == 1) {
-    // After replacing the SSL_CTX, make sure the overridden ca_cert_file is still set
-    if (sslnetvc) {
-      setClientCertCACerts(ssl, sslnetvc->get_ca_cert_file(), sslnetvc->get_ca_cert_dir());
-    }
-
-    if (!ssl_apply_sni_session_ticket_properties(ssl)) {
-      retval = 0;
-    }
+  if (retval == 1 && !applySNISettingsAfterCertHooks(ssl, sslnetvc)) {
+    retval = 0;
   }
-#endif
 
   // Return 1 for success, 0 for error, or -1 to pause
   return retval;
@@ -1244,12 +1289,6 @@ SSLMultiCertConfigLoader::_set_handshake_callbacks(SSL_CTX *ctx)
       break;
     default:
       ink_assert(!"unhandled cert result");
-    }
-
-    // After ssl_cert_callback(), so this survives the SSL_CTX switch certificate selection performs,
-    // and still ahead of BoringSSL's session lookup.
-    if (res == ssl_select_cert_success && !bind_session_id_context_to_verify_scope(client_hello->ssl)) {
-      res = ssl_select_cert_error;
     }
 
     return res;

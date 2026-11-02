@@ -1060,6 +1060,7 @@ SSLNetVConnection::clear()
   sslLastWriteTime            = 0;
   sslTotalBytesSent           = 0;
   sslClientRenegotiationAbort = false;
+  _cert_selection_paused      = false;
   hookOpRequested             = SslVConnOp::SSL_HOOK_OP_DEFAULT;
 
   free_handshake_buffers();
@@ -1074,6 +1075,9 @@ SSLNetVConnection::free_thread(EThread *t)
   if (con.sock.is_ok()) {
     release_inbound_connection_tracking();
     Metrics::Gauge::decrement(net_rsb.connections_currently_open);
+    if (is_client_exempt()) {
+      Metrics::Gauge::decrement(net_rsb.per_client_connections_exempt_currently_open);
+    }
   }
   con.close();
 
@@ -1392,6 +1396,15 @@ SSLNetVConnection::sslServerHandShakeEvent(int &err)
     } // Still data in the BIO. Let OpenSSL consume that first before doing anything else.
   }
 
+  // The TLS library resumes a paused certificate selection through the SSL_CTX now in place, and only
+  // the default context has ATS's callbacks, so ssl_cert_callback() may not run again to do this.
+  if (this->_cert_selection_paused) {
+    this->_cert_selection_paused = false;
+    if (this->finished_cert_hooks() && !applySNISettingsAfterCertHooks(this->ssl, this)) {
+      return EVENT_ERROR;
+    }
+  }
+
   ssl_error_t ssl_error = this->_ssl_accept();
 #if TS_USE_TLS_ASYNC
   if (ssl_error == SSL_ERROR_WANT_ASYNC) {
@@ -1595,6 +1608,7 @@ SSLNetVConnection::sslServerHandShakeEvent(int &err)
       return EVENT_CONT;
     } else {
       //  Stopping for some other reason, perhaps loading certificate
+      this->_cert_selection_paused = true;
       return SSL_WAIT_FOR_HOOK;
     }
 #endif
@@ -2239,6 +2253,10 @@ SSLNetVConnection::_migrateFromSSL()
   // Create new VC:
   UnixNetVConnection *newvc = static_cast<UnixNetVConnection *>(unix_netProcessor.allocate_vc(t));
   ink_assert(newvc != nullptr);
+  if (newvc != nullptr) {
+    // Before populate() gives the socket to the new VC, which updates the exempt gauge when it is freed.
+    newvc->set_client_exempt(is_client_exempt());
+  }
   if (newvc != nullptr && newvc->populate(hold_con, this->read.vio.cont, nullptr) != EVENT_DONE) {
     newvc->do_io_close();
     Dbg(dbg_ctl_ssl, "Failed to populate unixvc for allow-plain");

@@ -161,8 +161,7 @@ option(ENABLE_DISK_FAILURE_TESTS "Build disk failure tests (enables AIO fault in
 if(ENABLE_DISK_FAILURE_TESTS)
   add_compile_definitions("AIO_FAULT_INJECTION")
 endif()
-option(ENABLE_AUTEST "Setup autest (default OFF)")
-option(ENABLE_AUTEST_UDS "Setup autest with curl using UDS (default OFF)")
+include(UraniumOptions)
 option(ENABLE_BENCHMARKS "Build benchmarks (default OFF)")
 option(EXTERNAL_YAML_CPP "Use external yaml-cpp (default OFF)")
 option(EXTERNAL_LIBSWOC "Use external libswoc (default OFF)")
@@ -803,7 +802,7 @@ check_struct_has_member("struct mptcp_info" mptcpi_subflows "linux/mptcp.h" HAVE
 # find resolv library if available
 find_package(resolv)
 
-if(ENABLE_DOCS OR ENABLE_AUTEST)
+if(ENABLE_DOCS OR ENABLE_URTEST)
   find_package(Python3 REQUIRED)
   find_program(UV uv REQUIRED)
   find_program(NETCAT_PROGRAM nc REQUIRED)
@@ -819,7 +818,7 @@ if(ENABLE_DOCS)
   find_program(GRAPHVIZ_DOT dot REQUIRED)
 endif()
 
-if(ENABLE_AUTEST)
+if(ENABLE_URTEST)
   # Default the sandbox to /tmp to keep paths short. Unix domain socket paths
   # are limited to 108 characters and deep build directories (e.g. in home
   # directories) can exceed this limit, causing confusing test failures. A hash
@@ -827,19 +826,17 @@ if(ENABLE_AUTEST)
   # deterministic across runs.
   string(MD5 _build_dir_hash "${CMAKE_BINARY_DIR}")
   string(SUBSTRING "${_build_dir_hash}" 0 8 _build_dir_hash)
-  set(AUTEST_SANDBOX
-      "/tmp/sb_${_build_dir_hash}"
-      CACHE STRING "Location for autest output (default /tmp/sb_<hash>)"
+  set(URTEST_SANDBOX
+      "/tmp/urtest_${_build_dir_hash}"
+      CACHE STRING "Location for Uranium test output (default /tmp/urtest_<hash>)"
   )
-  set(AUTEST_OPTIONS
+  set(URTEST_OPTIONS
       ""
-      CACHE STRING "Additional options for autest (default \"\")"
+      CACHE STRING "Additional options for Uranium tests (default \"\")"
   )
-  # Also create AUTEST_OPTIONS_LIST from the string for use in cmake targets.
-  # This prevents cmake from escaping spaces in the arguments, which confuses
-  # the autest command. The original AUTEST_OPTIONS string is used in the
-  # autest.sh script.
-  separate_arguments(AUTEST_OPTIONS_LIST UNIX_COMMAND "${AUTEST_OPTIONS}")
+  if(DEFINED PYTEST_OPTIONS)
+    message(FATAL_ERROR "PYTEST_OPTIONS was removed; use URTEST_OPTIONS")
+  endif()
   file(READ "${CMAKE_SOURCE_DIR}/tests/proxy-verifier-version.txt" PROXY_VERIFIER_VERSION)
   string(STRIP "${PROXY_VERIFIER_VERSION}" PROXY_VERIFIER_VERSION)
   file(READ "${CMAKE_SOURCE_DIR}/tests/proxy-verifier-checksum.txt" PROXY_VERIFIER_SHA1)
@@ -962,7 +959,7 @@ add_subdirectory(src/traffic_via)
 if(ENABLE_CRIPTS)
   add_subdirectory(src/cripts)
 endif()
-if(ENABLE_AUTEST)
+if(ENABLE_URTEST)
   add_subdirectory(tests)
 endif()
 if(ENABLE_FUZZING)

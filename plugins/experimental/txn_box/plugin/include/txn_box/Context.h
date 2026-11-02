@@ -673,7 +673,9 @@ protected:
    *
    * @param what Description of the exception.
    *
-   * This keeps an exception from escaping to TS and terminating the process.
+   * This keeps an exception from escaping to TS and terminating the process. During the
+   * @c TXN_CLOSE hook the transaction is already complete, so the exception is only logged.
+   * Error log messages are rate limited, with every occurrence available as a debug message.
    */
   void handle_invoke_exception(char const *what);
 
