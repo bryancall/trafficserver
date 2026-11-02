@@ -80,6 +80,10 @@ class AbuseShieldHarness:
         """
 
         ats = self._ats_factory.create("ts", enable_tls=tls, enable_cache=True)
+        # abuse_shield logs rule matches and rejected reloads at ERROR.
+        ats.allow_errors(r"ERROR: \[abuse_shield\] Rule \"[^\"]+\" matched for IP=")
+        ats.allow_errors(r"ERROR: \[abuse_shield\] Configuration reload failed")
+        ats.allow_errors(r"ERROR: \[abuse_shield\] Rule 'blocked_ja3' action must be a non-empty sequence")
         if not ats.plugin_exists("abuse_shield.so"):
             pytest.skip("abuse_shield.so is required")
         if jax and not ats.plugin_exists("jax_fingerprint.so"):

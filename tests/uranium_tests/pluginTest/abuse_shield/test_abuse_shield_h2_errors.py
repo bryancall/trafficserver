@@ -57,6 +57,9 @@ def configure_ats(ats_factory: ATSFactory, *, _mode: str, _origin: OriginServer 
     """
 
     ats = ats_factory.create("ts", enable_tls=True)
+    # The clients provoke HTTP/2 connection errors, and abuse_shield logs rule matches at ERROR.
+    ats.allow_errors(r"ERROR: HTTP/2 connection error code=")
+    ats.allow_errors(r"ERROR: \[abuse_shield\] Rule \"[^\"]+\" matched for IP=")
     if not ats.plugin_exists("abuse_shield.so"):
         pytest.skip("abuse_shield.so is required")
     ats.add_default_ssl_files()
