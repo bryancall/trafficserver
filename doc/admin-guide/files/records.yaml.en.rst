@@ -530,6 +530,9 @@ Network
    handled. This should be tuned according to your memory size, and expected
    work load.  If this is set to 0, the throttling logic is disabled.
 
+   See :ts:cv:`proxy.config.http.per_client.connection.exempt_list` for a way to
+   accept client connections from some addresses when |TS| is at this limit.
+
 .. ts:cv:: CONFIG proxy.config.net.max_connections_in INT 30000
 
    The total number of client requests that |TS| can handle simultaneously.
@@ -565,6 +568,20 @@ Network
    for example, to allow any number of incoming connections from within
    an organization's network without blocking them due to the per client
    connection max feature.
+
+   |TS| also accepts connections from these addresses when it is at
+   :ts:cv:`proxy.config.net.connections_throttle`. These connections still
+   count in :ts:stat:`proxy.process.net.connections_currently_open`, so they
+   take up room under that limit for other clients. A network in this list
+   that opens many connections can take |TS| past the limit and use up the
+   file descriptors that the limit protects.
+   :ts:stat:`proxy.process.net.per_client.connections_exempt_currently_open`
+   shows how many of the open connections are from addresses in this list.
+
+   While memory use is more than :ts:cv:`proxy.config.memory.max_usage`, |TS|
+   refuses new client connections from all addresses, including the addresses
+   in this list. |TS| compares the list with the peer address of the socket,
+   not with an address from a PROXY protocol header.
 
    This configuration is reloadable via :program:`traffic_ctl config reload`.
 
@@ -1859,13 +1876,18 @@ HTTP Redirection
    Key           Description
    ============= ===============================================================
    ``self``      Addresses of the host's interfaces
-   ``loopback``  IPv4 ``127.0.0.0/8`` and IPv6 ``::1``
+   ``loopback``  IPv4 ``0.0.0.0/8`` ``127.0.0.0/8`` and IPv6 ``::1``
    ``private``   IPv4 ``10.0.0.0/8`` ``100.64.0.0/10`` ``172.16.0.0/12`` ``192.168.0.0/16`` and IPv6 ``fc00::/7``
    ``multicast`` IPv4 ``224.0.0.0/4`` and IPv6 ``ff00::/8``
    ``linklocal`` IPv4 ``169.254.0.0/16`` and IPv6 ``fe80::/10``
    ``routable``  All publicly routable addresses
    ``default``   All address ranges not configured specifically
    ============= ===============================================================
+
+   An IPv4-mapped IPv6 address (``::ffff:0:0/96``) is classified by the IPv4
+   address it embeds, so ``::ffff:127.0.0.1`` is a ``loopback`` address,
+   ``::ffff:10.0.0.1`` is a ``private`` one, and the mapped form of one of the
+   host's own IPv4 addresses is ``self``.
 
    The following are valid values:
 
@@ -2548,8 +2570,11 @@ IP Allow
 
    Specifies the list of data sources for getting client's IP address for ACL.
    The value is a comma separated string, and the first available data source
-   will be used. If you configure a port to enable PROXY protocol, you probably
-   need to adjust this setting to have ``PROXY`` in the list.
+   will be used. A data source is available only when it has an IP address for
+   the current transaction. If none of the listed data sources is available,
+   the IP address of the peer is used. If you configure a port to enable PROXY
+   protocol, you probably need to adjust this setting to have ``PROXY`` in the
+   list.
 
    ============= ======================================================================
    Value         Description

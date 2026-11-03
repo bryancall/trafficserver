@@ -34,6 +34,7 @@
 #include "iocore/net/NetHandler.h"
 #include "iocore/net/UDPNet.h"
 #include "tscore/ink_config.h"
+#include "tscore/ink_error.h"
 #include "tscore/ink_platform.h"
 #include "tscore/ink_base64.h"
 #include "tscore/Encoding.h"
@@ -169,6 +170,42 @@ DbgCtl dbg_ctl_ssl_cert_update{"ssl.cert_update"};
 DbgCtl dbg_ctl_ssl_session_cache_insert{"ssl.session_cache.insert"};
 DbgCtl dbg_ctl_rpc_api{"rpc.api"};
 
+// The scheduling APIs take an event count reference on the plugin continuation, which TSActionCancel has to give
+// back. The TSAction handed to the plugin is the Event pointer with a tag in its low bits saying where that
+// continuation is found, since the Event's own continuation is not always the plugin's.
+enum class ScheduledActionTag : uintptr_t {
+  NONE         = 0x0, ///< Not a scheduled plugin event, e.g. an Action from a net or cache API.
+  PLUGIN_CONT  = 0x1, ///< The Event's continuation is the plugin's INKContInternal.
+  HTTP_SM_CONT = 0x2, ///< A TSHttpSchedule Event: its continuation is the HttpSM, its cookie the plugin's INKContInternal.
+};
+
+constexpr uintptr_t SCHEDULED_ACTION_TAG_MASK = 0x3;
+static_assert(alignof(Event) > SCHEDULED_ACTION_TAG_MASK, "Event alignment must leave room for the TSAction tag bits");
+
+// Build the TSAction returned to the plugin for a scheduled Event: the Event's address with @a tag ORed into its
+// unused low bits. The Event itself is not modified.
+TSAction
+make_tagged_action(Event *e, ScheduledActionTag tag)
+{
+  return reinterpret_cast<TSAction>(reinterpret_cast<uintptr_t>(e) | static_cast<uintptr_t>(tag));
+}
+
+// Read back which ScheduledActionTag a plugin supplied TSAction carries, so TSActionCancel knows where to find the
+// plugin continuation whose event count it must release.
+ScheduledActionTag
+get_action_tag(TSAction actionp)
+{
+  return static_cast<ScheduledActionTag>(reinterpret_cast<uintptr_t>(actionp) & SCHEDULED_ACTION_TAG_MASK);
+}
+
+// Recover the real Action pointer from a plugin supplied TSAction by clearing the tag bits. Untagged actions, such as
+// those from the net or cache APIs, come back unchanged.
+Action *
+get_untagged_action(TSAction actionp)
+{
+  return reinterpret_cast<Action *>(reinterpret_cast<uintptr_t>(actionp) & ~SCHEDULED_ACTION_TAG_MASK);
+}
+
 } // end anonymous namespace
 
 /******************************************************/
@@ -251,13 +288,15 @@ TSWarning(const char *fmt, ...)
 }
 
 void
-TSError(const char *fmt, ...)
-{
+TSError(const char *fmt, ...) noexcept
+try {
   va_list args;
 
   va_start(args, fmt);
   ErrorV(fmt, args);
   va_end(args);
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 void
@@ -836,8 +875,8 @@ TSfgets(TSFile filep, char *buf, size_t length)
 ////////////////////////////////////////////////////////////////////
 
 TSReturnCode
-TSHandleMLocRelease(TSMBuffer bufp, TSMLoc parent, TSMLoc mloc)
-{
+TSHandleMLocRelease(TSMBuffer bufp, TSMLoc parent, TSMLoc mloc) noexcept
+try {
   MIMEFieldSDKHandle *field_handle;
   HdrHeapObjImpl     *obj = reinterpret_cast<HdrHeapObjImpl *>(mloc);
 
@@ -866,6 +905,8 @@ TSHandleMLocRelease(TSMBuffer bufp, TSMLoc parent, TSMLoc mloc)
     ink_release_assert(!"invalid mloc");
     return TS_ERROR;
   }
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 ////////////////////////////////////////////////////////////////////
@@ -890,8 +931,8 @@ TSMBufferCreate()
 }
 
 TSReturnCode
-TSMBufferDestroy(TSMBuffer bufp)
-{
+TSMBufferDestroy(TSMBuffer bufp) noexcept
+try {
   // Allow to modify the buffer only
   // if bufp is modifiable. If bufp is not modifiable return
   // TS_ERROR. If allowed, return TS_SUCCESS. Changed the
@@ -905,6 +946,8 @@ TSMBufferDestroy(TSMBuffer bufp)
   sdk_heap->m_heap->destroy();
   delete sdk_heap;
   return TS_SUCCESS;
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 ////////////////////////////////////////////////////////////////////
@@ -1472,8 +1515,8 @@ TSMimeHdrCreate(TSMBuffer bufp, TSMLoc *locp)
 }
 
 TSReturnCode
-TSMimeHdrDestroy(TSMBuffer bufp, TSMLoc obj)
-{
+TSMimeHdrDestroy(TSMBuffer bufp, TSMLoc obj) noexcept
+try {
   // Allow to modify the buffer only
   // if bufp is modifiable. If bufp is not modifiable return
   // TS_ERROR. If allowed, return TS_SUCCESS. Changed the
@@ -1489,6 +1532,8 @@ TSMimeHdrDestroy(TSMBuffer bufp, TSMLoc obj)
 
   mime_hdr_destroy((reinterpret_cast<HdrHeapSDKHandle *>(bufp))->m_heap, mh);
   return TS_SUCCESS;
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 TSReturnCode
@@ -2030,7 +2075,11 @@ TSMimeHdrFieldNext(TSMBuffer bufp, TSMLoc hdr, TSMLoc field)
 
   if (auto handle = reinterpret_cast<MIMEFieldSDKHandle *>(field); handle->mh != nullptr) {
     if (auto spot = handle->mh->find(handle->field_ptr); spot != handle->mh->end()) {
-      if (++spot != handle->mh->end()) {
+      // find() steps past a destroyed field, so spot already is the field after it.
+      if (&*spot == handle->field_ptr) {
+        ++spot;
+      }
+      if (spot != handle->mh->end()) {
         MIMEFieldSDKHandle *h = sdk_alloc_field_handle(bufp, handle->mh);
         h->field_ptr          = &*spot;
         return reinterpret_cast<TSMLoc>(h);
@@ -2551,11 +2600,13 @@ TSHttpParserClear(TSHttpParser parser)
 }
 
 void
-TSHttpParserDestroy(TSHttpParser parser)
-{
+TSHttpParserDestroy(TSHttpParser parser) noexcept
+try {
   sdk_assert(sdk_sanity_check_http_parser(parser) == TS_SUCCESS);
   http_parser_clear(reinterpret_cast<HTTPParser *>(parser));
   ats_free(parser);
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 /***********/
@@ -2574,8 +2625,8 @@ TSHttpHdrCreate(TSMBuffer bufp)
 }
 
 void
-TSHttpHdrDestroy(TSMBuffer bufp, TSMLoc obj)
-{
+TSHttpHdrDestroy(TSMBuffer bufp, TSMLoc obj) noexcept
+try {
   sdk_assert(sdk_sanity_check_mbuffer(bufp) == TS_SUCCESS);
   sdk_assert(sdk_sanity_check_http_hdr_handle(obj) == TS_SUCCESS);
 
@@ -2583,6 +2634,8 @@ TSHttpHdrDestroy(TSMBuffer bufp, TSMLoc obj)
   //   so do nothing!
 
   // HDR FIX ME - Did this free the MBuffer in Pete's old system
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 TSReturnCode
@@ -3143,8 +3196,8 @@ TSCacheKeyPinnedSet(TSCacheKey key, time_t pin_in_cache)
 }
 
 TSReturnCode
-TSCacheKeyDestroy(TSCacheKey key)
-{
+TSCacheKeyDestroy(TSCacheKey key) noexcept
+try {
   sdk_assert(sdk_sanity_check_cachekey(key) == TS_SUCCESS);
 
   if ((reinterpret_cast<CacheInfo *>(key))->magic != CACHE_INFO_MAGIC_ALIVE) {
@@ -3157,6 +3210,8 @@ TSCacheKeyDestroy(TSCacheKey key)
   i->magic = CACHE_INFO_MAGIC_DEAD;
   delete i;
   return TS_SUCCESS;
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 TSCacheHttpInfo
@@ -3418,8 +3473,8 @@ TSContCreate(TSEventFunc funcp, TSMutex mutexp)
 }
 
 void
-TSContDestroy(TSCont contp)
-{
+TSContDestroy(TSCont contp) noexcept
+try {
   sdk_assert(sdk_sanity_check_iocore_structure(contp) == TS_SUCCESS);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
@@ -3429,26 +3484,32 @@ TSContDestroy(TSCont contp)
   }
 
   i->destroy();
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 void
-TSContDataSet(TSCont contp, void *data)
-{
+TSContDataSet(TSCont contp, void *data) noexcept
+try {
   sdk_assert(sdk_sanity_check_iocore_structure(contp) == TS_SUCCESS);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
 
   i->mdata = data;
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 void *
-TSContDataGet(TSCont contp)
-{
+TSContDataGet(TSCont contp) noexcept
+try {
   sdk_assert(sdk_sanity_check_iocore_structure(contp) == TS_SUCCESS);
 
   INKContInternal *i = reinterpret_cast<INKContInternal *>(contp);
 
   return i->mdata;
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 TSAction
@@ -3487,16 +3548,14 @@ TSContScheduleOnPool(TSCont contp, TSHRTime timeout, TSThreadPool tp)
     break;
   }
 
-  TSAction action;
+  Event *e;
   if (timeout == 0) {
-    action = reinterpret_cast<TSAction>(eventProcessor.schedule_imm(i, etype));
+    e = eventProcessor.schedule_imm(i, etype);
   } else {
-    action = reinterpret_cast<TSAction>(eventProcessor.schedule_in(i, HRTIME_MSECONDS(timeout), etype));
+    e = eventProcessor.schedule_in(i, HRTIME_MSECONDS(timeout), etype);
   }
 
-  /* This is a hack. Should be handled in ink_types */
-  action = reinterpret_cast<TSAction>(reinterpret_cast<uintptr_t>(action) | 0x1);
-  return action;
+  return make_tagged_action(e, ScheduledActionTag::PLUGIN_CONT);
 }
 
 TSAction
@@ -3519,16 +3578,14 @@ TSContScheduleOnThread(TSCont contp, TSHRTime timeout, TSEventThread ethread)
     i->setThreadAffinity(eth);
   }
 
-  TSAction action;
+  Event *e;
   if (timeout == 0) {
-    action = reinterpret_cast<TSAction>(eth->schedule_imm(i));
+    e = eth->schedule_imm(i);
   } else {
-    action = reinterpret_cast<TSAction>(eth->schedule_in(i, HRTIME_MSECONDS(timeout)));
+    e = eth->schedule_in(i, HRTIME_MSECONDS(timeout));
   }
 
-  /* This is a hack. Should be handled in ink_types */
-  action = reinterpret_cast<TSAction>(reinterpret_cast<uintptr_t>(action) | 0x1);
-  return action;
+  return make_tagged_action(e, ScheduledActionTag::PLUGIN_CONT);
 }
 
 std::vector<TSAction>
@@ -3607,11 +3664,7 @@ TSContScheduleEveryOnPool(TSCont contp, TSHRTime every, TSThreadPool tp)
     break;
   }
 
-  TSAction action = reinterpret_cast<TSAction>(eventProcessor.schedule_every(i, HRTIME_MSECONDS(every), etype));
-
-  /* This is a hack. Should be handled in ink_types */
-  action = reinterpret_cast<TSAction>(reinterpret_cast<uintptr_t>(action) | 0x1);
-  return action;
+  return make_tagged_action(eventProcessor.schedule_every(i, HRTIME_MSECONDS(every), etype), ScheduledActionTag::PLUGIN_CONT);
 }
 
 TSAction
@@ -3634,11 +3687,7 @@ TSContScheduleEveryOnThread(TSCont contp, TSHRTime every, TSEventThread ethread)
     i->setThreadAffinity(eth);
   }
 
-  TSAction action = reinterpret_cast<TSAction>(eth->schedule_every(i, HRTIME_MSECONDS(every)));
-
-  /* This is a hack. Should be handled in ink_types */
-  action = reinterpret_cast<TSAction>(reinterpret_cast<uintptr_t>(action) | 0x1);
-  return action;
+  return make_tagged_action(eth->schedule_every(i, HRTIME_MSECONDS(every)), ScheduledActionTag::PLUGIN_CONT);
 }
 
 std::vector<TSAction>
@@ -3738,20 +3787,20 @@ TSHttpSchedule(TSCont contp, TSHttpTxn txnp, TSHRTime timeout)
     ink_assert(!"not reached");
   }
 
-  TSAction      action;
-  Continuation *cont = reinterpret_cast<Continuation *>(contp);
-  HttpSM       *sm   = reinterpret_cast<HttpSM *>(txnp);
+  HttpSM *sm = reinterpret_cast<HttpSM *>(txnp);
 
-  sm->set_http_schedule(cont);
+  sm->set_http_schedule(i);
 
+  // The Event goes to the HttpSM, which relays it to the plugin continuation. The cookie records that continuation
+  // so TSActionCancel can return the event count reference taken above.
+  Event *e;
   if (timeout == 0) {
-    action = reinterpret_cast<TSAction>(eventProcessor.schedule_imm(sm, ET_NET));
+    e = eventProcessor.schedule_imm(sm, ET_NET, EVENT_IMMEDIATE, i);
   } else {
-    action = reinterpret_cast<TSAction>(eventProcessor.schedule_in(sm, HRTIME_MSECONDS(timeout), ET_NET));
+    e = eventProcessor.schedule_in(sm, HRTIME_MSECONDS(timeout), ET_NET, EVENT_INTERVAL, i);
   }
 
-  action = reinterpret_cast<TSAction>(reinterpret_cast<uintptr_t>(action) | 0x1);
-  return action;
+  return make_tagged_action(e, ScheduledActionTag::HTTP_SM_CONT);
 }
 
 int
@@ -5853,30 +5902,33 @@ TSHttpConnectTransparent(sockaddr const *client_addr, sockaddr const *server_add
 
 /* Actions */
 void
-TSActionCancel(TSAction actionp)
-{
-  Action          *thisaction;
-  INKContInternal *i;
+TSActionCancel(TSAction actionp) noexcept
+try {
+  Action *thisaction = get_untagged_action(actionp);
 
   // Nothing to cancel
-  if (actionp == nullptr) {
+  if (thisaction == nullptr) {
     return;
   }
 
-  /* This is a hack. Should be handled in ink_types */
-  if (reinterpret_cast<uintptr_t>(actionp) & 0x1) {
-    thisaction = reinterpret_cast<Action *>(reinterpret_cast<uintptr_t>(actionp) - 1);
-    if (thisaction) {
-      i = static_cast<INKContInternal *>(thisaction->continuation);
-      i->handle_event_count(EVENT_IMMEDIATE);
-    } else { // The action pointer for an INKContInternal was effectively null, just go away
-      return;
-    }
-  } else {
-    thisaction = reinterpret_cast<Action *>(actionp);
+  INKContInternal *i = nullptr;
+  switch (get_action_tag(actionp)) {
+  case ScheduledActionTag::PLUGIN_CONT:
+    i = static_cast<INKContInternal *>(thisaction->continuation);
+    break;
+  case ScheduledActionTag::HTTP_SM_CONT:
+    i = static_cast<INKContInternal *>(static_cast<Event *>(thisaction)->cookie);
+    break;
+  default:
+    break;
+  }
+  if (i != nullptr) {
+    i->handle_event_count(EVENT_IMMEDIATE);
   }
 
   thisaction->cancel();
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 // Currently no error handling necessary, actionp can be anything.
@@ -6034,26 +6086,30 @@ TSVConnWrite(TSVConn connp, TSCont contp, TSIOBufferReader readerp, int64_t nbyt
 }
 
 void
-TSVConnClose(TSVConn connp)
-{
+TSVConnClose(TSVConn connp) noexcept
+try {
   sdk_assert(sdk_sanity_check_iocore_structure(connp) == TS_SUCCESS);
 
   VConnection *vc = reinterpret_cast<VConnection *>(connp);
   vc->do_io_close();
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 void
-TSVConnAbort(TSVConn connp, int error)
-{
+TSVConnAbort(TSVConn connp, int error) noexcept
+try {
   sdk_assert(sdk_sanity_check_iocore_structure(connp) == TS_SUCCESS);
 
   VConnection *vc = reinterpret_cast<VConnection *>(connp);
   vc->do_io_close(error);
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 void
-TSVConnShutdown(TSVConn connp, int read, int write)
-{
+TSVConnShutdown(TSVConn connp, int read, int write) noexcept
+try {
   sdk_assert(sdk_sanity_check_iocore_structure(connp) == TS_SUCCESS);
 
   VConnection *vc = reinterpret_cast<VConnection *>(connp);
@@ -6065,6 +6121,8 @@ TSVConnShutdown(TSVConn connp, int read, int write)
   } else if (write) {
     vc->do_io_shutdown(IO_SHUTDOWN_WRITE);
   }
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 int64_t
@@ -6580,16 +6638,18 @@ TSTextLogObjectWrite(TSTextLogObject the_object, const char *format, ...)
 }
 
 void
-TSTextLogObjectFlush(TSTextLogObject the_object)
-{
+TSTextLogObjectFlush(TSTextLogObject the_object) noexcept
+try {
   sdk_assert(sdk_sanity_check_iocore_structure(the_object) == TS_SUCCESS);
 
   (reinterpret_cast<TextLogObject *>(the_object))->force_new_buffer();
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 TSReturnCode
-TSTextLogObjectDestroy(TSTextLogObject the_object)
-{
+TSTextLogObjectDestroy(TSTextLogObject the_object) noexcept
+try {
   sdk_assert(sdk_sanity_check_iocore_structure(the_object) == TS_SUCCESS);
 
   if (Log::config->log_object_manager.unmanage_api_object(reinterpret_cast<TextLogObject *>(the_object))) {
@@ -6597,6 +6657,8 @@ TSTextLogObjectDestroy(TSTextLogObject the_object)
   }
 
   return TS_ERROR;
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 void
@@ -6908,11 +6970,13 @@ TSFetchLaunch(TSFetchSM fetch_sm)
 }
 
 void
-TSFetchDestroy(TSFetchSM fetch_sm)
-{
+TSFetchDestroy(TSFetchSM fetch_sm) noexcept
+try {
   sdk_assert(sdk_sanity_check_fetch_sm(fetch_sm) == TS_SUCCESS);
 
   (reinterpret_cast<FetchSM *>(fetch_sm))->ext_destroy();
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 void
@@ -7563,6 +7627,16 @@ TSHttpTxnConfigStringSet(TSHttpTxn txnp, TSOverridableConfigKey conf, const char
 
   s->t_state.setup_per_txn_configs();
 
+  auto set_txn_string = [s, value, length](char *&destination, size_t &destination_length) {
+    if (value && length > 0) {
+      destination        = s->t_state.arena.str_store(value, length);
+      destination_length = length;
+    } else {
+      destination        = nullptr;
+      destination_length = 0;
+    }
+  };
+
   switch (conf) {
   case TS_CONFIG_HTTP_RESPONSE_SERVER_STR:
     if (value && length > 0) {
@@ -7605,44 +7679,31 @@ TSHttpTxnConfigStringSet(TSHttpTxn txnp, TSOverridableConfigKey conf, const char
     }
     break;
   case TS_CONFIG_SSL_CLIENT_VERIFY_SERVER_POLICY:
-    if (value && length > 0) {
-      s->t_state.my_txn_conf().ssl_client_verify_server_policy = const_cast<char *>(value);
-    }
+    set_txn_string(s->t_state.my_txn_conf().ssl_client_verify_server_policy,
+                   s->t_state.my_txn_conf().ssl_client_verify_server_policy_len);
     break;
   case TS_CONFIG_SSL_CLIENT_VERIFY_SERVER_PROPERTIES:
-    if (value && length > 0) {
-      s->t_state.my_txn_conf().ssl_client_verify_server_properties = const_cast<char *>(value);
-    }
+    set_txn_string(s->t_state.my_txn_conf().ssl_client_verify_server_properties,
+                   s->t_state.my_txn_conf().ssl_client_verify_server_properties_len);
     break;
   case TS_CONFIG_SSL_CLIENT_SNI_POLICY:
-    if (value && length > 0) {
-      s->t_state.my_txn_conf().ssl_client_sni_policy = const_cast<char *>(value);
-    }
+    set_txn_string(s->t_state.my_txn_conf().ssl_client_sni_policy, s->t_state.my_txn_conf().ssl_client_sni_policy_len);
     break;
   case TS_CONFIG_SSL_CLIENT_CERT_FILENAME:
-    if (value && length > 0) {
-      s->t_state.my_txn_conf().ssl_client_cert_filename = const_cast<char *>(value);
-    }
+    set_txn_string(s->t_state.my_txn_conf().ssl_client_cert_filename, s->t_state.my_txn_conf().ssl_client_cert_filename_len);
     break;
   case TS_CONFIG_SSL_CLIENT_PRIVATE_KEY_FILENAME:
-    if (value && length > 0) {
-      s->t_state.my_txn_conf().ssl_client_private_key_filename = const_cast<char *>(value);
-    }
+    set_txn_string(s->t_state.my_txn_conf().ssl_client_private_key_filename,
+                   s->t_state.my_txn_conf().ssl_client_private_key_filename_len);
     break;
   case TS_CONFIG_SSL_CLIENT_CA_CERT_FILENAME:
-    if (value && length > 0) {
-      s->t_state.my_txn_conf().ssl_client_ca_cert_filename = const_cast<char *>(value);
-    }
+    set_txn_string(s->t_state.my_txn_conf().ssl_client_ca_cert_filename, s->t_state.my_txn_conf().ssl_client_ca_cert_filename_len);
     break;
   case TS_CONFIG_SSL_CLIENT_CA_CERT_PATH:
-    if (value && length > 0) {
-      s->t_state.my_txn_conf().ssl_client_ca_cert_path = const_cast<char *>(value);
-    }
+    set_txn_string(s->t_state.my_txn_conf().ssl_client_ca_cert_path, s->t_state.my_txn_conf().ssl_client_ca_cert_path_len);
     break;
   case TS_CONFIG_SSL_CLIENT_ALPN_PROTOCOLS:
-    if (value && length > 0) {
-      s->t_state.my_txn_conf().ssl_client_alpn_protocols = const_cast<char *>(value);
-    }
+    set_txn_string(s->t_state.my_txn_conf().ssl_client_alpn_protocols, s->t_state.my_txn_conf().ssl_client_alpn_protocols_len);
     break;
   case TS_CONFIG_SSL_CERT_FILEPATH:
     /* noop */
@@ -7718,9 +7779,37 @@ TSHttpTxnConfigStringGet(TSHttpTxn txnp, TSOverridableConfigKey conf, const char
     *value  = sm->t_state.txn_conf->server_session_sharing_match_str;
     *length = *value ? strlen(*value) : 0;
     break;
+  case TS_CONFIG_SSL_CLIENT_VERIFY_SERVER_POLICY:
+    *value  = sm->t_state.txn_conf->ssl_client_verify_server_policy;
+    *length = sm->t_state.txn_conf->ssl_client_verify_server_policy_len;
+    break;
+  case TS_CONFIG_SSL_CLIENT_VERIFY_SERVER_PROPERTIES:
+    *value  = sm->t_state.txn_conf->ssl_client_verify_server_properties;
+    *length = sm->t_state.txn_conf->ssl_client_verify_server_properties_len;
+    break;
+  case TS_CONFIG_SSL_CLIENT_SNI_POLICY:
+    *value  = sm->t_state.txn_conf->ssl_client_sni_policy;
+    *length = sm->t_state.txn_conf->ssl_client_sni_policy_len;
+    break;
+  case TS_CONFIG_SSL_CLIENT_CERT_FILENAME:
+    *value  = sm->t_state.txn_conf->ssl_client_cert_filename;
+    *length = sm->t_state.txn_conf->ssl_client_cert_filename_len;
+    break;
+  case TS_CONFIG_SSL_CLIENT_PRIVATE_KEY_FILENAME:
+    *value  = sm->t_state.txn_conf->ssl_client_private_key_filename;
+    *length = sm->t_state.txn_conf->ssl_client_private_key_filename_len;
+    break;
+  case TS_CONFIG_SSL_CLIENT_CA_CERT_FILENAME:
+    *value  = sm->t_state.txn_conf->ssl_client_ca_cert_filename;
+    *length = sm->t_state.txn_conf->ssl_client_ca_cert_filename_len;
+    break;
   case TS_CONFIG_SSL_CLIENT_CA_CERT_PATH:
     *value  = sm->t_state.txn_conf->ssl_client_ca_cert_path;
-    *length = *value ? strlen(*value) : 0;
+    *length = sm->t_state.txn_conf->ssl_client_ca_cert_path_len;
+    break;
+  case TS_CONFIG_SSL_CLIENT_ALPN_PROTOCOLS:
+    *value  = sm->t_state.txn_conf->ssl_client_alpn_protocols;
+    *length = sm->t_state.txn_conf->ssl_client_alpn_protocols_len;
     break;
   default: {
     MgmtConverter const *conv;
@@ -8268,9 +8357,11 @@ TSSslServerContextCreate(TSSslX509 cert, const char *certname, const char *rsp_f
 }
 
 void
-TSSslContextDestroy(TSSslContext ctx)
-{
+TSSslContextDestroy(TSSslContext ctx) noexcept
+try {
   SSLReleaseContext(reinterpret_cast<SSL_CTX *>(ctx));
+} catch (...) {
+  ink_abort("exception escaped %s", __func__);
 }
 
 TSReturnCode

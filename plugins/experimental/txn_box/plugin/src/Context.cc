@@ -20,6 +20,10 @@
   Copyright 2019, Oath Inc.
 */
 
+#include <atomic>
+#include <chrono>
+#include <cinttypes>
+
 #include <swoc/MemSpan.h>
 #include <swoc/ArenaWriter.h>
 
@@ -123,11 +127,30 @@ Context::invoke_callbacks()
   return {};
 }
 
+namespace
+{
+// A client can trigger these once per request, so limit how often they reach the error log.
+constexpr std::chrono::steady_clock::duration INVOKE_EXCEPTION_LOG_INTERVAL = std::chrono::seconds(60);
+std::atomic<std::chrono::steady_clock::rep>   next_invoke_exception_log{0};
+std::atomic<uint64_t>                         suppressed_invoke_exceptions{0};
+} // namespace
+
 void
 Context::handle_invoke_exception(char const *what)
 {
-  TSError("[%s] Failing transaction after exception during %.*s hook: %s", Config::PLUGIN_TAG.data(),
-          static_cast<int>(HookName[_cur_hook].size()), HookName[_cur_hook].data(), what);
+  auto const hook_name{HookName[_cur_hook]};
+  auto const now  = std::chrono::steady_clock::now().time_since_epoch().count();
+  auto       next = next_invoke_exception_log.load(std::memory_order_relaxed);
+
+  TS_DBG("Failing transaction after exception during %.*s hook: %s", static_cast<int>(hook_name.size()), hook_name.data(), what);
+  if (now >= next && next_invoke_exception_log.compare_exchange_strong(next, now + INVOKE_EXCEPTION_LOG_INTERVAL.count(),
+                                                                       std::memory_order_relaxed)) {
+    auto const suppressed = suppressed_invoke_exceptions.exchange(0, std::memory_order_relaxed);
+    TSError("[%s] Failing transaction after exception during %.*s hook: %s (%" PRIu64 " similar errors suppressed)",
+            Config::PLUGIN_TAG.data(), static_cast<int>(hook_name.size()), hook_name.data(), what, suppressed);
+  } else {
+    suppressed_invoke_exceptions.fetch_add(1, std::memory_order_relaxed);
+  }
   _transient_writer.reset();
   this->transient_discard();
   // Directives such as "with" restore these on normal exit only.
@@ -135,6 +158,11 @@ Context::handle_invoke_exception(char const *what)
   _active_ext = NIL_FEATURE;
   if (_cur_hook == Hook::REMAP) {
     _txn.status_set(TS_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    // Undo any earlier remap-redirect and stop later remap plugins so the 500 sticks.
+    if (_remap_info) {
+      _remap_info->redirect = 0;
+    }
+    _remap_status = TSREMAP_NO_REMAP_STOP;
   } else if (_cur_hook != Hook::TXN_CLOSE) {
     _global_status = TS_EVENT_HTTP_ERROR;
   }

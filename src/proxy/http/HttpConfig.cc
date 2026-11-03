@@ -701,7 +701,7 @@ parse_http_status_code_list(HttpStatusBitset &set, swoc::TextView status_list)
 const MgmtConverter HttpStatusCodeList::Conv{
   [](const void *data) -> std::string_view {
     const HttpStatusCodeList *list = static_cast<const HttpStatusCodeList *>(data);
-    return list->conf_value;
+    return list->conf_value ? list->conf_value : "";
   },
   [](void *data, std::string_view src) -> void {
     HttpStatusCodeList *list = static_cast<HttpStatusCodeList *>(data);
@@ -1576,6 +1576,9 @@ HttpConfig::reconfigure()
 
   params->oride.ssl_client_sni_policy     = ats_strdup(m_master.oride.ssl_client_sni_policy);
   params->oride.ssl_client_alpn_protocols = ats_strdup(m_master.oride.ssl_client_alpn_protocols);
+  params->oride.ssl_client_sni_policy_len = params->oride.ssl_client_sni_policy ? strlen(params->oride.ssl_client_sni_policy) : 0;
+  params->oride.ssl_client_alpn_protocols_len =
+    params->oride.ssl_client_alpn_protocols ? strlen(params->oride.ssl_client_alpn_protocols) : 0;
 
   params->oride.negative_caching_list.set(m_master.oride.negative_caching_list.conf_value);
   params->oride.negative_revalidating_list.set(m_master.oride.negative_revalidating_list.conf_value);
@@ -1702,6 +1705,18 @@ HttpConfig::parse_ports_list(char *ports_string)
   return (ports_list);
 }
 
+swoc::IPAddr
+RedirectEnabled::classified_address(swoc::IPAddr const &addr)
+{
+  if (addr.is_ip6() && addr.ip6().is_mapped_ip4()) {
+    in6_addr const a6 = addr.ip6().network_order();
+    in_addr_t      a4;
+    std::memcpy(&a4, &a6.s6_addr[12], sizeof(a4));
+    return swoc::IPAddr{swoc::IP4Addr{ntohl(a4)}};
+  }
+  return addr;
+}
+
 ////////////////////////////////////////////////////////////////
 //
 //  HttpConfig::parse_redirect_actions()
@@ -1766,6 +1781,9 @@ HttpConfig::parse_redirect_actions(char *input_string, RedirectEnabled::Action &
   action = configMapping.find(AddressClass::LOOPBACK) != configMapping.end() ? configMapping[AddressClass::LOOPBACK] :
                                                                                configMapping[AddressClass::DEFAULT];
 
+  // 0.0.0.0/8 is "this network": 0.0.0.0 reaches this host, so the range is classed with loopback
+  // rather than left to the routable fill.
+  ret->mark(swoc::IP4Range("0.0.0.0/8"), action);
   ret->mark(swoc::IP4Range("127.0.0.0/8"), action);
   ret->mark(swoc::IP6Addr("::1"), action);
 

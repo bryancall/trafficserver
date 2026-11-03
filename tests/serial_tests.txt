@@ -1,49 +1,39 @@
 # Tests that must run serially (not in parallel) due to resource conflicts
 # or other constraints that prevent parallel execution.
 #
-# Format: One test file path per line, relative to tests/gold_tests/
+# Format: One test file path per line, relative to tests/uranium_tests/
 # Lines starting with # are comments and ignored.
 
 # Spins up 12 ATS instances with varying thread configs; fails under parallel load
-thread_config/thread_config.test.py
+thread_config/test_thread_config.py
 
-# Starts repeated DNS/ATS/server triplets and can hit transient port reuse when
-# batched with other tests.
-slow_post/quick_server.test.py
+# These must retain this order. The peer tests each start 14 ATS instances and
+# must run after tls_conn_timeout.
+timeout/test_tls_conn_timeout.py
+next_hop/zzz_strategies_peer/test_zzz_strategies_peer.py
+next_hop/zzz_strategies_peer2/test_zzz_strategies_peer2.py
 
-# Increasing a FIFO buffer consumes a per-user pipe quota shared by concurrent
-# ATS processes.
-logging/log_pipe.test.py
+# Starts many ATS instances and intentionally saturates local connections.
+pluginTest/abuse_shield/test_abuse_shield.py
+pluginTest/abuse_shield/test_abuse_shield_h2_errors.py
+pluginTest/abuse_shield/test_abuse_shield_pacing.py
 
-# Readiness scans can encounter transient socket records while other workers
-# rapidly create TCP and Unix listeners.
-basic/copy_config.test.py
-
-# One-shot netcat origins can be contacted before they bind under parallel
-# runner load.
-chunked_encoding/chunked_encoding_h2.test.py
-
-# This startup-failure test depends on ATS exit and diagnostic-log ordering,
-# which is unreliable under parallel runner load.
-remap/remap_load_missing_failure.test.py
-
-# This exact inactivity-timeout diagnostic assertion is unreliable under
-# parallel runner load.
-timeout/default_inactivity_timeout.test.py
-
-# Each must run after tls_conn_timeout and starts 14 ATS instances at once.
-next_hop/zzz_strategies_peer/zzz_strategies_peer.test.py
-next_hop/zzz_strategies_peer2/zzz_strategies_peer2.test.py
-
-# Abuse accounting assertions require isolated traffic and bounded timing.
-pluginTest/abuse_shield/abuse_shield.test.py
-pluginTest/abuse_shield/abuse_shield_h2_errors.test.py
-pluginTest/abuse_shield/abuse_shield_pacing.test.py
-pluginTest/abuse_shield/abuse_shield_jaws.test.py
+# Retry admission scenarios start many TLS origins.
+h2/test_h2_to_origin_safe_retry.py
 
 # Pins exec_thread.limit to 1 and asserts origin connection reuse from a single
 # shared pool; parallel load skews the pooling window this depends on.
-post/post-early-response-100-continue.test.py
+post/test_post_early_response_100_continue.py
 
-# Starts 15 ATS instances and TLS origins for retry admission scenarios.
-h2/h2_to_origin_safe_retry.test.py
+# Increasing a FIFO buffer consumes a per-user pipe quota shared by concurrent
+# ATS processes.
+logging/test_log_pipe.py
+
+# Edge: these were unreliable under parallel runner load as AuTests.
+slow_post/test_quick_server.py
+basic/test_copy_config.py
+chunked_encoding/test_chunked_encoding_h2.py
+remap/test_remap_load_missing_failure.py
+
+# Edge: JAWS abuse accounting requires isolated traffic and bounded timing.
+pluginTest/abuse_shield/test_abuse_shield_jaws.py

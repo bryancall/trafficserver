@@ -24,12 +24,14 @@
 #include "proxy/http/HttpConfig.h"
 #include "tscore/ink_inet.h"
 #include "tsutil/ts_bw_format.h"
+#include "tsutil/LocalBuffer.h"
 
 #include "tscore/ink_platform.h"
 
 #include <strings.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <array>
 
@@ -144,7 +146,7 @@ HttpTransact::strip_at_headers(HTTPHdr &header, AtHeaderSource source, std::int6
 // Support ip_resolve override.
 const MgmtConverter HttpTransact::HOST_RES_CONV{[](const void *data) -> std::string_view {
                                                   const HostResData *host_res_data = static_cast<const HostResData *>(data);
-                                                  return host_res_data->conf_value;
+                                                  return host_res_data->conf_value ? host_res_data->conf_value : "";
                                                 },
                                                 [](void *data, std::string_view src) -> void {
                                                   HostResData *res_data = static_cast<HostResData *>(data);
@@ -809,6 +811,7 @@ find_server_and_update_current_info(HttpTransact::State *s)
     if (s->txn_conf->no_dns_forward_to_parent) {
       Warning("no available parents and the config proxy.config.http.no_dns_just_forward_to_parent, prevents origin lookups.");
       s->parent_result.result = ParentResultType::FAIL;
+      s->current.request_to   = ResolveInfo::HOST_NONE;
       return ResolveInfo::HOST_NONE;
     }
   /* fall through */
@@ -1551,7 +1554,9 @@ HttpTransact::ModifyRequest(State *s)
   }
   // Copy out buf to a hostname just in case its heap header memory is freed during coalescing
   // due to later HdrHeap operations
-  char *hostname = static_cast<char *>(alloca(hostname_len + PORT_PADDING));
+  ts::LocalBuffer<char, 256> hostname_buf(hostname_len + PORT_PADDING);
+  char                      *hostname = hostname_buf.data();
+
   memcpy(hostname, buf.data(), hostname_len);
 
   // Make clang analyzer happy. hostname is non-null iff request.is_target_in_url().
@@ -2096,17 +2101,20 @@ HttpTransact::OSDNSLookup(State *s)
   if (s->redirect_info.redirect_in_process) {
     // If dns lookup was not successful, the code below will handle the error.
     RedirectEnabled::Action action = RedirectEnabled::Action::INVALID;
-    if (true == Machine::instance()->is_self(&s->dns_info.addr.sa)) {
+    // Classify, and check for self, by the IPv4 address a mapped IPv6 address embeds.
+    swoc::IPAddr const target = RedirectEnabled::classified_address(swoc::IPAddr(&s->dns_info.addr.sa));
+    IpEndpoint         target_ep{};
+    target.copy_to(&target_ep.sa);
+    if (true == Machine::instance()->is_self(&target_ep.sa)) {
       action = s->http_config_param->redirect_actions_self_action;
       TxnDbg(dbg_ctl_http_trans, "[OSDNSLookup] Self action - %d.", int(action));
     } else {
       ink_release_assert(s->http_config_param->redirect_actions_map != nullptr);
       auto &addrs = *(s->http_config_param->redirect_actions_map);
-      auto  spot  = addrs.find(swoc::IPAddr(&s->dns_info.addr.sa));
+      auto  spot  = addrs.find(target);
       ink_release_assert(spot != addrs.end()); // Should always find an entry.
       action = std::get<1>(*spot);
-      TxnDbg(dbg_ctl_http_trans, "[OSDNSLookup] Mapped action - %d for family %d.", int(action),
-             int(s->dns_info.active->data.ip.family()));
+      TxnDbg(dbg_ctl_http_trans, "[OSDNSLookup] Mapped action - %d for family %d.", int(action), int(target.family()));
     }
 
     if (action == RedirectEnabled::Action::FOLLOW) {
@@ -3046,6 +3054,9 @@ HttpTransact::HandleCacheOpenReadHit(State *s)
         }
         // override the default version with what the server has
         http_version = s->current.server->http_version;
+      } else {
+        handle_parent_down(s);
+        return;
       }
 
       TxnDbg(dbg_ctl_http_trans, "CacheOpenReadHit - version %d.%d", http_version.get_major(), http_version.get_minor());
@@ -5081,6 +5092,8 @@ HttpTransact::handle_no_cache_operation_on_forward_server_response(State *s)
   case HTTPStatus::PARTIAL_CONTENT:
     // If we get this back we should be just passing it through.
     ink_assert(s->cache_info.action == CacheAction_t::NO_ACTION);
+    SET_VIA_STRING(VIA_SERVER_RESULT, VIA_SERVER_SERVED);
+    SET_VIA_STRING(VIA_PROXY_RESULT, VIA_PROXY_SERVED);
     s->next_action = StateMachineAction_t::SERVER_READ;
     break;
   default:
@@ -5088,6 +5101,8 @@ HttpTransact::handle_no_cache_operation_on_forward_server_response(State *s)
     /* Default behavior is to pass-through response to the client */
 
     ink_assert(s->cache_info.action == CacheAction_t::NO_ACTION);
+    SET_VIA_STRING(VIA_SERVER_RESULT, VIA_SERVER_SERVED);
+    SET_VIA_STRING(VIA_PROXY_RESULT, VIA_PROXY_SERVED);
     s->next_action = StateMachineAction_t::SERVER_READ;
     break;
   }
@@ -5792,8 +5807,8 @@ HttpTransact::check_request_validity(State *s, HTTPHdr *incoming_hdr)
     return RequestError_t::NON_EXISTANT_REQUEST_HEADER;
   }
 
-  // RFC 9112: If chunked is present in Transfer-Encoding, it must be the
-  // final encoding. Reject the request if chunked appears before other values.
+  // RFC 9112 6.1: chunked must be the final transfer coding and appear only once.
+  // The outer loop follows duplicate field lines, so the inner iterator must not.
   if (incoming_hdr->presence(MIME_PRESENCE_TRANSFER_ENCODING)) {
     MIMEField *field         = incoming_hdr->field_find(static_cast<std::string_view>(MIME_FIELD_TRANSFER_ENCODING));
     bool       found_chunked = false;
@@ -5801,13 +5816,18 @@ HttpTransact::check_request_validity(State *s, HTTPHdr *incoming_hdr)
     while (field) {
       HdrCsvIter  enc_val_iter;
       int         enc_val_len;
-      const char *enc_value = enc_val_iter.get_first(field, &enc_val_len);
+      const char *enc_value = enc_val_iter.get_first(field, &enc_val_len, false);
 
       while (enc_value) {
         const char *wks_value = hdrtoken_string_to_wks(enc_value, enc_val_len);
         if (wks_value == HTTP_VALUE_CHUNKED.c_str()) {
+          if (found_chunked) {
+            // chunked repeated
+            return RequestError_t::BAD_HTTP_HEADER_SYNTAX;
+          }
           found_chunked = true;
         } else if (found_chunked) {
+          // a coding after chunked, i.e. chunked not final
           return RequestError_t::BAD_HTTP_HEADER_SYNTAX;
         }
         enc_value = enc_val_iter.get_next(&enc_val_len);
@@ -8311,8 +8331,10 @@ HttpTransact::build_request(State *s, HTTPHdr *base_request, HTTPHdr *outgoing_r
     // to the default port.
     int port = url->port_get();
     if (port != url_canonicalize_port(URLType::HTTP, 0)) {
-      auto  host_len{static_cast<int>(host.length())};
-      char *buf = static_cast<char *>(alloca(host_len + 15));
+      auto                       host_len{static_cast<int>(host.length())};
+      ts::LocalBuffer<char, 256> host_buf(host_len + 15);
+      char                      *buf = host_buf.data();
+
       memcpy(buf, host.data(), host_len);
       host_len += snprintf(buf + host_len, 15, ":%d", port);
       outgoing_request->value_set(static_cast<std::string_view>(MIME_FIELD_HOST),
@@ -8818,10 +8840,10 @@ HttpTransact::build_redirect_response(State *s)
 const char *
 HttpTransact::get_error_string(int erno)
 {
-  if (erno >= 0) {
+  if (erno >= 0 && erno < INK_START_ERRNO) {
     return (strerror(erno));
   } else {
-    switch (-erno) {
+    switch (std::abs(erno)) {
     case ENET_THROTTLING:
       return ("throttling");
     case ESOCK_DENIED:

@@ -429,9 +429,12 @@ Ex_text_block::format(BufferWriter &w, Spec const &spec, Context &ctx)
       if (content) {
         return bwformat(w, spec, TextView{*content});
       }
+      if (block->_text.has_value()) {
+        return bwformat(w, spec, block->_text.value());
+      }
     }
   }
-  return bwformat(w, spec, this->extract(ctx, spec));
+  return bwformat(w, spec, NIL_FEATURE);
 }
 
 // ------------------

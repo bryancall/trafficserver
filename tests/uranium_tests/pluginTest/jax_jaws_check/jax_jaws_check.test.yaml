@@ -1,0 +1,108 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Verify that ja3_fingerprint.so --jaws and jax_fingerprint.so --method JAWS
+# produce identical JAWS v1 fingerprints for the same TLS ClientHello. Both
+# plugins are loaded globally, so one TLS request exercises both. The origin
+# must receive both headers, and the JAWS values the two plugins log must match.
+
+meta: {version: "1.0"}
+
+urtest:
+  description: "Cross-check JAWS v1 fingerprints from ja3_fingerprint and jax_fingerprint"
+  requires: {plugins: [ja3_fingerprint.so, jax_fingerprint.so]}
+  dns: {name: "dns"}
+  server:
+    name: "server"
+    log_validation:
+      contains:
+        - expression: "(?i)x-jaws:"
+          description: "Verify the ja3_fingerprint JAWS header reached the origin."
+        - expression: "(?i)x-jax:"
+          description: "Verify the jax_fingerprint JAWS header reached the origin."
+  client: {name: "client"}
+  ats:
+    name: "ts"
+    process_config: {enable_cache: false, enable_tls: true}
+    records_config:
+      proxy.config.ssl.client.verify.server.policy: "PERMISSIVE"
+      proxy.config.proxy_name: "test.proxy.test"
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: "ja3_fingerprint|jax_fingerprint|http"
+    plugin_config:
+      # ja3_fingerprint adds x-jaws on the server request (SEND_REQUEST_HDR).
+      - "ja3_fingerprint.so --jaws --ja3log"
+      # jax_fingerprint adds x-jax on the client request (READ_REQUEST_HDR).
+      - "jax_fingerprint.so --method JAWS --header x-jax --via-header x-jax-via --log-filename jax_fingerprint --standalone"
+    remap_config:
+      - "map https://jaws.server.test https://jaws.backend.test:{SERVER_HTTPS_PORT}"
+    post_client_commands:
+      - >-
+        for attempt in $(seq 1 150); do
+        grep -q JAWS {LOG_DIR}/ja3_fingerprint.log 2>/dev/null &&
+        grep -q JAWS {LOG_DIR}/jax_fingerprint.log 2>/dev/null && break;
+        sleep 0.1;
+        done;
+        {PYTHON} {TEST_DIR}/compare_jaws_headers.py {LOG_DIR}/ja3_fingerprint.log {LOG_DIR}/jax_fingerprint.log |
+        grep PASS
+    file_checks:
+      - {path: "{LOG_DIR}/ja3_fingerprint.log", contains: "JAWS", timeout: 15}
+      - {path: "{LOG_DIR}/jax_fingerprint.log", contains: "JAWS", timeout: 15}
+
+sessions:
+
+- protocol:
+  - name: tls
+    sni: jaws.server.test
+  - name: tcp
+  - name: ip
+
+  transactions:
+
+  - client-request:
+      method: GET
+      url: /jaws-cross-check
+      version: '1.1'
+      headers:
+        fields:
+        - [ Host, jaws.server.test ]
+        - [ Content-Length, 0 ]
+        - [ uuid, jaws-cross-check-request ]
+
+    # Both plugins should add their respective headers to the proxy request.
+    # ja3_fingerprint.so adds x-jaws on the SEND_REQUEST_HDR hook.
+    # jax_fingerprint.so adds x-jax on the READ_REQUEST_HDR hook (copied to
+    # the server request by ATS before SEND_REQUEST_HDR fires).
+    proxy-request:
+      headers:
+        fields:
+        - [ x-jaws, { as: present } ]
+        - [ x-jax, { as: present } ]
+
+    server-response:
+      status: 200
+      reason: OK
+      headers:
+        fields:
+        - [ Content-Length, 2 ]
+        - [ X-Response, jaws-cross-check-response ]
+        - [ Connection, close ]
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Response, { value: 'jaws-cross-check-response', as: equal } ]

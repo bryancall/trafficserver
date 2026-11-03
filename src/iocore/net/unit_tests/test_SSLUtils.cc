@@ -63,6 +63,12 @@ protected:
     return {};
   }
 
+  bool
+  _is_tls_handshake_complete() const override
+  {
+    return false;
+  }
+
   int
   _verify_certificate(X509_STORE_CTX *) override
   {

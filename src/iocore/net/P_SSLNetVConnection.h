@@ -340,7 +340,12 @@ protected:
   std::string_view _get_tls_group() const override;
   std::string      _get_tls_offered_signature_algorithms() const override;
   std::string      _get_tls_negotiated_signature_algorithm() const override;
-  int              _verify_certificate(X509_STORE_CTX *ctx) override;
+  bool
+  _is_tls_handshake_complete() const override
+  {
+    return this->getSSLHandShakeComplete();
+  }
+  int _verify_certificate(X509_STORE_CTX *ctx) override;
 
   // TLSSessionResumptionSupport
   const IpEndpoint &
@@ -405,6 +410,7 @@ private:
   enum SSLHandshakeStatus sslHandshakeStatus          = SSLHandshakeStatus::SSL_HANDSHAKE_ONGOING;
   bool                    sslClientRenegotiationAbort = false;
   bool                    first_ssl_connect           = true;
+  bool                    _cert_selection_paused      = false;
 
   /** The buffer storing the initial CLIENT_HELLO bytes. */
   MIOBuffer *handShakeBuffer = nullptr;

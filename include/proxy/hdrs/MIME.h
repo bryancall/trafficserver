@@ -1377,10 +1377,14 @@ MIMEHdr::value_get_comma_list(std::string_view name, StrList *list) const
 {
   const MIMEField *field = field_find(name);
 
-  if (field) {
-    return field->value_get_comma_list(list);
+  if (field == nullptr) {
+    return 0;
   }
-  return 0;
+  // Multiple field lines with the same name are equivalent to one comma-joined line (RFC 9110 5.3).
+  for (; field != nullptr; field = field->m_next_dup) {
+    field->value_get_comma_list(list);
+  }
+  return list->count;
 }
 
 /*-------------------------------------------------------------------------

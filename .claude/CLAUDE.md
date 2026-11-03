@@ -22,7 +22,7 @@ with a sophisticated plugin system.
 **Key Technologies:**
 - Language: C++20
 - Build System: CMake (migrated from autotools in v10)
-- Testing: Catch2 (unit tests) + AuTest Python framework (end-to-end tests)
+- Testing: Catch2 (unit tests) + Uranium pytest framework (end-to-end tests)
 - Protocols: TLS, HTTP/1.1, HTTP/2, HTTP/3 (via Quiche)
 
 ## Personal Preferences
@@ -54,9 +54,9 @@ cmake --build build-dev
 cmake --preset release
 cmake --build build-release
 
-# Build with autests enabled
-cmake --preset ci-fedora-autest
-cmake --build build-autest
+# Build with Uranium tests enabled
+cmake --preset ci-fedora-urtest
+cmake --build build-ci
 ```
 
 ### Useful Build Options
@@ -91,47 +91,49 @@ Unit tests are built into executables. Find the test binary and run it directly:
 ./build/src/tscore/test_tscore
 ```
 
-### End-to-End Tests (AuTest)
+### End-to-End Tests (Uranium)
 
-**Enable autests during configuration:**
+End-to-end tests use Uranium, a pytest-based framework. AuTest has been
+removed.
+
+**Enable Uranium tests during configuration:**
 ```bash
-cmake -B build -DENABLE_AUTEST=ON
+cmake -B build --preset ci-fedora-urtest
 cmake --build build
 cmake --install build
 ```
 
-**Run all autests:**
+**Run all Uranium tests:**
 ```bash
-cmake --build build -t autest
+cmake --build build -t urtest
 ```
 
-**Run specific test(s):**
+**Run specific test(s)** with pytest's `-k` selector and `-n` for parallel
+workers:
 ```bash
 cd build/tests
-pipenv install  # First time only
-./autest.sh --sandbox /tmp/sbcursor --clean=none -f <test_name_without_test_py>
+./urtest.sh --no-run-in-container --sandbox /tmp/sbcursor -n 4 -k "cache_control or header_rewrite"
 ```
 
-For example, to run `cache-auth.test.py`:
-```bash
-./autest.sh --sandbox /tmp/sbcursor --clean=none -f cache-auth
-```
+Failed-test sandboxes are kept under the sandbox root; pass `--keep-sandboxes`
+to keep passing ones too.
 
-Most end-to-end test coverage is in `tests/gold_tests/`. The CI system uses the
-Docker image `ci.trafficserver.apache.org/ats/fedora:43` (Fedora version updated
+End-to-end test coverage is in `tests/uranium_tests/`. Tests that cannot run in
+parallel are listed in `tests/serial_tests.txt`. The CI system uses the Docker
+image `ci.trafficserver.apache.org/ats/fedora:44` (Fedora version updated
 regularly).
 
-### Writing Autests
+### Writing Uranium Tests
 
-**New tests should use the `Test.ATSReplayTest()` approach**, which references a
-`replay.yaml` file that describes the test configuration and traffic patterns
-using the Proxy Verifier format. This is simpler, more maintainable, and
-parseable by tools.
+**Prefer direct replay tests**: a `<name>.test.yaml` file that is both the test
+registration and the Proxy Verifier replay, describing the ATS configuration and
+traffic. Use a native `test_<name>.py` pytest function only when a custom client,
+runtime change, or other logic is needed.
 
-**For complete details on writing autests, see:**
-- `doc/developer-guide/testing/autests.en.rst` - Comprehensive guide to autest
+**For complete details on writing Uranium tests, see:**
+- `doc/developer-guide/testing/uranium-tests.en.rst` - Guide to Uranium tests
+- `doc/developer-guide/testing/uranium-api.en.rst` - Fixture and API reference
 - Proxy Verifier format: https://github.com/yahoo/proxy-verifier
-- AuTest framework: https://autestsuite.bitbucket.io/
 
 ## Development Workflow
 
@@ -346,5 +348,4 @@ MIOBuffer *buffer = (MIOBuffer*)malloc(sizeof(MIOBuffer));
 - Official docs: https://trafficserver.apache.org/
 - Developer wiki: https://cwiki.apache.org/confluence/display/TS/
 - CI dashboard: https://ci.trafficserver.apache.org/
-- AuTest framework: https://autestsuite.bitbucket.io/
 - Proxy Verifier: https://github.com/yahoo/proxy-verifier
