@@ -80,10 +80,8 @@ class AbuseShieldHarness:
         """
 
         ats = self._ats_factory.create("ts", enable_tls=tls, enable_cache=True)
-        # abuse_shield logs rule matches and rejected reloads at ERROR.
+        # abuse_shield logs rule matches at ERROR.
         ats.allow_errors(r"ERROR: \[abuse_shield\] Rule \"[^\"]+\" matched for IP=")
-        ats.allow_errors(r"ERROR: \[abuse_shield\] Configuration reload failed")
-        ats.allow_errors(r"ERROR: \[abuse_shield\] Rule 'blocked_ja3' action must be a non-empty sequence")
         if not ats.plugin_exists("abuse_shield.so"):
             pytest.skip("abuse_shield.so is required")
         if jax and not ats.plugin_exists("jax_fingerprint.so"):
@@ -430,10 +428,10 @@ def test_abuse_shield_combined_rule(ats_factory: ATSFactory, services: ServiceFa
     flood = ats.run_shell(f"seq 1 30 | xargs -P 30 -I {{}} curl --max-time 5 -k -s https://127.0.0.1:{ats.https_port}/")
     # Every flood handshake can pass VCONN_START before the rule trips, so none of them need be blocked.
     assert flood.returncode in (0, 123), flood.output
-    blocked = curl.run(f"--insecure --silent --output /dev/null --max-time 2 https://127.0.0.1:{ats.https_port}/")
-    assert blocked.returncode in (28, 35, 52, 55, 56), blocked.output
     wait_for_file_lines(ats.diags_log, r'Rule "combined_abuse" matched for IP=.*actions=\[log,block\]', 1)
     harness.metric(ats, "abuse_shield.actions.blocked", r"abuse_shield.actions.blocked\s+[1-9][0-9]*")
+    blocked = curl.run(f"--insecure --silent --output /dev/null --max-time 2 https://127.0.0.1:{ats.https_port}/")
+    assert blocked.returncode in (28, 35, 52, 55, 56), blocked.output
     harness.metric(ats, "abuse_shield.connections.rejected", r"abuse_shield.connections.rejected\s+[1-9][0-9]*")
 
 
@@ -480,6 +478,9 @@ def test_abuse_shield_fingerprint(ats_factory: ATSFactory, services: ServiceFact
         f'          - "{nonmatching}"\n    action: [log, close]\nenabled: true\n',
         jax=True,
     )
+    # The deliberately invalid reload below is logged at ERROR.
+    ats.allow_errors(r"ERROR: \[abuse_shield\] Configuration reload failed")
+    ats.allow_errors(r"ERROR: \[abuse_shield\] Rule 'blocked_ja3' action must be a non-empty sequence")
     harness.start(ats)
     wait_for_file_lines(ats.diags_log, "Using JAx fingerprint registry 'abuse_shield.fingerprints'", 1)
 
