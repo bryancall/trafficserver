@@ -125,10 +125,10 @@ regularly).
 
 ### Writing Uranium Tests
 
-**Prefer direct replay tests**: a `<name>.test.yaml` manifest that references a
-Proxy Verifier `replay.yaml` describing the ATS configuration and traffic. Use a
-native `test_<name>.py` pytest function only when a custom client, runtime
-change, or other logic is needed.
+**Prefer direct replay tests**: a `<name>.test.yaml` file that is both the test
+registration and the Proxy Verifier replay, describing the ATS configuration and
+traffic. Use a native `test_<name>.py` pytest function only when a custom client,
+runtime change, or other logic is needed.
 
 **For complete details on writing Uranium tests, see:**
 - `doc/developer-guide/testing/uranium-tests.en.rst` - Guide to Uranium tests
