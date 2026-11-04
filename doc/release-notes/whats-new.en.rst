@@ -250,6 +250,10 @@ New :file:`records.yaml` settings in this release:
 
 Other configuration changes:
 
+* Added :ts:cv:`proxy.config.http2.max_ping_frames_per_minute_out` to limit
+  PING frames from origins separately from PING frames from clients. It
+  defaults to ``300``; origin connections previously shared the client limit,
+  ``60`` by default.
 * :ts:cv:`proxy.config.http2.default_buffer_water_mark` now defaults to ``32768``
   and no longer accepts values below ``1024``.
 * :ts:cv:`proxy.config.http.header_field_max_size` and
