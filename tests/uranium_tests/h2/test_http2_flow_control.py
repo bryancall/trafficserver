@@ -35,9 +35,11 @@ def invalid_flow_control_policy_configure_ats(ats_factory: ATSFactory, *, _case:
     direction = "out" if _case == "out-h2" else "in"
     ats = ats_factory.create(f"invalid-policy-{_case}", enable_tls=True, disable_log_checks=True)
     ats.add_default_ssl_files()
-    ats.records.update({
-        f"proxy.config.http2.flow_control.policy_{direction}": 23,
-    })
+    ats.records.update(
+        {
+            f"proxy.config.http2.flow_control.policy_{direction}": 23,
+        }
+    )
     return ats
 
 
@@ -70,7 +72,8 @@ def dynamic_window_settings_cap_configure_ats(ats_factory: ATSFactory, *, _serve
             "proxy.config.http2.active_timeout_in": 5,
             "proxy.config.http2.flow_control.policy_in": 2,
             "proxy.config.http2.max_concurrent_streams_in": 2,
-        })
+        }
+    )
     ats.remap_config.add_line(f"map / http://127.0.0.1:{_server.http_port}")
     return ats
 
@@ -130,7 +133,8 @@ def shrinking_window_configure_ats(ats_factory: ATSFactory, *, _server: OriginSe
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.debug.tags": "http2",
             "proxy.config.http2.initial_window_size_in": 32768,
-        })
+        }
+    )
     ats.remap_config.add_line(f"map / http://127.0.0.1:{_server.port}")
     return ats
 

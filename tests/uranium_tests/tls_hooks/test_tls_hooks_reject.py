@@ -35,10 +35,12 @@ def configure_ats(ats_factory: ATSFactory, *, _hook: str, _reject_async: bool) -
 
     ats = ats_factory.create("ts", enable_tls=True)
     ats.add_default_ssl_files()
-    ats.records.update({
-        "proxy.config.diags.debug.enabled": 1,
-        "proxy.config.diags.debug.tags": "tls_hook_reject|ssl",
-    })
+    ats.records.update(
+        {
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "tls_hook_reject|ssl",
+        }
+    )
     plugin_arguments = f"--hook={_hook}"
     if _reject_async:
         plugin_arguments += " --async"
@@ -63,8 +65,7 @@ def test_tls_hooks_reject(hook: str, reject_async: bool, ats_factory: ATSFactory
     for attempt in range(2):
         probe = services.process(
             f"reject-probe-{attempt}",
-            [sys.executable, TEST_DIRECTORY / "reject_probe.py",
-             str(_ats.https_port)],
+            [sys.executable, TEST_DIRECTORY / "reject_probe.py", str(_ats.https_port)],
         )
         result = probe.run(timeout=15)
         assert result.returncode == 0, result.output

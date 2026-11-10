@@ -33,8 +33,22 @@ SERVER_NAME = b'jax.server.test'
 
 GREASE_CIPHER = 0x0A0A
 CIPHERS = [
-    GREASE_CIPHER, 0x1301, 0x1302, 0x1303, 0xC02B, 0xC02F, 0xC02C, 0xC030, 0xCCA9, 0xCCA8, 0xC013, 0xC014, 0x009C, 0x009D, 0x002F,
-    0x0035
+    GREASE_CIPHER,
+    0x1301,
+    0x1302,
+    0x1303,
+    0xC02B,
+    0xC02F,
+    0xC02C,
+    0xC030,
+    0xCCA9,
+    0xCCA8,
+    0xC013,
+    0xC014,
+    0x009C,
+    0x009D,
+    0x002F,
+    0x0035,
 ]
 
 SIGNATURE_ALGORITHMS = [0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601]
@@ -106,7 +120,7 @@ def client_hello_records(fragment_size: int = 0) -> bytes:
     body += u16_prefixed(b''.join(struct.pack('!HH', t, len(d)) + d for t, d in extensions()))
     handshake = b'\x01' + struct.pack('!I', len(body))[1:] + body
     size = fragment_size or len(handshake)
-    fragments = [handshake[i:i + size] for i in range(0, len(handshake), size)]
+    fragments = [handshake[i : i + size] for i in range(0, len(handshake), size)]
     return b''.join(struct.pack('!BHH', 0x16, 0x0301, len(f)) + f for f in fragments)
 
 
@@ -147,14 +161,16 @@ def expected_ja3_raw_v2(preserve_grease: bool) -> str:
     return (
         f'{versions},{dash_list(CIPHERS, preserve_grease)},{dash_list(types, preserve_grease)},'
         f'{dash_list(GROUPS, preserve_grease)},0,{dash_list(SIGNATURE_ALGORITHMS, preserve_grease)},'
-        f"{'-'.join(p.hex() for p in ALPN_PROTOCOLS)}")
+        f"{'-'.join(p.hex() for p in ALPN_PROTOCOLS)}"
+    )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('port', type=int, help='The TLS port to send the ClientHello to.')
     parser.add_argument(
-        '--fragment-size', type=int, default=0, help='Split the ClientHello across records of at most this many bytes.')
+        '--fragment-size', type=int, default=0, help='Split the ClientHello across records of at most this many bytes.'
+    )
     args = parser.parse_args()
 
     with socket.create_connection(('127.0.0.1', args.port), timeout=5) as sock:

@@ -33,17 +33,9 @@
 #
 #=========================================================================
 
-find_path(
-  ZSTD_INCLUDE_DIR
-  NAMES zstd.h
-  DOC "zstd include directory"
-)
+find_path(ZSTD_INCLUDE_DIR NAMES zstd.h DOC "zstd include directory")
 mark_as_advanced(ZSTD_INCLUDE_DIR)
-find_library(
-  ZSTD_LIBRARY
-  NAMES zstd libzstd
-  DOC "zstd library"
-)
+find_library(ZSTD_LIBRARY NAMES zstd libzstd DOC "zstd library")
 mark_as_advanced(ZSTD_LIBRARY)
 
 if(ZSTD_INCLUDE_DIR)
@@ -59,11 +51,7 @@ if(ZSTD_INCLUDE_DIR)
 endif()
 
 include(FindPackageHandleStandardArgs)
-find_package_handle_standard_args(
-  ZSTD
-  REQUIRED_VARS ZSTD_LIBRARY ZSTD_INCLUDE_DIR
-  VERSION_VAR ZSTD_VERSION
-)
+find_package_handle_standard_args(ZSTD REQUIRED_VARS ZSTD_LIBRARY ZSTD_INCLUDE_DIR VERSION_VAR ZSTD_VERSION)
 
 if(ZSTD_FOUND)
   set(ZSTD_INCLUDE_DIRS "${ZSTD_INCLUDE_DIR}")

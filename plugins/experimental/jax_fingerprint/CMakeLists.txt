@@ -15,8 +15,7 @@
 #
 #######################
 
-set(ENABLE_JAX_METHODS
-    "ja3;ja3_raw;ja3_raw_grease;ja3_v2;ja3_raw_v2;ja3_raw_grease_v2;ja4;ja4h;jaws;jawsv2"
+set(ENABLE_JAX_METHODS "ja3;ja3_raw;ja3_raw_grease;ja3_v2;ja3_raw_v2;ja3_raw_grease_v2;ja4;ja4h;jaws;jawsv2"
     CACHE STRING "Semicolon-separated list of fingerprint methods to compile into jax_fingerprint"
 )
 
@@ -65,9 +64,8 @@ verify_global_plugin(jax_fingerprint)
 verify_remap_plugin(jax_fingerprint)
 
 if(BUILD_TESTING)
-  add_executable(
-    test_jax common/client_hello_summary_test.cc common/utils.cc fingerprint_registry_test.cc
-             ${_jax_test_method_sources}
+  add_executable(test_jax common/client_hello_summary_test.cc common/utils.cc fingerprint_registry_test.cc
+                 ${_jax_test_method_sources}
   )
   target_link_libraries(test_jax PRIVATE Catch2::Catch2WithMain OpenSSL::Crypto OpenSSL::SSL)
   target_include_directories(test_jax BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

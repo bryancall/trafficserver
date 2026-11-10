@@ -48,11 +48,13 @@ def test_jax_fingerprint_raw_v2_alpn(ats_factory: ATSFactory) -> None:
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.debug.tags": "jax_fingerprint",
             "proxy.config.log.max_secs_per_buffer": 1,
-        })
+        }
+    )
     # The fingerprint is logged when the request header is read, before remap,
     # so no remap rule or origin is needed.
     ats.plugin_config.add_lines(
-        [f"jax_fingerprint.so --standalone --method {method} --log-filename {method.lower()}" for method in METHODS])
+        [f"jax_fingerprint.so --standalone --method {method} --log-filename {method.lower()}" for method in METHODS]
+    )
     ats.start()
 
     for alpn, _ in ALPNS:
@@ -60,7 +62,8 @@ def test_jax_fingerprint_raw_v2_alpn(ats_factory: ATSFactory) -> None:
         result = ats.run_shell(
             "printf 'GET / HTTP/1.1\\r\\nHost: jax.server.test\\r\\nConnection: close\\r\\n\\r\\n' | "
             f"openssl s_client -connect 127.0.0.1:{ats.https_port} -servername jax.server.test "
-            f"{alpn_arg}-ign_eof")
+            f"{alpn_arg}-ign_eof"
+        )
         assert result.returncode == 0, result.output
         assert re.search(r"HTTP/1\.1 \d{3}", result.output), result.output
 
