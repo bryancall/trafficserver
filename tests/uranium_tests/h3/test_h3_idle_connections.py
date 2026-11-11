@@ -80,7 +80,7 @@ def configure_server(services: ServiceFactory) -> VerifierServer:
     )
 
 
-def configure_ats(ats_factory: ATSFactory, records: dict[str, int], *, _server: VerifierServer) -> ATS:
+def configure_ats(ats_factory: ATSFactory, records: dict[str, int | str], *, _server: VerifierServer) -> ATS:
     """Configure HTTP/3 with every HTTP/3 application event logged to traffic.out.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
@@ -277,14 +277,15 @@ def test_h3_idle_listener_does_not_tick(ats_factory: ATSFactory, services: Servi
         written = log_time(stamp, run.idle_start)
         if run.idle_start <= written - int(ms) / 1000 and written <= run.idle_end:
             idle.append((int(fd), int(ticks), int(empty), int(connections)))
-    assert idle, f"no listener reported its ticks within the idle period; {len(reports)} reports in all"
-    assert sum(connections for *_, connections in idle) > 0, "no listener that reported during the idle period held a connection"
+    # Listeners with no connections do not show what a connection costs, and would dilute the average.
+    idle = [report for report in idle if report[3] > 0]
+    assert idle, f"no listener holding a connection reported its ticks within the idle period; {len(reports)} reports in all"
 
     empty_ticks = sum(empty for _, _, empty, _ in idle)
     allowed = EMPTY_TICKS_ALLOWED_PER_REPORT * len(idle)
     worst = max(idle, key=lambda report: report[2])
     assert empty_ticks <= allowed, (
-        f"OpenSSL QUIC listeners ticked {empty_ticks} times without reading a datagram in {len(idle)} reports "
-        f"while their clients were silent; expected at most {allowed}. The busiest report, from fd {worst[0]} "
+        f"OpenSSL QUIC listeners holding connections ticked {empty_ticks} times without reading a datagram in "
+        f"{len(idle)} reports while their clients were silent; expected at most {allowed}. The busiest report, from fd {worst[0]} "
         f"with {worst[3]} connections: {worst[1]} ticks, {worst[2]} reading no datagram"
     )
