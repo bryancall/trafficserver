@@ -178,6 +178,8 @@ def run_idle_connections(ats_factory: ATSFactory, services: ServiceFactory, reco
     traffic_out = Path(_ats.traffic_out).read_text(errors="replace")
     stamps = [log_time(stamp, idle_start) for stamp in APP_EVENT_RE.findall(traffic_out)]
     assert stamps, "no HTTP/3 application events were logged, so v_http3 debug output is not reaching traffic.out"
+    # The requests before the idle period log plenty, so a window that misses them all is in the wrong place.
+    assert min(stamps) < idle_start - IDLE_EDGE_SECONDS, "no v_http3 line falls before the idle period, so the clocks disagree"
     return sum(1 for t in stamps if idle_start <= t <= idle_end), idle_end - idle_start
 
 
