@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 import re
 import sys
+from typing import NamedTuple
 
 import pytest
 
@@ -52,7 +53,19 @@ ANSWER_AFTER_IDLE_MAX_MS = 1000
 # allowance so that the two cases cannot overlap.
 WOKEN_EVENTS_EXPECTED_PER_CONNECTION_SECOND = 20
 
+# Each tick of an OpenSSL QUIC listener services every connection on it, so a listener that
+# ticks on a timer costs CPU in proportion to its connections even when none of them has
+# anything to do. Each listener reports its ticks about every 100 ms. One ticked every 2 ms
+# reports about 50 that read no datagram; one ticked only for a datagram or a due QUIC timer
+# reports almost none while its clients are silent.
+EMPTY_TICKS_ALLOWED_PER_REPORT = 2
+
 APP_EVENT_RE = re.compile(r"^\[(\w{3} +\d+ \d\d:\d\d:\d\d\.\d{3})\] .*\(v_http3\) ", re.MULTILINE)
+LISTENER_TICKS_RE = re.compile(
+    r"^\[(\w{3} +\d+ \d\d:\d\d:\d\d\.\d{3})\] .*\(openssl_quic\) listener on fd (\d+) ticked (\d+) times, "
+    r"(\d+) of them reading no datagram, in (\d+) ms with (\d+) connections",
+    re.MULTILINE,
+)
 
 
 def configure_server(services: ServiceFactory) -> VerifierServer:
@@ -147,8 +160,17 @@ def reported_value(pattern: str, output: str) -> float:
     return float(match.group(1))
 
 
-def run_idle_connections(ats_factory: ATSFactory, services: ServiceFactory, records: dict[str, int]) -> tuple[int, float]:
-    """Hold the connections idle and return how many HTTP/3 application events ATS logged meanwhile, and over how long.
+class IdleRun(NamedTuple):
+    """What one run of the idle client saw."""
+
+    idle_events: int
+    idle_start: float
+    idle_end: float
+    traffic_out: str
+
+
+def run_idle_connections(ats_factory: ATSFactory, services: ServiceFactory, records: dict[str, int | str]) -> IdleRun:
+    """Hold the connections idle and count the HTTP/3 application events ATS logged meanwhile.
 
     Each connection has an open request stream partway through its body. After the idle period
     each request stream and each connection must still answer at once.
@@ -180,7 +202,7 @@ def run_idle_connections(ats_factory: ATSFactory, services: ServiceFactory, reco
     assert stamps, "no HTTP/3 application events were logged, so v_http3 debug output is not reaching traffic.out"
     # The requests before the idle period log plenty, so a window that misses them all is in the wrong place.
     assert min(stamps) < idle_start - IDLE_EDGE_SECONDS, "no v_http3 line falls before the idle period, so the clocks disagree"
-    return sum(1 for t in stamps if idle_start <= t <= idle_end), idle_end - idle_start
+    return IdleRun(sum(1 for t in stamps if idle_start <= t <= idle_end), idle_start, idle_end, traffic_out)
 
 
 def test_h3_idle_connections_are_not_woken(ats_factory: ATSFactory, services: ServiceFactory) -> None:
@@ -192,7 +214,8 @@ def test_h3_idle_connections_are_not_woken(ats_factory: ATSFactory, services: Se
     if not (ats_factory.has_feature("TS_USE_QUIC") and ats_factory.has_feature("TS_HAS_OPENSSL_QUIC")):
         pytest.skip("ATS was built without the OpenSSL QUIC backend")
 
-    idle_events, seconds = run_idle_connections(ats_factory, services, {})
+    run = run_idle_connections(ats_factory, services, {})
+    idle_events, seconds = run.idle_events, run.idle_end - run.idle_start
     allowed = IDLE_EVENTS_ALLOWED_PER_CONNECTION * CONNECTIONS
     assert idle_events <= allowed, (
         f"ATS delivered {idle_events} HTTP/3 application events to {CONNECTIONS} idle connections in "
@@ -209,7 +232,8 @@ def test_h3_wake_idle_connections_wakes_them(ats_factory: ATSFactory, services: 
     if not (ats_factory.has_feature("TS_USE_QUIC") and ats_factory.has_feature("TS_HAS_OPENSSL_QUIC")):
         pytest.skip("ATS was built without the OpenSSL QUIC backend")
 
-    idle_events, seconds = run_idle_connections(ats_factory, services, {"proxy.config.quic.server.wake_idle_connections": 1})
+    run = run_idle_connections(ats_factory, services, {"proxy.config.quic.server.wake_idle_connections": 1})
+    idle_events, seconds = run.idle_events, run.idle_end - run.idle_start
     expected = int(WOKEN_EVENTS_EXPECTED_PER_CONNECTION_SECOND * CONNECTIONS * seconds)
     assert idle_events >= expected, (
         f"with wake_idle_connections set, ATS delivered only {idle_events} HTTP/3 application events to "
@@ -231,3 +255,35 @@ def test_h3_idle_connections_outlast_the_transaction_inactivity_timeout(ats_fact
         pytest.skip("ATS was built without QUIC")
 
     run_idle_connections(ats_factory, services, {"proxy.config.http.transaction_no_activity_timeout_in": 1})
+
+
+def test_h3_idle_listener_does_not_tick(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """While its clients are silent, an OpenSSL QUIC listener ticks OpenSSL almost never.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+    if not (ats_factory.has_feature("TS_USE_QUIC") and ats_factory.has_feature("TS_HAS_OPENSSL_QUIC")):
+        pytest.skip("ATS was built without the OpenSSL QUIC backend")
+
+    run = run_idle_connections(ats_factory, services, {"proxy.config.diags.debug.tags": "v_http3|openssl_quic"})
+
+    reports = LISTENER_TICKS_RE.findall(run.traffic_out)
+    assert reports, "no listener reported its ticks, so openssl_quic debug output is not reaching traffic.out"
+    # A report covers the milliseconds before it was written, so count only those that lie wholly inside the idle period.
+    idle = []
+    for stamp, fd, ticks, empty, ms, connections in reports:
+        written = log_time(stamp, run.idle_start)
+        if run.idle_start <= written - int(ms) / 1000 and written <= run.idle_end:
+            idle.append((int(fd), int(ticks), int(empty), int(connections)))
+    assert idle, f"no listener reported its ticks within the idle period; {len(reports)} reports in all"
+    assert sum(connections for *_, connections in idle) > 0, "no listener that reported during the idle period held a connection"
+
+    empty_ticks = sum(empty for _, _, empty, _ in idle)
+    allowed = EMPTY_TICKS_ALLOWED_PER_REPORT * len(idle)
+    worst = max(idle, key=lambda report: report[2])
+    assert empty_ticks <= allowed, (
+        f"OpenSSL QUIC listeners ticked {empty_ticks} times without reading a datagram in {len(idle)} reports "
+        f"while their clients were silent; expected at most {allowed}. The busiest report, from fd {worst[0]} "
+        f"with {worst[3]} connections: {worst[1]} ticks, {worst[2]} reading no datagram"
+    )
