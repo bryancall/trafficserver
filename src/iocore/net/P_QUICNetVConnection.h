@@ -54,6 +54,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #if TS_HAS_QUICHE
 #include <quiche.h>
@@ -85,6 +86,14 @@ public:
   void                    init(SSL *ssl, QUICPacketHandler *packet_handler);
   void                    set_quic_endpoints(IpEndpoint const &local, IpEndpoint const &remote);
   QUICConnectionErrorUPtr create_openssl_stream(uint64_t flags, QUICStreamId &new_stream_id);
+
+  /** Schedules a pass if OpenSSL has something for this connection: the handshake finished, the connection is
+   * closing, the peer opened a stream, a stream has data or a FIN to read, or a stream with data queued can send more.
+   *
+   * The listener that accepted this connection calls this on its own thread after servicing its OpenSSL listener,
+   * which is what reads this connection's datagrams and runs its QUIC timers. Nothing else polls the connection.
+   */
+  void wake_if_openssl_events_pending();
 #elif TS_HAS_QUICHE
   void init(QUICVersion version, QUICConnectionId peer_cid, QUICConnectionId original_cid, UDPConnection *, QUICPacketHandler *);
   void init(QUICVersion version, QUICConnectionId peer_cid, QUICConnectionId original_cid, QUICConnectionId first_cid,
@@ -288,6 +297,10 @@ private:
   void     _schedule_openssl_event(bool delay = true);
   void     _unschedule_openssl_event();
   bool     _openssl_connection_closed() const;
+  bool     _openssl_events_pending();
+
+  /// Kept between polls so that polling a quiet connection does not allocate.
+  std::vector<SSL_POLL_ITEM> _openssl_poll_items;
 #endif
 
   void _propagate_event(int event);

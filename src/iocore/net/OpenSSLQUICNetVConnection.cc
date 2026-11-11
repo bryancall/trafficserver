@@ -209,6 +209,7 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
   this->_openssl_streams.clear();
   this->_openssl_draining_streams.clear();
   this->_openssl_write_closed_streams.clear();
+  this->_openssl_poll_items = {};
 
   if (this->_ssl != nullptr) {
     this->_unbindSSLObject();
@@ -271,8 +272,6 @@ QUICNetVConnection::state_handshake(int event, Event *data)
 
   if (this->closed != 1 && this->_openssl_connection_closed()) {
     this->_schedule_closing_event();
-  } else if (this->closed != 1) {
-    this->_schedule_openssl_event();
   }
 
   return EVENT_DONE;
@@ -312,8 +311,6 @@ QUICNetVConnection::state_established(int event, Event *data)
 
   if (this->closed != 1 && this->_openssl_connection_closed()) {
     this->_schedule_closing_event();
-  } else if (this->closed != 1) {
-    this->_schedule_openssl_event();
   }
 
   return EVENT_DONE;
@@ -878,6 +875,65 @@ QUICNetVConnection::_schedule_openssl_event(bool delay)
       this->_packet_write_ready = this->thread->schedule_imm(this, QUIC_EVENT_PACKET_WRITE_READY);
     }
   }
+}
+
+void
+QUICNetVConnection::wake_if_openssl_events_pending()
+{
+  // Until acceptEvent() has run, an event would reach acceptEvent() rather than a state handler, and acceptEvent()
+  // schedules the first pass itself.
+  if (this->_ssl == nullptr || this->_stream_manager == nullptr || this->closed == 1 || this->_packet_write_ready != nullptr) {
+    return;
+  }
+
+  if (this->_openssl_events_pending()) {
+    this->_schedule_openssl_event(false);
+  }
+}
+
+bool
+QUICNetVConnection::_openssl_events_pending()
+{
+  if (!this->_handshake_completed) {
+    return SSL_is_init_finished(this->_ssl) || this->_openssl_connection_closed();
+  }
+
+  this->_openssl_poll_items.clear();
+  this->_openssl_poll_items.push_back(
+    {SSL_as_poll_descriptor(this->_ssl), SSL_POLL_EVENT_EC | SSL_POLL_EVENT_ECD | SSL_POLL_EVENT_IS, 0});
+
+  for (auto const &[stream_id, stream_ssl] : this->_openssl_streams) {
+    QUICStream *stream = static_cast<QUICStream *>(this->_stream_manager->find_stream(stream_id));
+    if (stream == nullptr) {
+      // The next pass frees this stream's SSL object, so a pass is worth having.
+      return true;
+    }
+
+    uint64_t  events = 0;
+    int const type   = SSL_get_stream_type(stream_ssl);
+    // OpenSSL goes on reporting a stream readable once its FIN has been read.
+    if ((type & SSL_STREAM_TYPE_READ) != 0 && !stream->has_no_more_data()) {
+      events |= SSL_POLL_EVENT_R | SSL_POLL_EVENT_ER;
+    }
+    // A stream with nothing queued can always take more, so its writability says nothing.
+    if ((type & SSL_STREAM_TYPE_WRITE) != 0 && stream->has_data_to_send()) {
+      events |= SSL_POLL_EVENT_W | SSL_POLL_EVENT_EW;
+    }
+    if (events != 0) {
+      this->_openssl_poll_items.push_back({SSL_as_poll_descriptor(stream_ssl), events, 0});
+    }
+  }
+
+  struct timeval const no_wait = {0, 0};
+  size_t               ready   = 0;
+  if (SSL_poll(this->_openssl_poll_items.data(), this->_openssl_poll_items.size(), sizeof(SSL_POLL_ITEM), &no_wait,
+               SSL_POLL_FLAG_NO_HANDLE_EVENTS, &ready) != 1) {
+    // A pass reports whatever went wrong, which a poll cannot.
+    QUICConDebug("SSL_poll failed: %s", ERR_error_string(ERR_peek_error(), nullptr));
+    return true;
+  }
+
+  return ready > 0;
 }
 
 void

@@ -30,6 +30,8 @@
 
 #if TS_HAS_OPENSSL_QUIC
 #include <openssl/ssl.h>
+
+#include <unordered_map>
 #elif TS_HAS_QUICHE
 #include <quiche.h>
 #endif
@@ -54,6 +56,12 @@ protected:
   virtual Continuation *_get_continuation() = 0;
 
   virtual void _recv_packet(int event, UDPPacket *udpPacket) = 0;
+
+  /// Runs as @a conn is queued to be freed, after which nothing may keep a pointer to it.
+  virtual void
+  _on_connection_closed(QUICNetVConnection * /* conn ATS_UNUSED */)
+  {
+  }
 };
 
 class QUICPacketHandlerIn : public NetAccept, public QUICPacketHandler
@@ -91,8 +99,32 @@ private:
   enum class Listen { started, port_not_shared, failed };
 
 #if TS_HAS_OPENSSL_QUIC
+  struct PeerHash {
+    size_t
+    operator()(IpEndpoint const &peer) const
+    {
+      return ats_ip_port_hash(&peer.sa);
+    }
+  };
+  struct PeerEqual {
+    bool
+    operator()(IpEndpoint const &lhs, IpEndpoint const &rhs) const
+    {
+      return ats_ip_addr_port_eq(&lhs.sa, &rhs.sa);
+    }
+  };
+
   SSL   *_listener = nullptr;
   Event *_event    = nullptr;
+
+  /** The open connections this listener accepted, by peer address, which OpenSSL keeps for the life of a connection.
+   *
+   * Only this listener's thread touches the map. Its connections are accepted, run and freed on that thread, since
+   * they share the listener's OpenSSL reactor.
+   */
+  std::unordered_multimap<IpEndpoint, QUICNetVConnection *, PeerHash, PeerEqual> _connections;
+  /// When _wake_connections() next checks every connection rather than only those it read datagrams for.
+  ink_hrtime _next_sweep = 0;
 #elif TS_HAS_QUICHE
   QUICConnectionTable &_ctable;
   quiche_config       &_quiche_config;
@@ -112,6 +144,9 @@ private:
   void _schedule_on(EThread *t);
   void _service_listener();
   void _schedule_event();
+  /// Schedules each connection that OpenSSL has something for, after the listener has been serviced.
+  void _wake_connections();
+  void _on_connection_closed(QUICNetVConnection *conn) override;
 #endif
 };
 

@@ -45,12 +45,25 @@ namespace
 {
 constexpr ink_hrtime OPENSSL_QUIC_EVENT_INTERVAL = HRTIME_MSECONDS(2);
 
+// A datagram is what gives a connection something to do, so a listener checks only the connections it read datagrams
+// for. QUIC timers can change a connection with no datagram, by closing it on idle or ending its drain, and every
+// connection is checked this often so that those are noticed.
+constexpr ink_hrtime OPENSSL_QUIC_SWEEP_INTERVAL = HRTIME_MSECONDS(100);
+
+// The peers remembered between listener passes. Beyond this many datagrams a pass checks every connection, which is
+// no slower than looking up that many peers.
+constexpr size_t OPENSSL_QUIC_MAX_PEERS_PER_PASS = 1024;
+
 DbgCtl dbg_ctl_openssl_quic{"openssl_quic"};
 
 struct PeerCaptureBioState {
   BIO       *inner{nullptr};
   IpEndpoint last_peer;
   bool       have_last_peer{false};
+
+  /// Where the datagrams read since the listener last checked its connections came from.
+  std::vector<IpEndpoint> peers_read;
+  bool                    peers_read_overflowed{false};
 };
 
 thread_local PeerCaptureBioState *active_peer_capture = nullptr;
@@ -124,6 +137,15 @@ update_last_peer(PeerCaptureBioState &state, BIO_MSG const &msg)
     state.last_peer      = peer;
     state.have_last_peer = true;
     active_peer_capture  = &state;
+
+    if (state.peers_read.size() < OPENSSL_QUIC_MAX_PEERS_PER_PASS) {
+      // Datagrams from one peer tend to arrive together, and one entry wakes them all.
+      if (state.peers_read.empty() || !ats_ip_addr_port_eq(&state.peers_read.back().sa, &peer.sa)) {
+        state.peers_read.push_back(peer);
+      }
+    } else {
+      state.peers_read_overflowed = true;
+    }
   }
 }
 
@@ -401,6 +423,8 @@ QUICPacketHandler::~QUICPacketHandler()
 void
 QUICPacketHandler::close_connection(QUICNetVConnection *conn)
 {
+  this->_on_connection_closed(conn);
+
   int isin = ink_atomic_swap(&conn->in_closed_queue, 1);
   if (!isin) {
     this->_closed_con_collector->closedQueue.push(conn);
@@ -704,7 +728,73 @@ QUICPacketHandlerIn::_service_listener()
     vc->set_context(NET_VCONNECTION_IN);
     vc->options.ip_proto  = NetVCOptions::USE_UDP;
     vc->options.ip_family = this->server.accept_addr.sa.sa_family;
+    this->_connections.emplace(remote_addr, vc);
     this_ethread()->schedule_imm(vc, EVENT_NONE, nullptr);
+  }
+
+  this->_wake_connections();
+}
+
+void
+QUICPacketHandlerIn::_wake_connections()
+{
+  ink_assert(this->getThreadAffinity() == this_ethread());
+
+  auto            *capture = peer_capture_state(SSL_get_rbio(this->_listener));
+  ink_hrtime const now     = ink_get_hrtime();
+
+  if (capture == nullptr || capture->peers_read_overflowed || now >= this->_next_sweep) {
+    for (auto const &[peer, vc] : this->_connections) {
+      vc->wake_if_openssl_events_pending();
+    }
+    this->_next_sweep = now + OPENSSL_QUIC_SWEEP_INTERVAL;
+  } else {
+    for (IpEndpoint const &peer : capture->peers_read) {
+      auto [it, end] = this->_connections.equal_range(peer);
+      for (; it != end; ++it) {
+        it->second->wake_if_openssl_events_pending();
+      }
+    }
+    // A connection whose peer address could not be read is filed under the unspecified address, which no datagram
+    // comes from, so those are checked on every pass.
+    IpEndpoint unknown;
+    unknown.setToAnyAddr(this->server.accept_addr.sa.sa_family);
+    auto [it, end] = this->_connections.equal_range(unknown);
+    for (; it != end; ++it) {
+      it->second->wake_if_openssl_events_pending();
+    }
+  }
+
+  if (capture != nullptr) {
+    capture->peers_read.clear();
+    capture->peers_read_overflowed = false;
+  }
+}
+
+void
+QUICPacketHandlerIn::_on_connection_closed(QUICNetVConnection *conn)
+{
+  // The connection was accepted, run and is being freed on this listener's thread, so no other thread can be walking
+  // the map, and once this returns nothing here points at the connection.
+  ink_assert(this->getThreadAffinity() == this_ethread());
+
+  IpEndpoint const &peer = conn->get_remote_endpoint();
+  auto [it, end]         = this->_connections.equal_range(peer);
+  for (; it != end; ++it) {
+    if (it->second == conn) {
+      this->_connections.erase(it);
+      return;
+    }
+  }
+
+  // The peer address is set once, before the connection is filed, so this is not reached. If it were, the map
+  // would be left pointing at a freed connection.
+  ink_assert(!"closed OpenSSL QUIC connection is not filed under its peer address");
+  for (auto i = this->_connections.begin(); i != this->_connections.end(); ++i) {
+    if (i->second == conn) {
+      this->_connections.erase(i);
+      return;
+    }
   }
 }
 
