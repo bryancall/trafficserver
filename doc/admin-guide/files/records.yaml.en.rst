@@ -6302,16 +6302,18 @@ removed in the future without prior notice.
 
 .. ts:cv:: CONFIG proxy.config.quic.server.wake_idle_connections INT 0
 
-   With OpenSSL's QUIC, a connection runs only when it has something to do: a
-   datagram arrived for it and OpenSSL has news for it, such as data to read,
-   a new stream from the peer or room to send queued data, or its own writes
-   need sending. Each listener also checks all of its connections every 100
+   With OpenSSL's QUIC, |TS| runs a connection only when there is work for it:
+   when the application writes to one of its streams, and after a datagram
+   arrives from its client if OpenSSL then has something for it (the handshake
+   finished, the connection is closing, the client opened a stream, a stream
+   has data or a FIN to read, or a stream with queued data can send more).
+   Each listener also checks all of its connections about every 100
    milliseconds, which notices what QUIC timers do without a datagram, such as
    closing a connection that has been idle too long. When this is ``1``, every
-   connection also runs every 2 milliseconds whether or not it has anything to
-   do. That costs CPU on every open connection, idle or not, and is meant only
-   for ruling out the event-driven wake-ups when diagnosing a stall. quiche
-   ignores this setting.
+   connection also runs every 2 milliseconds whether or not it has work. That
+   costs CPU on every open connection, idle or not, and is meant only for
+   ruling the event-driven wake-ups in or out when diagnosing a stalled
+   connection. quiche ignores this setting.
 
 .. ts:cv:: CONFIG proxy.config.quic.server.token_key.filename STRING NULL
    :reloadable:

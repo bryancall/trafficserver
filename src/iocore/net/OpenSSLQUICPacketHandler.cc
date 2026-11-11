@@ -45,9 +45,10 @@ namespace
 {
 constexpr ink_hrtime OPENSSL_QUIC_EVENT_INTERVAL = HRTIME_MSECONDS(2);
 
-// A datagram is what gives a connection something to do, so a listener checks only the connections it read datagrams
-// for. QUIC timers can change a connection with no datagram, by closing it on idle or ending its drain, and every
-// connection is checked this often so that those are noticed.
+// Apart from the application's own writes, which schedule a connection directly, a datagram is what gives a
+// connection something to do, so a listener checks only the connections it read datagrams for. QUIC timers can change a connection
+// with no datagram, by closing it on idle or ending its drain, and every connection is checked this often so that those are
+// noticed.
 constexpr ink_hrtime OPENSSL_QUIC_SWEEP_INTERVAL = HRTIME_MSECONDS(100);
 
 // The most peers the capture BIO remembers between listener passes, counting a run of datagrams from one peer once.
@@ -147,7 +148,7 @@ update_last_peer(PeerCaptureBioState &state, BIO_MSG const &msg)
     active_peer_capture  = &state;
 
     if (state.peers_read.size() < OPENSSL_QUIC_MAX_PEERS_PER_PASS) {
-      // Datagrams from one peer tend to arrive together, and one entry wakes them all.
+      // Datagrams from one peer tend to arrive together, and one entry covers the run.
       if (state.peers_read.empty() || !ats_ip_addr_port_eq(&state.peers_read.back().sa, &peer.sa)) {
         state.peers_read.push_back(peer);
       }

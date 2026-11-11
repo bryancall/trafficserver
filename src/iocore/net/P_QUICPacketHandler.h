@@ -51,7 +51,7 @@ public:
                    struct timespec *send_at_hint = nullptr);
   void close_connection(QUICNetVConnection *conn);
 
-  /// Stops tracking @a conn, which is being freed. Nothing may keep a pointer to it after this returns.
+  /// Stops tracking @a conn, which is being freed. The handler holds no pointer to it once this returns.
   virtual void
   forget_connection(QUICNetVConnection * /* conn ATS_UNUSED */)
   {
@@ -127,7 +127,8 @@ private:
   SSL   *_listener = nullptr;
   Event *_event    = nullptr;
 
-  /** The open connections this listener accepted, by peer address, which OpenSSL keeps for the life of a connection.
+  /** The connections this listener accepted and has not freed, by peer address, which OpenSSL keeps for the life of a
+   * connection.
    *
    * Only this listener's thread touches the map. Its connections are accepted, run and freed on that thread, since
    * they share the listener's OpenSSL reactor.

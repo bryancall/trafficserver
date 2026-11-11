@@ -19,8 +19,8 @@
 
 Each connection first completes a GET, so that every long-lived stream is set up, then
 starts a POST and sends only part of its body. All connections then stay silent for the
-idle period. Afterwards each one finishes its POST and sends another GET, and the time
-ATS takes to answer each is reported.
+idle period. Afterwards each one finishes its POST and sends another GET, and the slowest
+answer of each kind is reported.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import argparse
 import asyncio
 import time
 
-from h3_client import H3ClientProtocol, RequestCase, ResponseState, connect_h3, generated_body, verify_response
+from h3_client import REUSED_HEADER_VALUE, H3ClientProtocol, RequestCase, ResponseState, connect_h3, generated_body, verify_response
 
 GET_CASE = RequestCase("py-get-small", b"GET", "/py-get-small", response_size=100)
 POST_CASE = RequestCase("py-post-small", b"POST", "/py-post-small", request_size=100, response_size=100)
@@ -40,7 +40,7 @@ ANSWER_TIMEOUT = 30
 
 
 def request_headers(authority: str, request_case: RequestCase) -> list[tuple[bytes, bytes]]:
-    """Return the headers h3_client sends, which the replay matches requests by."""
+    """Return a copy of the headers h3_client sends, which the replay matches requests by."""
     return [
         (b":method", request_case.method),
         (b":scheme", b"https"),
@@ -48,7 +48,7 @@ def request_headers(authority: str, request_case: RequestCase) -> list[tuple[byt
         (b":path", request_case.path.encode()),
         (b"user-agent", b"ats-h3-aioquic-uranium"),
         (b"x-h3-python-client", b"aioquic"),
-        (b"x-h3-reused-header", b"stable-python-qpack-value"),
+        (b"x-h3-reused-header", REUSED_HEADER_VALUE),
         (b"x-h3-test-case", request_case.name.encode()),
         (b"uuid", request_case.name.encode()),
         (b"content-type", b"application/octet-stream"),
