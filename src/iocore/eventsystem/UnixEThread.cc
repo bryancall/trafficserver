@@ -325,14 +325,15 @@ EThread::fire_ready_events(ink_hrtime loop_start_time)
     }
   } while (done_one);
 
-  // execute any negative (poll) events
-  if (NegativeQueue.head) {
-    result.event_time = process_queue(&NegativeQueue, &result.ev_count, result.event_time);
+  // What the timed events above scheduled on this thread is still in the local queue, and get_sleep_time() caps the
+  // sleep at DELAY_FOR_RETRY while anything is. Left there, an immediate event they scheduled would wait out that
+  // sleep, and a timer one of them re-armed for less than DELAY_FOR_RETRY would fire only every DELAY_FOR_RETRY.
+  // Sorting the queue now runs the immediate events and lets the timers set how long the thread sleeps.
+  result.event_time = process_queue(&NegativeQueue, &result.ev_count, result.event_time);
 
-    // execute poll events
-    while (Event *e = NegativeQueue.dequeue()) {
-      result.event_time = process_event(e, EVENT_POLL, result.event_time);
-    }
+  // execute any negative (poll) events
+  while (Event *e = NegativeQueue.dequeue()) {
+    result.event_time = process_event(e, EVENT_POLL, result.event_time);
   }
 
   return result;
