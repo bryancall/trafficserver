@@ -942,8 +942,10 @@ QUICNetVConnection::_openssl_events_pending()
   size_t               ready   = 0;
   if (SSL_poll(this->_openssl_poll_items.data(), this->_openssl_poll_items.size(), sizeof(SSL_POLL_ITEM), &no_wait,
                SSL_POLL_FLAG_NO_HANDLE_EVENTS, &ready) != 1) {
-    // A pass reports whatever went wrong, which a poll cannot.
-    QUICConDebug("SSL_poll failed: %s", ERR_error_string(ERR_peek_error(), nullptr));
+    // Leave the failure to a full pass, which handles it, rather than leave the connection unscheduled. The error comes
+    // off the queue so that the pass's own SSL calls do not report it as theirs.
+    QUICConDebug("SSL_poll failed: %s", ERR_error_string(ERR_get_error(), nullptr));
+    ERR_clear_error();
     return true;
   }
 
