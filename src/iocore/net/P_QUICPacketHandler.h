@@ -145,6 +145,8 @@ private:
   void _stop_unstarted_listener();
   void _schedule_on(EThread *t);
   void _service_listener();
+  /// Sets up each connection the OpenSSL listener has accepted and files it under its peer address.
+  void _accept_connections();
   void _schedule_event();
   /// Schedules each connection that OpenSSL has something for, after the listener has been serviced.
   void _wake_connections();

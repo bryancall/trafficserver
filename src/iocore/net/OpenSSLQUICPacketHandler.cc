@@ -50,9 +50,14 @@ constexpr ink_hrtime OPENSSL_QUIC_EVENT_INTERVAL = HRTIME_MSECONDS(2);
 // connection is checked this often so that those are noticed.
 constexpr ink_hrtime OPENSSL_QUIC_SWEEP_INTERVAL = HRTIME_MSECONDS(100);
 
-// The peers remembered between listener passes. Beyond this many datagrams a pass checks every connection, which is
-// no slower than looking up that many peers.
+// The most peers the capture BIO remembers between listener passes, counting a run of datagrams from one peer once.
+// Past it, the pass checks every connection, as the sweep does, rather than growing the list.
 constexpr size_t OPENSSL_QUIC_MAX_PEERS_PER_PASS = 1024;
+
+// The capture BIO hands OpenSSL one datagram at a time, so each tick of the listener reads at most one. A pass ticks
+// until the socket has nothing more to read or it has read this many, so that the socket is drained without one busy
+// listener holding its thread for long.
+constexpr int OPENSSL_QUIC_MAX_DATAGRAMS_PER_PASS = 256;
 
 DbgCtl dbg_ctl_openssl_quic{"openssl_quic"};
 
@@ -64,6 +69,9 @@ struct PeerCaptureBioState {
   /// Where the datagrams read since the listener last checked its connections came from.
   std::vector<IpEndpoint> peers_read;
   bool                    peers_read_overflowed{false};
+
+  /// How many datagrams have been read, which tells the listener whether a tick read one.
+  uint64_t datagrams_read{0};
 };
 
 thread_local PeerCaptureBioState *active_peer_capture = nullptr;
@@ -272,6 +280,7 @@ peer_capture_bio_recvmmsg(BIO *bio, BIO_MSG *msg, size_t stride, size_t num_msg,
   copy_retry_flags(bio, state->inner);
 
   if (result == 1 && num_processed != nullptr && *num_processed > 0) {
+    ++state->datagrams_read;
     update_last_peer(*state, *bio_msg_at(msg, stride, 0));
   }
 
@@ -696,8 +705,22 @@ QUICPacketHandlerIn::_start_listener(int net_thread)
 void
 QUICPacketHandlerIn::_service_listener()
 {
-  SSL_handle_events(this->_listener);
+  auto *capture = peer_capture_state(SSL_get_rbio(this->_listener));
+  for (int tick = 0; tick < OPENSSL_QUIC_MAX_DATAGRAMS_PER_PASS; ++tick) {
+    uint64_t const read_before = capture != nullptr ? capture->datagrams_read : 0;
+    SSL_handle_events(this->_listener);
+    this->_accept_connections();
+    if (capture == nullptr || capture->datagrams_read == read_before) {
+      break;
+    }
+  }
 
+  this->_wake_connections();
+}
+
+void
+QUICPacketHandlerIn::_accept_connections()
+{
   while (SSL *ssl = SSL_accept_connection(this->_listener, SSL_ACCEPT_CONNECTION_NO_BLOCK)) {
     SSL_set_blocking_mode(ssl, 0);
     SSL_set_event_handling_mode(ssl, SSL_VALUE_EVENT_HANDLING_MODE_IMPLICIT);
@@ -729,8 +752,6 @@ QUICPacketHandlerIn::_service_listener()
     this->_connections.emplace(remote_addr, vc);
     this_ethread()->schedule_imm(vc, EVENT_NONE, nullptr);
   }
-
-  this->_wake_connections();
 }
 
 void
