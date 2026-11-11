@@ -13,7 +13,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""Idle HTTP/3 connections cost ATS nothing, and answer at once when the client speaks again."""
+"""Idle HTTP/3 connections are not woken, stay open, and answer at once when the client speaks again."""
 
 from datetime import datetime
 from pathlib import Path
@@ -30,22 +30,26 @@ H3_PYTHON_CLIENT__replay = "replays/h3_server_for_python_client.replay.yaml"
 
 CONNECTIONS = 4
 IDLE_SECONDS = 3.0
-# Events logged within this long of either end of the idle period may belong to the traffic
-# just before or after it, given that traffic.out timestamps have millisecond resolution and
-# a line can be written a little after its event.
+# Lines logged within this long of either end of the idle period may belong to the traffic
+# just before or after it: the partial POST reaches ATS after the client prints its idle
+# start, and a line can be written a little after its event.
 IDLE_EDGE_SECONDS = 0.25
 
-# Every event ATS delivers to the HTTP/3 application is logged under the v_http3 tag. A
-# connection nobody is talking to has nothing to deliver. Each one still sends a few ACKs
-# and may take a PING, which allows for an occasional wake-up but not a steady stream of them.
+# Http3App logs every event it handles under the v_http3 tag, and the HTTP/3 frame reader
+# and QPACK header decoder log there too, so the test counts v_http3 lines. A connection
+# nobody is talking to should log none; the allowance is slack for stray lines from the
+# traffic at either edge of the idle period.
 IDLE_EVENTS_ALLOWED_PER_CONNECTION = 5
 
-# A connection that stopped listening for its own events would answer only when some
-# timer happened to wake it, if ever.
+# A connection that is never woken would not answer at all. One that misses only the
+# wake-up for its own datagrams is still found by the listener's 100 ms sweep, so this
+# bound catches the first and not the second.
 ANSWER_AFTER_IDLE_MAX_MS = 1000
 
 # With proxy.config.quic.server.wake_idle_connections set, each connection runs every 2 ms
 # and hands each of its writable streams VC_EVENT_WRITE_READY, hundreds of events a second.
+# The floor sits well below that so that a slow host still passes, and far above the idle
+# allowance so that the two cases cannot overlap.
 WOKEN_EVENTS_EXPECTED_PER_CONNECTION_SECOND = 20
 
 APP_EVENT_RE = re.compile(r"^\[(\w{3} +\d+ \d\d:\d\d:\d\d\.\d{3})\] .*\(v_http3\) ", re.MULTILINE)
@@ -132,7 +136,11 @@ def log_time(stamp: str, near: float) -> float:
 
 
 def reported_value(pattern: str, output: str) -> float:
-    """Return the number the client printed on the line matching @a pattern."""
+    """Return the number the client printed on the line matching ``pattern``.
+
+    :param pattern: Regular expression whose first group is the number.
+    :param output: The client's standard output.
+    """
 
     match = re.search(pattern, output)
     assert match is not None, f"the client did not report /{pattern}/:\n{output}"
@@ -179,8 +187,8 @@ def test_h3_idle_connections_are_not_woken(ats_factory: ATSFactory, services: Se
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
     """
-    if not ats_factory.has_feature("TS_USE_QUIC"):
-        pytest.skip("ATS was built without QUIC")
+    if not (ats_factory.has_feature("TS_USE_QUIC") and ats_factory.has_feature("TS_HAS_OPENSSL_QUIC")):
+        pytest.skip("ATS was built without the OpenSSL QUIC backend")
 
     idle_events, seconds = run_idle_connections(ats_factory, services, {})
     allowed = IDLE_EVENTS_ALLOWED_PER_CONNECTION * CONNECTIONS
@@ -205,3 +213,19 @@ def test_h3_wake_idle_connections_wakes_them(ats_factory: ATSFactory, services: 
         f"with wake_idle_connections set, ATS delivered only {idle_events} HTTP/3 application events to "
         f"{CONNECTIONS} idle connections in {seconds:.2f} seconds; expected at least {expected}"
     )
+
+
+def test_h3_idle_connections_outlast_the_transaction_inactivity_timeout(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """A quiet HTTP/3 connection stays open past ATS's transaction inactivity timeout.
+
+    The QUIC idle timeout, which the client and ATS agree on in the handshake, decides when a
+    quiet connection closes. The client's ACKs and PINGs keep it alive inside OpenSSL and never
+    reach ATS, so ATS's own inactivity timer must not close the connection meanwhile.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+    if not ats_factory.has_feature("TS_USE_QUIC"):
+        pytest.skip("ATS was built without QUIC")
+
+    run_idle_connections(ats_factory, services, {"proxy.config.http.transaction_no_activity_timeout_in": 1})
