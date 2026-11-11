@@ -712,10 +712,10 @@ QUICPacketHandlerIn::_service_listener()
     for (int tick = 0; tick < OPENSSL_QUIC_MAX_DATAGRAMS_PER_PASS; ++tick) {
       uint64_t const read_before = capture != nullptr ? capture->datagrams_read : 0;
       SSL_handle_events(this->_listener);
-      ++this->_ticks_since_sweep;
+      ++this->_ticks_since_report;
       this->_accept_connections();
       if (capture == nullptr || capture->datagrams_read == read_before) {
-        ++this->_empty_ticks_since_sweep;
+        ++this->_empty_ticks_since_report;
         break;
       }
     }
@@ -732,7 +732,9 @@ bool
 QUICPacketHandlerIn::_listener_wants_tick()
 {
   // OpenSSL needs a tick when the socket has a datagram, when it has datagrams it could not send yet, or when its
-  // earliest timer is due. Any other tick finds nothing to do, yet still services every connection on the listener.
+  // earliest timer is due. A tick at any other time services every connection on the listener for little or nothing.
+  // What a connection's own SSL calls leave to send without ticking, such as stream credit after a read, waits for
+  // the next tick: the connection's next SSL call, the next datagram or the next due timer.
   if (SSL_net_write_desired(this->_listener)) {
     return true;
   }
@@ -748,7 +750,7 @@ QUICPacketHandlerIn::_listener_wants_tick()
   }
 
   struct pollfd readable = {this->server.sock.get_fd(), POLLIN, 0};
-  // A poll() failure ticks, which reads the socket and reports what is wrong with it.
+  // A poll() failure, or an error condition on the socket, ticks, as every pass did before.
   return ::poll(&readable, 1, 0) != 0;
 }
 
@@ -800,17 +802,6 @@ QUICPacketHandlerIn::_wake_connections()
     for (auto const &[peer, vc] : this->_connections) {
       vc->wake_if_openssl_events_pending();
     }
-    if (now >= this->_next_sweep) {
-      if (this->_last_sweep != 0) {
-        Dbg(dbg_ctl_openssl_quic,
-            "listener on fd %d ticked %u times, %u of them reading no datagram, in %" PRId64 " ms with %zu connections",
-            this->server.sock.get_fd(), this->_ticks_since_sweep, this->_empty_ticks_since_sweep,
-            ink_hrtime_to_msec(now - this->_last_sweep), this->_connections.size());
-      }
-      this->_last_sweep              = now;
-      this->_ticks_since_sweep       = 0;
-      this->_empty_ticks_since_sweep = 0;
-    }
     this->_next_sweep = now + OPENSSL_QUIC_SWEEP_INTERVAL;
   } else {
     for (IpEndpoint const &peer : capture->peers_read) {
@@ -832,6 +823,20 @@ QUICPacketHandlerIn::_wake_connections()
   if (capture != nullptr) {
     capture->peers_read.clear();
     capture->peers_read_overflowed = false;
+  }
+
+  // The report keeps its own schedule, since a pass that checks every connection because the peer list overflowed
+  // also puts off the sweep.
+  if (this->_last_tick_report == 0) {
+    this->_last_tick_report = now;
+  } else if (now - this->_last_tick_report >= OPENSSL_QUIC_SWEEP_INTERVAL) {
+    Dbg(dbg_ctl_openssl_quic,
+        "listener on fd %d ticked %u times, %u of them reading no datagram, in %" PRId64 " ms with %zu connections",
+        this->server.sock.get_fd(), this->_ticks_since_report, this->_empty_ticks_since_report,
+        ink_hrtime_to_msec(now - this->_last_tick_report), this->_connections.size());
+    this->_last_tick_report         = now;
+    this->_ticks_since_report       = 0;
+    this->_empty_ticks_since_report = 0;
   }
 }
 
