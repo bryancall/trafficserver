@@ -55,9 +55,10 @@ WOKEN_EVENTS_EXPECTED_PER_CONNECTION_SECOND = 20
 
 # Each tick of an OpenSSL QUIC listener services every connection on it, so a listener that
 # ticks on a timer costs CPU in proportion to its connections even when none of them has
-# anything to do. Each listener reports its ticks about every 100 ms. One ticked every 2 ms
-# reports about 50 that read no datagram; one ticked only for a datagram or a due QUIC timer
-# reports almost none while its clients are silent.
+# anything to do. Each listener reports its ticks about every 100 ms. One ticked on each of
+# its passes, which are scheduled 2 ms apart but run when the net thread wakes, reported 11
+# per report on average that read no datagram on a debug build with ASAN. One ticked only for
+# a datagram or a due QUIC timer reports almost none while its clients are silent.
 EMPTY_TICKS_ALLOWED_PER_REPORT = 2
 
 APP_EVENT_RE = re.compile(r"^\[(\w{3} +\d+ \d\d:\d\d:\d\d\.\d{3})\] .*\(v_http3\) ", re.MULTILINE)

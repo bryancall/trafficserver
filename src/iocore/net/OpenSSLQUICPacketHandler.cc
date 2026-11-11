@@ -37,6 +37,7 @@
 #include <openssl/ssl.h>
 
 #include <cerrno>
+#include <poll.h>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -706,19 +707,49 @@ QUICPacketHandlerIn::_start_listener(int net_thread)
 void
 QUICPacketHandlerIn::_service_listener()
 {
-  auto *capture = peer_capture_state(SSL_get_rbio(this->_listener));
-  for (int tick = 0; tick < OPENSSL_QUIC_MAX_DATAGRAMS_PER_PASS; ++tick) {
-    uint64_t const read_before = capture != nullptr ? capture->datagrams_read : 0;
-    SSL_handle_events(this->_listener);
-    ++this->_ticks_since_sweep;
-    this->_accept_connections();
-    if (capture == nullptr || capture->datagrams_read == read_before) {
-      ++this->_empty_ticks_since_sweep;
-      break;
+  if (this->_listener_wants_tick()) {
+    auto *capture = peer_capture_state(SSL_get_rbio(this->_listener));
+    for (int tick = 0; tick < OPENSSL_QUIC_MAX_DATAGRAMS_PER_PASS; ++tick) {
+      uint64_t const read_before = capture != nullptr ? capture->datagrams_read : 0;
+      SSL_handle_events(this->_listener);
+      ++this->_ticks_since_sweep;
+      this->_accept_connections();
+      if (capture == nullptr || capture->datagrams_read == read_before) {
+        ++this->_empty_ticks_since_sweep;
+        break;
+      }
     }
+  } else {
+    // A connection's own SSL calls tick the reactor it shares with the listener, which can read a new client's first
+    // datagram and queue that connection for accepting.
+    this->_accept_connections();
   }
 
   this->_wake_connections();
+}
+
+bool
+QUICPacketHandlerIn::_listener_wants_tick()
+{
+  // OpenSSL needs a tick when the socket has a datagram, when it has datagrams it could not send yet, or when its
+  // earliest timer is due. Any other tick finds nothing to do, yet still services every connection on the listener.
+  if (SSL_net_write_desired(this->_listener)) {
+    return true;
+  }
+
+  struct timeval timeout     = {0, 0};
+  int            is_infinite = 0;
+  if (SSL_get_event_timeout(this->_listener, &timeout, &is_infinite) != 1) {
+    ERR_clear_error();
+    return true;
+  }
+  if (!is_infinite && timeout.tv_sec == 0 && timeout.tv_usec == 0) {
+    return true;
+  }
+
+  struct pollfd readable = {this->server.sock.get_fd(), POLLIN, 0};
+  // A poll() failure ticks, which reads the socket and reports what is wrong with it.
+  return ::poll(&readable, 1, 0) != 0;
 }
 
 void

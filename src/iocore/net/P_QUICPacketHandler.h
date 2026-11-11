@@ -158,6 +158,8 @@ private:
   void _stop_unstarted_listener();
   void _schedule_on(EThread *t);
   void _service_listener();
+  /// Whether OpenSSL has anything for a tick of the listener to do: a datagram to read or send, or a timer due.
+  bool _listener_wants_tick();
   /// Sets up each connection the OpenSSL listener has accepted and files it under its peer address.
   void _accept_connections();
   void _schedule_event();
