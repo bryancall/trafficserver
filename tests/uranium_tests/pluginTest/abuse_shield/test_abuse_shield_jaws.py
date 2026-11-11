@@ -51,7 +51,8 @@ def test_abuse_shield_jaws(ats_factory: ATSFactory, services: ServiceFactory, me
     ats.add_default_ssl_files()
     options = " --jaws-grease-tracking" if method == "JAWSV2" else ""
     ats.plugin_config.add_lines(
-        [f"jax_fingerprint.so --method {method} --export shield.jaws{options}", "abuse_shield.so shield.yaml"])
+        [f"jax_fingerprint.so --method {method} --export shield.jaws{options}", "abuse_shield.so shield.yaml"]
+    )
     value = JAWS_FINGERPRINTS[method] if is_matching else "nonmatching-fingerprint"
     ats.write_config_file(
         "shield.yaml",
@@ -90,7 +91,8 @@ def test_abuse_shield_jaws(ats_factory: ATSFactory, services: ServiceFactory, me
     while True:
         metrics = ats.traffic_ctl("metric", "get", *(f"abuse_shield.fingerprints.{name}" for name in expected))
         mismatched = [
-            name for name, count in expected.items()
+            name
+            for name, count in expected.items()
             if metrics.returncode != 0 or not re.search(rf"abuse_shield.fingerprints.{name}\s+{count}\b", metrics.stdout)
         ]
         if not mismatched or time.monotonic() >= deadline:

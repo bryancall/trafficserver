@@ -25,14 +25,8 @@ def configure_origin(services: ServiceFactory) -> OriginServer:
 
     origin = services.origin("pp-allowlist-server")
     origin.add_response(
-        {
-            "headers": "GET /get HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-            "body": ""
-        },
-        {
-            "headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-            "body": "allowlist ok"
-        },
+        {"headers": "GET /get HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "body": ""},
+        {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "body": "allowlist ok"},
     )
     return origin
 
@@ -51,7 +45,8 @@ def configure_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
             "proxy.config.http.proxy_protocol_allowlist": "192.0.2.1",
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.debug.tags": "proxyprotocol",
-        })
+        }
+    )
     return ats
 
 
@@ -80,9 +75,11 @@ def test_proxy_protocol_allowlist(ats_factory: ATSFactory, services: ServiceFact
     assert "200" in result.stdout, f"Non-PP TLS traffic should bypass proxy_protocol_allowlist.\n{result.output}"
 
     result = curl.run(f"-sS -o /dev/null --max-time 5 --haproxy-protocol {http_url}", timeout=10)
-    assert result.returncode in (52, 56), \
+    assert result.returncode in (52, 56), (
         f"PP-prefaced HTTP traffic should be rejected when the peer is not allowlisted.\n{result.output}"
+    )
 
     result = curl.run(f"-k -sS -o /dev/null --max-time 5 --haproxy-protocol {https_url}", timeout=10)
-    assert result.returncode in (35, 52, 56), \
+    assert result.returncode in (35, 52, 56), (
         f"PP-prefaced TLS traffic should be rejected when the peer is not allowlisted.\n{result.output}"
+    )

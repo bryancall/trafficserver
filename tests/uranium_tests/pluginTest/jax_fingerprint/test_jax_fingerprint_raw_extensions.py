@@ -60,10 +60,12 @@ def test_jax_fingerprint_raw_extensions(ats_factory: ATSFactory) -> None:
     ats = ats_factory.create("ts", enable_tls=True)
     if not ats.plugin_exists("jax_fingerprint.so"):
         pytest.skip("jax_fingerprint.so is required")
-    ats.records.update({
-        "proxy.config.diags.debug.enabled": 1,
-        "proxy.config.diags.debug.tags": "jax_fingerprint",
-    })
+    ats.records.update(
+        {
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "jax_fingerprint",
+        }
+    )
     ats.plugin_config.add_lines([f"jax_fingerprint.so --method {method}" for method in EXPECTED])
     ats.plugin_config.add_line("jax_fingerprint.so --method JAWSV2 --jaws-grease-tracking")
     ats.start()

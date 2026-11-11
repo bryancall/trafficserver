@@ -70,21 +70,16 @@ def configure_ats(ats_factory: ATSFactory, *, origin: OriginServer) -> ATS:
             "proxy.config.ssl.server.session_ticket.enable": 1,
             "proxy.config.ssl.server.session_ticket.number": 2,
             "proxy.config.log.max_secs_per_buffer": 1,
-        })
+        }
+    )
     ats.set_logging_yaml(
         {
-            "logging":
-                {
-                    "formats": [{
-                        "name": "tls_signature_algorithms",
-                        "format": "%<cqup> %<cqssv> %<cqssig> %<cqssin> %<cqssr>"
-                    }],
-                    "logs": [{
-                        "filename": "tls_signature_algorithms",
-                        "format": "tls_signature_algorithms"
-                    }],
-                }
-        })
+            "logging": {
+                "formats": [{"name": "tls_signature_algorithms", "format": "%<cqup> %<cqssv> %<cqssig> %<cqssin> %<cqssr>"}],
+                "logs": [{"filename": "tls_signature_algorithms", "format": "tls_signature_algorithms"}],
+            }
+        }
+    )
     return ats
 
 
@@ -101,7 +96,8 @@ def handshake(ats: ATS, path: str, tls_option: str, sigalgs: str, session_option
     request = f"GET {path} HTTP/1.1\\r\\nHost: example.com\\r\\nConnection: close\\r\\n\\r\\n"
     result = ats.run_shell(
         f'printf "{request}" | openssl s_client -quiet -connect 127.0.0.1:{ats.https_port} '
-        f"-servername example.com {tls_option} -sigalgs {sigalgs} {session_option}")
+        f"-servername example.com {tls_option} -sigalgs {sigalgs} {session_option}"
+    )
     assert result.returncode == 0, result.output
 
 

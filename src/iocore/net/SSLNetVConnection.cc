@@ -2053,6 +2053,10 @@ SSLNetVConnection::_beReadyToTransferData()
     if (this->write.vio.ntodo() <= 0) {
       this->readSignalDone(VC_EVENT_WRITE_COMPLETE, nh);
     }
+  } else if (ret == SSL_WAIT_FOR_HOOK && this->is_invoked_state()) {
+    // A plugin holds the handshake, and reenable() resumes it. Rescheduling
+    // here can put this VC straight back on the write ready list being
+    // drained, spinning the thread.
   } else {
     this->writeReschedule(nh);
   }
@@ -2491,6 +2495,10 @@ SSLNetVConnection::_ssl_connect()
       Metrics::Counter::increment(ssl_rsb.origin_session_reused_count);
       Dbg(dbg_ctl_ssl_origin_session_cache, "reused session to origin server");
     } else {
+      // The origin can decline an offered session, so the resumption state and
+      // the cached curve and group recorded at lookup do not describe this
+      // full handshake.
+      TLSSessionResumptionSupport::clear();
       Dbg(dbg_ctl_ssl_origin_session_cache, "new session to origin server");
     }
     return SSL_ERROR_NONE;

@@ -23,38 +23,27 @@ import pytest
 from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceFactory, wait_for_file_lines
 
 GOOD_TOKEN = (
-    "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9."
-    "eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjE5MjMwNTYwODR9."
-    "zw_wFQ-wvrWmfPLGj3hAUWn-GOHkiJZi2but4KV0paY")
-EXPIRED_TOKEN = (
-    "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9."
-    "eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjF9."
-    "GkdlOPHQc6BqS4Q6x79GeYuVFO2zuGbaPZZsJfD6ir8")
+    "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjE5MjMwNTYwODR9.zw_wFQ-wvrWmfPLGj3hAUWn-GOHkiJZi2but4KV0paY"
+)
+EXPIRED_TOKEN = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjF9.GkdlOPHQc6BqS4Q6x79GeYuVFO2zuGbaPZZsJfD6ir8"
 SECOND_KEY_TOKEN = (
-    "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9."
-    "eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjE5MjMwNTYwODR9."
-    "ozH4sNwgcOlTZT0l4RQlVCH_osxz9yI1HCBesEv-jYg")
-MISSING_ISS_TOKEN = (
-    "eyJhbGciOiJIUzI1NiIsImtpZCI6IjAifQ."
-    "eyJleHAiOjcyODQxODg0OTl9."
-    "wQOWi2nZEWVdFobE6hldi79rUgbPeyuJ4ZUDaD7_JEE")
+    "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjE5MjMwNTYwODR9.ozH4sNwgcOlTZT0l4RQlVCH_osxz9yI1HCBesEv-jYg"
+)
+MISSING_ISS_TOKEN = "eyJhbGciOiJIUzI1NiIsImtpZCI6IjAifQ.eyJleHAiOjcyODQxODg0OTl9.wQOWi2nZEWVdFobE6hldi79rUgbPeyuJ4ZUDaD7_JEE"
 # A token with alg "none" must be rejected before any key lookup.
 ALG_NONE_TOKEN = "eyJhbGciOiJub25lIn0.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjcyODQxODg0OTl9."
 # A token with no alg header at all.
-MISSING_ALG_TOKEN = (
-    "eyJraWQiOiIwIn0."
-    "eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjcyODQxODg0OTl9."
-    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+MISSING_ALG_TOKEN = "eyJraWQiOiIwIn0.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjcyODQxODg0OTl9.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 # RS256 against the oct (HMAC) key: the algorithm does not fit the key type.
 KEY_TYPE_MISMATCH_TOKEN = (
-    "eyJhbGciOiJSUzI1NiIsImtpZCI6IjAifQ."
-    "eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjcyODQxODg0OTl9."
-    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+    "eyJhbGciOiJSUzI1NiIsImtpZCI6IjAifQ.eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjcyODQxODg0OTl9.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+)
 # HS512 against a key pinned to HS256: rejected even though the HMAC verifies.
 ALG_MISMATCH_TOKEN = (
     "eyJhbGciOiJIUzUxMiIsImtpZCI6IjAifQ."
     "eyJpc3MiOiJpc3N1ZXIiLCJleHAiOjcyODQxODg0OTl9."
-    "vPIaTGbrn0WuZ1Tyd9K8TVjL71MWG9kT6M3mjqYvht_jNIZ7KRcIRfioQgpXgJP44bVfV73J3fAOi0iNtQ2XnQ")
+    "vPIaTGbrn0WuZ1Tyd9K8TVjL71MWG9kT6M3mjqYvht_jNIZ7KRcIRfioQgpXgJP44bVfV73J3fAOi0iNtQ2XnQ"
+)
 
 # The diagnostic each rejected token must leave in traffic.out.
 REJECTION_LOGS = (
@@ -89,10 +78,7 @@ def configure_server(*, _services: ServiceFactory) -> OriginServer:
     )
     origin.add_response(
         {"headers": "GET /someasset.ts HTTP/1.1\r\nHost: somehost\r\n\r\n"},
-        {
-            "headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-            "body": "somebody"
-        },
+        {"headers": "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", "body": "somebody"},
     )
     origin.add_response(
         {"headers": "GET /crossdomain.xml HTTP/1.1\r\nHost: somehost\r\n\r\n"},
@@ -114,14 +100,16 @@ def configure_ats(*, _ats_factory: ATSFactory, _origin: OriginServer) -> ATS:
     ats = _ats_factory.create("ats", enable_cache=False)
     if not ats.plugin_exists("uri_signing.so"):
         pytest.skip("uri_signing.so is not installed")
-    ats.records.update({
-        "proxy.config.diags.debug.enabled": 1,
-        "proxy.config.diags.debug.tags": "uri_signing|http",
-    })
+    ats.records.update(
+        {
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "uri_signing|http",
+        }
+    )
     ats.copy_to_config("config.json", "run_sign.sh", "signer.json")
     ats.remap_config.add_line(
-        f"map http://somehost/ http://127.0.0.1:{_origin.port}/ "
-        f"@plugin=uri_signing.so @pparam={ats.config_directory}/config.json")
+        f"map http://somehost/ http://127.0.0.1:{_origin.port}/ @plugin=uri_signing.so @pparam={ats.config_directory}/config.json"
+    )
     return ats
 
 

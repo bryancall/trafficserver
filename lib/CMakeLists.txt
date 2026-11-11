@@ -68,10 +68,7 @@ add_subdirectory(fastlz)
 if(NOT EXTERNAL_LIBSWOC)
   message(STATUS "Using internal libswoc")
   add_subdirectory(swoc)
-  set(SWOC_INCLUDE_DIR
-      ${CMAKE_SOURCE_DIR}/lib/swoc/include
-      PARENT_SCOPE
-  )
+  set(SWOC_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/lib/swoc/include PARENT_SCOPE)
 endif()
 
 add_library(systemtap::systemtap INTERFACE IMPORTED GLOBAL)
@@ -95,22 +92,10 @@ add_subdirectory(ls-hpack)
 # to upstream this change
 if(ENABLE_HIGHWAY_DISPATCH AND NOT EXTERNAL_HWY)
   message(STATUS "Using internal highway")
-  set(HWY_FORCE_STATIC_LIBS
-      ON
-      CACHE BOOL "Ignore BUILD_SHARED_LIBS" FORCE
-  )
-  set(HWY_ENABLE_INSTALL
-      OFF
-      CACHE BOOL "Install library" FORCE
-  )
-  set(HWY_ENABLE_EXAMPLES
-      OFF
-      CACHE BOOL "Build examples" FORCE
-  )
-  set(HWY_ENABLE_TESTS
-      OFF
-      CACHE BOOL "Enable HWY tests" FORCE
-  )
+  set(HWY_FORCE_STATIC_LIBS ON CACHE BOOL "Ignore BUILD_SHARED_LIBS" FORCE)
+  set(HWY_ENABLE_INSTALL OFF CACHE BOOL "Install library" FORCE)
+  set(HWY_ENABLE_EXAMPLES OFF CACHE BOOL "Build examples" FORCE)
+  set(HWY_ENABLE_TESTS OFF CACHE BOOL "Enable HWY tests" FORCE)
   add_subdirectory(highway)
   add_library(hwy::hwy ALIAS hwy)
   add_library(hwy::hwy_contrib ALIAS hwy_contrib)

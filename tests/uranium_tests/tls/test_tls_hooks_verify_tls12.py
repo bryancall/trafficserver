@@ -54,7 +54,8 @@ def configure_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
             '  - dest_ip: "*"',
             "    ssl_cert_name: server.pem",
             "    ssl_key_name: server.key",
-        ))
+        )
+    )
     ats.records.update(
         {
             "proxy.config.diags.debug.enabled": 1,
@@ -64,7 +65,8 @@ def configure_ats(ats_factory: ATSFactory, *, _origin: OriginServer) -> ATS:
             "proxy.config.ssl.client.TLSv1_3.enabled": 0,
             "proxy.config.ssl.origin_session_cache.enabled": 0,
             "proxy.config.url_remap.pristine_host_hdr": 1,
-        })
+        }
+    )
     ats.remap_config.add_line(f"map https://bar.com:{ats.https_port}/ https://127.0.0.1:{_origin.https_port}")
     ats.write_config_file("sni.yaml", "sni:\n- fqdn: bar.com\n  verify_server_policy: PERMISSIVE\n")
     ats.copy_custom_plugin("{AtsTestPluginsDir}/ssl_verify_test.so")
@@ -88,7 +90,8 @@ def test_tls_hooks_verify_tls12(ats_factory: ATSFactory, services: ServiceFactor
         _ats,
         (
             f"--resolve 'bar.com:{_ats.https_port}:127.0.0.1' --insecure --silent --output /dev/null "
-            f"--write-out 'status=%{{http_code}}\\n' 'https://bar.com:{_ats.https_port}'"),
+            f"--write-out 'status=%{{http_code}}\\n' 'https://bar.com:{_ats.https_port}'"
+        ),
     )
     assert result.returncode == 0, result.output
     assert "status=200" in result.stdout, f"The permissive origin connection should succeed.\n{result.output}"
@@ -96,11 +99,12 @@ def test_tls_hooks_verify_tls12(ats_factory: ATSFactory, services: ServiceFactor
     _ats.stop()
     diags = _ats.diags_log.read_text(errors="replace")
     assert (
-        "WARNING: TS_EVENT_SSL_VERIFY_SERVER plugin failed the origin certificate check for 127.0.0.1.  "
-        "Action=Continue SNI=bar.com") in diags, diags
+        "WARNING: TS_EVENT_SSL_VERIFY_SERVER plugin failed the origin certificate check for 127.0.0.1.  Action=Continue SNI=bar.com"
+    ) in diags, diags
 
     traffic_out = _ats.traffic_out.read_text(errors="replace")
-    assert re.search(r"Server verify callback 0 [\da-fx]+? - event is good SNI=bar\.com error HS", traffic_out), \
+    assert re.search(r"Server verify callback 0 [\da-fx]+? - event is good SNI=bar\.com error HS", traffic_out), (
         f"The verify callback should run.\n{traffic_out}"
+    )
     callbacks = re.findall(r"Server verify callback 0 [^\n]*SNI=bar\.com", traffic_out)
     assert len(callbacks) == 1, f"The origin handshake should not be retried.\n{traffic_out}"

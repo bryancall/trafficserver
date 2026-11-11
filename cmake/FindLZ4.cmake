@@ -33,17 +33,9 @@
 #
 #=========================================================================
 
-find_path(
-  LZ4_INCLUDE_DIR
-  NAMES lz4.h
-  DOC "lz4 include directory"
-)
+find_path(LZ4_INCLUDE_DIR NAMES lz4.h DOC "lz4 include directory")
 mark_as_advanced(LZ4_INCLUDE_DIR)
-find_library(
-  LZ4_LIBRARY
-  NAMES lz4 liblz4
-  DOC "lz4 library"
-)
+find_library(LZ4_LIBRARY NAMES lz4 liblz4 DOC "lz4 library")
 mark_as_advanced(LZ4_LIBRARY)
 
 if(LZ4_INCLUDE_DIR)
@@ -59,11 +51,7 @@ if(LZ4_INCLUDE_DIR)
 endif()
 
 include(FindPackageHandleStandardArgs)
-find_package_handle_standard_args(
-  LZ4
-  REQUIRED_VARS LZ4_LIBRARY LZ4_INCLUDE_DIR
-  VERSION_VAR LZ4_VERSION
-)
+find_package_handle_standard_args(LZ4 REQUIRED_VARS LZ4_LIBRARY LZ4_INCLUDE_DIR VERSION_VAR LZ4_VERSION)
 
 if(LZ4_FOUND)
   set(LZ4_INCLUDE_DIRS "${LZ4_INCLUDE_DIR}")
