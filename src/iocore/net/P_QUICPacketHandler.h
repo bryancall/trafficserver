@@ -31,6 +31,8 @@
 #if TS_HAS_OPENSSL_QUIC
 #include <openssl/ssl.h>
 
+#include <functional>
+#include <string_view>
 #include <unordered_map>
 #elif TS_HAS_QUICHE
 #include <quiche.h>
@@ -105,7 +107,13 @@ private:
     size_t
     operator()(IpEndpoint const &peer) const
     {
-      return ats_ip_port_hash(&peer.sa);
+      // ats_ip_port_hash() runs a cryptographic hash over an IPv6 address, which is more than a lookup for every
+      // datagram can afford.
+      if (peer.isIp6()) {
+        std::string_view const addr{reinterpret_cast<char const *>(&peer.sin6.sin6_addr), sizeof(peer.sin6.sin6_addr)};
+        return std::hash<std::string_view>{}(addr) ^ peer.sin6.sin6_port;
+      }
+      return std::hash<uint64_t>{}((static_cast<uint64_t>(peer.sin.sin_addr.s_addr) << 16) | peer.sin.sin_port);
     }
   };
   struct PeerEqual {
