@@ -328,7 +328,7 @@ EThread::fire_ready_events(ink_hrtime loop_start_time)
   // What the timed events above scheduled on this thread is still in the local queue, and get_sleep_time() caps the
   // sleep at DELAY_FOR_RETRY while anything is. Left there, an immediate event they scheduled would wait out that
   // sleep, and a timer one of them re-armed for less than DELAY_FOR_RETRY would fire only every DELAY_FOR_RETRY.
-  // Sorting the queue now runs the immediate events and lets the timers set how long the thread sleeps.
+  // Sorting the queue here runs the immediate events and lets the timers set how long the thread sleeps.
   result.event_time = process_queue(&NegativeQueue, &result.ev_count, result.event_time);
 
   // execute any negative (poll) events
@@ -348,8 +348,8 @@ EThread::get_sleep_time(ink_hrtime event_time, Metrics::Slice *current_slice)
     if (EventQueueExternal.localQueue.empty()) {
       sleep_time = std::min(sleep_time, HRTIME_MSECONDS(thread_max_heartbeat_mseconds));
     } else {
-      // Because of a missed lock, Timed-Event and Negative-Event have been pushed into localQueue for retry in awhile.
-      // Therefore, we have to set the limitation of sleep time in order to handle the next retry in time.
+      // Only what the poll events queued as they ran is left here: their next run, a retry after a missed lock, or an
+      // event they scheduled. Waking within DELAY_FOR_RETRY handles it in time.
       sleep_time = std::min(sleep_time, DELAY_FOR_RETRY);
     }
     ++(current_slice->_wait);
