@@ -423,8 +423,6 @@ QUICPacketHandler::~QUICPacketHandler()
 void
 QUICPacketHandler::close_connection(QUICNetVConnection *conn)
 {
-  this->_on_connection_closed(conn);
-
   int isin = ink_atomic_swap(&conn->in_closed_queue, 1);
   if (!isin) {
     this->_closed_con_collector->closedQueue.push(conn);
@@ -772,10 +770,10 @@ QUICPacketHandlerIn::_wake_connections()
 }
 
 void
-QUICPacketHandlerIn::_on_connection_closed(QUICNetVConnection *conn)
+QUICPacketHandlerIn::forget_connection(QUICNetVConnection *conn)
 {
-  // The connection was accepted, run and is being freed on this listener's thread, so no other thread can be walking
-  // the map, and once this returns nothing here points at the connection.
+  // The connection was accepted, runs and is freed on this listener's thread, so no other thread can be walking the
+  // map.
   ink_assert(this->getThreadAffinity() == this_ethread());
 
   IpEndpoint const &peer = conn->get_remote_endpoint();

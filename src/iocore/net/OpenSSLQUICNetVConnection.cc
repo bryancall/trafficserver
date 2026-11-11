@@ -201,6 +201,11 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
   QUICConDebug("Free connection, %zu stream objects still held, %zu of them draining", this->_openssl_streams.size(),
                this->_openssl_draining_streams.size());
 
+  // The listener finds this connection by its peer address, which clear() resets below.
+  if (this->_packet_handler != nullptr) {
+    this->_packet_handler->forget_connection(this);
+  }
+
   this->_unschedule_openssl_event();
 
   for (auto &[stream_id, stream_ssl] : this->_openssl_streams) {

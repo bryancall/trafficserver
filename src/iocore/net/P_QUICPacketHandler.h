@@ -49,6 +49,12 @@ public:
                    struct timespec *send_at_hint = nullptr);
   void close_connection(QUICNetVConnection *conn);
 
+  /// Stops tracking @a conn, which is being freed. Nothing may keep a pointer to it after this returns.
+  virtual void
+  forget_connection(QUICNetVConnection * /* conn ATS_UNUSED */)
+  {
+  }
+
 protected:
   Event                                  *_collector_event      = nullptr;
   std::unique_ptr<QUICClosedConCollector> _closed_con_collector = nullptr;
@@ -56,12 +62,6 @@ protected:
   virtual Continuation *_get_continuation() = 0;
 
   virtual void _recv_packet(int event, UDPPacket *udpPacket) = 0;
-
-  /// Runs as @a conn is queued to be freed, after which nothing may keep a pointer to it.
-  virtual void
-  _on_connection_closed(QUICNetVConnection * /* conn ATS_UNUSED */)
-  {
-  }
 };
 
 class QUICPacketHandlerIn : public NetAccept, public QUICPacketHandler
@@ -81,6 +81,8 @@ public:
   void          init_accept(EThread *t) override;
 
 #if TS_HAS_OPENSSL_QUIC
+  void forget_connection(QUICNetVConnection *conn) override;
+
   /** Accepts on net threads 0..k-1, up to the first whose listener fails, each with its own copy of this acceptor, UDP
    * socket and OpenSSL listener.
    *
@@ -146,7 +148,6 @@ private:
   void _schedule_event();
   /// Schedules each connection that OpenSSL has something for, after the listener has been serviced.
   void _wake_connections();
-  void _on_connection_closed(QUICNetVConnection *conn) override;
 #endif
 };
 
