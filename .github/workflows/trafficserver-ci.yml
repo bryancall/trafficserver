@@ -49,7 +49,7 @@ jobs:
       labels: yahoo-enterprise-ubuntu-x86
     timeout-minutes: 180
     container:
-      image: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
+      image: docker.ouroath.com:4443/edge/fedora45-trafficserver-ci:latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -98,7 +98,7 @@ jobs:
       labels: yahoo-enterprise-ubuntu-x86
     timeout-minutes: 180
     container:
-      image: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
+      image: docker.ouroath.com:4443/edge/fedora45-trafficserver-ci:latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -137,7 +137,7 @@ jobs:
       labels: yahoo-enterprise-ubuntu-x86
     timeout-minutes: 180
     container:
-      image: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
+      image: docker.ouroath.com:4443/edge/fedora45-trafficserver-ci:latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -191,7 +191,7 @@ jobs:
       labels: yahoo-enterprise-ubuntu-x86
     timeout-minutes: 180
     env:
-      URTEST_IMAGE: docker.ouroath.com:4443/edge/fedora44-trafficserver-ci:latest
+      URTEST_IMAGE: docker.ouroath.com:4443/edge/fedora45-trafficserver-ci:latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
