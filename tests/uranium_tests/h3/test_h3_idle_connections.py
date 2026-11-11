@@ -1,0 +1,173 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information regarding
+#  copyright ownership.  The ASF licenses this file to you under
+#  the Apache License, Version 2.0 (the "License"); you may not use
+#  this file except in compliance with the License.  You may obtain
+#  a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+"""Idle HTTP/3 connections cost ATS nothing, and answer at once when the client speaks again."""
+
+from datetime import datetime
+from pathlib import Path
+import re
+import sys
+
+import pytest
+
+from tools.uranium.services import ATS, ATSFactory, ProcessService, ServiceFactory, VerifierServer
+
+TEST_DIRECTORY = Path(__file__).parent
+
+H3_PYTHON_CLIENT__replay = "replays/h3_server_for_python_client.replay.yaml"
+
+CONNECTIONS = 4
+IDLE_SECONDS = 3.0
+# Events logged within this long of either end of the idle period may belong to the traffic
+# just before or after it, given that traffic.out timestamps have millisecond resolution and
+# a line can be written a little after its event.
+IDLE_EDGE_SECONDS = 0.25
+
+# Every event ATS delivers to the HTTP/3 application is logged under the v_http3 tag. A
+# connection nobody is talking to has nothing to deliver. Each one still sends a few ACKs
+# and may take a PING, which allows for an occasional wake-up but not a steady stream of them.
+IDLE_EVENTS_ALLOWED_PER_CONNECTION = 5
+
+# A connection that stopped listening for its own events would answer only when some
+# timer happened to wake it, if ever.
+ANSWER_AFTER_IDLE_MAX_MS = 1000
+
+APP_EVENT_RE = re.compile(r"^\[(\w{3} +\d+ \d\d:\d\d:\d\d\.\d{3})\] .*\(v_http3\) ", re.MULTILINE)
+
+
+def configure_server(services: ServiceFactory) -> VerifierServer:
+    """Create the origin that answers the GETs and the POST.
+
+    :param services: Factory owning support services and their cleanup.
+    """
+
+    return services.verifier_server(
+        "server-h3-idle-connections", H3_PYTHON_CLIENT__replay, verbose=False, other_args="--poll-timeout 30000"
+    )
+
+
+def configure_ats(ats_factory: ATSFactory, *, _server: VerifierServer) -> ATS:
+    """Configure HTTP/3 with every HTTP/3 application event logged to traffic.out.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param _server: Test-local server configured by the test.
+    """
+
+    ats = ats_factory.create("ts-h3-idle-connections", enable_tls=True, enable_quic=True, enable_cache=False)
+    ats.set_startup_timeout(60)
+    ats.add_default_ssl_files()
+    ats.ssl_multicert_config.add_lines(
+        (
+            "ssl_multicert:",
+            '  - dest_ip: "*"',
+            "    ssl_cert_name: server.pem",
+            "    ssl_key_name: server.key",
+        )
+    )
+    ats.records.update(
+        {
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "v_http3",
+            "proxy.config.quic.server.stateless_retry_enabled": 0,
+        }
+    )
+    ats.remap_config.add_line(f"map / http://127.0.0.1:{_server.http_port}")
+    return ats
+
+
+def configure_client(services: ServiceFactory, *, _ats: ATS) -> ProcessService:
+    """Create the aioquic client that holds the connections idle.
+
+    :param services: Factory owning support services and their cleanup.
+    :param _ats: Test-local ats configured by the test.
+    """
+
+    return services.process(
+        "client",
+        (
+            sys.executable,
+            TEST_DIRECTORY / "py_h3_client" / "h3_idle_connections.py",
+            "--addr",
+            f"127.0.0.1:{_ats.https_port}",
+            "--authority",
+            f"py.example.com:{_ats.https_port}",
+            "--server-name",
+            "py.example.com",
+            "--connections",
+            str(CONNECTIONS),
+            "--idle-seconds",
+            str(IDLE_SECONDS),
+        ),
+    )
+
+
+def log_time(stamp: str, near: float) -> float:
+    """Convert a traffic.out timestamp, which has no year, to seconds since the epoch.
+
+    :param stamp: The timestamp, such as "Nov  9 14:18:35.729".
+    :param near: A time in seconds since the epoch close to when the line was written.
+    """
+
+    year = datetime.fromtimestamp(near).year
+    candidates = [datetime.strptime(f"{y} {stamp}", "%Y %b %d %H:%M:%S.%f").timestamp() for y in (year - 1, year, year + 1)]
+    return min(candidates, key=lambda t: abs(t - near))
+
+
+def reported_value(pattern: str, output: str) -> float:
+    """Return the number the client printed on the line matching @a pattern."""
+
+    match = re.search(pattern, output)
+    assert match is not None, f"the client did not report /{pattern}/:\n{output}"
+    return float(match.group(1))
+
+
+def test_h3_idle_connections_are_not_woken(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """While its clients are silent, ATS delivers almost no events to their HTTP/3 connections.
+
+    Each connection has an open request stream partway through its body. After the idle period
+    each request stream and each connection must still answer at once.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+    if not ats_factory.has_feature("TS_USE_QUIC"):
+        pytest.skip("ATS was built without QUIC")
+    _server = configure_server(services)
+    _ats = configure_ats(ats_factory, _server=_server)
+    _client = configure_client(services, _ats=_ats)
+
+    _server.start()
+    _ats.start()
+    result = _client.run(timeout=120)
+    assert result.returncode == 0, result.output
+    assert f"completed the idle checks on {CONNECTIONS} HTTP/3 connections" in result.stdout
+
+    idle_start = reported_value(r"idle start ([0-9.]+)", result.stdout) + IDLE_EDGE_SECONDS
+    idle_end = reported_value(r"idle end ([0-9.]+)", result.stdout) - IDLE_EDGE_SECONDS
+    assert idle_end - idle_start >= IDLE_SECONDS / 2, f"the idle period was cut short: {result.stdout}"
+
+    traffic_out = Path(_ats.traffic_out).read_text(errors="replace")
+    stamps = [log_time(stamp, idle_start) for stamp in APP_EVENT_RE.findall(traffic_out)]
+    assert stamps, "no HTTP/3 application events were logged, so v_http3 debug output is not reaching traffic.out"
+    idle_events = sum(1 for t in stamps if idle_start <= t <= idle_end)
+    allowed = IDLE_EVENTS_ALLOWED_PER_CONNECTION * CONNECTIONS
+    assert idle_events <= allowed, (
+        f"ATS delivered {idle_events} HTTP/3 application events to {CONNECTIONS} idle connections in "
+        f"{idle_end - idle_start:.2f} seconds; expected at most {allowed}"
+    )
+
+    for what in ("POST finished after idle", "GET after idle"):
+        answer_ms = reported_value(rf"slowest {what}: ([0-9]+) ms", result.stdout)
+        assert answer_ms <= ANSWER_AFTER_IDLE_MAX_MS, f"the slowest {what} took {answer_ms:.0f} ms"
