@@ -710,8 +710,10 @@ QUICPacketHandlerIn::_service_listener()
   for (int tick = 0; tick < OPENSSL_QUIC_MAX_DATAGRAMS_PER_PASS; ++tick) {
     uint64_t const read_before = capture != nullptr ? capture->datagrams_read : 0;
     SSL_handle_events(this->_listener);
+    ++this->_ticks_since_sweep;
     this->_accept_connections();
     if (capture == nullptr || capture->datagrams_read == read_before) {
+      ++this->_empty_ticks_since_sweep;
       break;
     }
   }
@@ -766,6 +768,17 @@ QUICPacketHandlerIn::_wake_connections()
   if (capture == nullptr || capture->peers_read_overflowed || now >= this->_next_sweep) {
     for (auto const &[peer, vc] : this->_connections) {
       vc->wake_if_openssl_events_pending();
+    }
+    if (now >= this->_next_sweep) {
+      if (this->_last_sweep != 0) {
+        Dbg(dbg_ctl_openssl_quic,
+            "listener on fd %d ticked %u times, %u of them reading no datagram, in %" PRId64 " ms with %zu connections",
+            this->server.sock.get_fd(), this->_ticks_since_sweep, this->_empty_ticks_since_sweep,
+            ink_hrtime_to_msec(now - this->_last_sweep), this->_connections.size());
+      }
+      this->_last_sweep              = now;
+      this->_ticks_since_sweep       = 0;
+      this->_empty_ticks_since_sweep = 0;
     }
     this->_next_sweep = now + OPENSSL_QUIC_SWEEP_INTERVAL;
   } else {

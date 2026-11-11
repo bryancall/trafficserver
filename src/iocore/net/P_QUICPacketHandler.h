@@ -136,6 +136,10 @@ private:
   std::unordered_multimap<IpEndpoint, QUICNetVConnection *, PeerHash, PeerEqual> _connections;
   /// When _wake_connections() next checks every connection rather than only those it read datagrams for.
   ink_hrtime _next_sweep = 0;
+  /// When it last did, and how many times the OpenSSL listener was ticked since, for the openssl_quic debug tag.
+  ink_hrtime _last_sweep              = 0;
+  uint32_t   _ticks_since_sweep       = 0;
+  uint32_t   _empty_ticks_since_sweep = 0;
 #elif TS_HAS_QUICHE
   QUICConnectionTable &_ctable;
   quiche_config       &_quiche_config;
