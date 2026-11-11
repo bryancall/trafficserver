@@ -374,6 +374,8 @@ Http3App::_handle_uni_stream_on_write_ready(int /* event */, VIO *vio)
       uint8_t buf[] = {static_cast<uint8_t>(it->second)};
       vio->get_writer()->write(buf, sizeof(uint8_t));
       this->_is_control_stream_initialized = true;
+      // The QUIC connection sends what a stream's writer holds only when the VIO is reenabled.
+      vio->reenable();
     } else {
       size_t nwritten = 0;
       bool   all_done = false;
@@ -381,6 +383,9 @@ Http3App::_handle_uni_stream_on_write_ready(int /* event */, VIO *vio)
       vio->nbytes += nwritten;
       if (all_done) {
         vio->done();
+      }
+      if (nwritten > 0) {
+        vio->reenable();
       }
     }
     break;
