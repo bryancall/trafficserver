@@ -895,6 +895,11 @@ QUICNetVConnection::wake_if_openssl_events_pending()
     return;
   }
 
+  // OpenSSL answers the client's ACKs and PINGs and enforces the QUIC idle timeout, so ATS sees nothing while a client
+  // keeps a quiet connection alive. Counting each check as activity leaves the QUIC idle timeout alone to decide when
+  // such a connection closes, rather than the inactivity timeout a transaction set on it.
+  this->netActivity();
+
   if (this->_openssl_events_pending()) {
     this->_schedule_openssl_event(false);
   }

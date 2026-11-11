@@ -91,7 +91,9 @@ public:
    * closing, the peer opened a stream, a stream has data or a FIN to read, or a stream with data queued can send more.
    *
    * The listener that accepted this connection calls this on its own thread after servicing its OpenSSL listener,
-   * which is what reads this connection's datagrams and runs its QUIC timers. Nothing else polls the connection.
+   * which is what reads this connection's datagrams and runs its QUIC timers. Each call also counts as activity for
+   * the connection's inactivity timeout. Apart from this, a connection runs when its own streams' writers schedule
+   * it, or every 2 ms when wake_idle_connections is set.
    */
   void wake_if_openssl_events_pending();
 
