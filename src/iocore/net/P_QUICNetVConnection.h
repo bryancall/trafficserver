@@ -94,6 +94,10 @@ public:
    * which is what reads this connection's datagrams and runs its QUIC timers. Nothing else polls the connection.
    */
   void wake_if_openssl_events_pending();
+
+  /// Whether each connection also runs every 2 ms whether or not OpenSSL has anything for it, which
+  /// proxy.config.quic.server.wake_idle_connections sets at startup.
+  static inline bool wake_idle_connections = false;
 #elif TS_HAS_QUICHE
   void init(QUICVersion version, QUICConnectionId peer_cid, QUICConnectionId original_cid, UDPConnection *, QUICPacketHandler *);
   void init(QUICVersion version, QUICConnectionId peer_cid, QUICConnectionId original_cid, QUICConnectionId first_cid,

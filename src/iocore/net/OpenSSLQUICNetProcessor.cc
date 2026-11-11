@@ -56,6 +56,8 @@ QUICNetProcessor::start(int, size_t /* stacksize ATS_UNUSED */)
   QUICConfig::startup();
   QUICCertConfig::startup();
 
+  QUICNetVConnection::wake_idle_connections = RecGetRecordInt("proxy.config.quic.server.wake_idle_connections").value_or(0) != 0;
+
   return 0;
 }
 

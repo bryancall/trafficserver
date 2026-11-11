@@ -277,6 +277,8 @@ QUICNetVConnection::state_handshake(int event, Event *data)
 
   if (this->closed != 1 && this->_openssl_connection_closed()) {
     this->_schedule_closing_event();
+  } else if (this->closed != 1 && wake_idle_connections) {
+    this->_schedule_openssl_event();
   }
 
   return EVENT_DONE;
@@ -316,6 +318,8 @@ QUICNetVConnection::state_established(int event, Event *data)
 
   if (this->closed != 1 && this->_openssl_connection_closed()) {
     this->_schedule_closing_event();
+  } else if (this->closed != 1 && wake_idle_connections) {
+    this->_schedule_openssl_event();
   }
 
   return EVENT_DONE;

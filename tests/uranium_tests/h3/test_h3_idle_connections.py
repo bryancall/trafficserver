@@ -44,6 +44,10 @@ IDLE_EVENTS_ALLOWED_PER_CONNECTION = 5
 # timer happened to wake it, if ever.
 ANSWER_AFTER_IDLE_MAX_MS = 1000
 
+# With proxy.config.quic.server.wake_idle_connections set, each connection runs every 2 ms
+# and hands each of its writable streams VC_EVENT_WRITE_READY, hundreds of events a second.
+WOKEN_EVENTS_EXPECTED_PER_CONNECTION_SECOND = 20
+
 APP_EVENT_RE = re.compile(r"^\[(\w{3} +\d+ \d\d:\d\d:\d\d\.\d{3})\] .*\(v_http3\) ", re.MULTILINE)
 
 
@@ -58,10 +62,11 @@ def configure_server(services: ServiceFactory) -> VerifierServer:
     )
 
 
-def configure_ats(ats_factory: ATSFactory, *, _server: VerifierServer) -> ATS:
+def configure_ats(ats_factory: ATSFactory, records: dict[str, int], *, _server: VerifierServer) -> ATS:
     """Configure HTTP/3 with every HTTP/3 application event logged to traffic.out.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
+    :param records: Records to set on top of the defaults.
     :param _server: Test-local server configured by the test.
     """
 
@@ -81,6 +86,7 @@ def configure_ats(ats_factory: ATSFactory, *, _server: VerifierServer) -> ATS:
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.debug.tags": "v_http3",
             "proxy.config.quic.server.stateless_retry_enabled": 0,
+            **records,
         }
     )
     ats.remap_config.add_line(f"map / http://127.0.0.1:{_server.http_port}")
@@ -133,19 +139,18 @@ def reported_value(pattern: str, output: str) -> float:
     return float(match.group(1))
 
 
-def test_h3_idle_connections_are_not_woken(ats_factory: ATSFactory, services: ServiceFactory) -> None:
-    """While its clients are silent, ATS delivers almost no events to their HTTP/3 connections.
+def run_idle_connections(ats_factory: ATSFactory, services: ServiceFactory, records: dict[str, int]) -> tuple[int, float]:
+    """Hold the connections idle and return how many HTTP/3 application events ATS logged meanwhile, and over how long.
 
     Each connection has an open request stream partway through its body. After the idle period
     each request stream and each connection must still answer at once.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
+    :param records: Records to set on top of the defaults.
     """
-    if not ats_factory.has_feature("TS_USE_QUIC"):
-        pytest.skip("ATS was built without QUIC")
     _server = configure_server(services)
-    _ats = configure_ats(ats_factory, _server=_server)
+    _ats = configure_ats(ats_factory, records, _server=_server)
     _client = configure_client(services, _ats=_ats)
 
     _server.start()
@@ -154,6 +159,10 @@ def test_h3_idle_connections_are_not_woken(ats_factory: ATSFactory, services: Se
     assert result.returncode == 0, result.output
     assert f"completed the idle checks on {CONNECTIONS} HTTP/3 connections" in result.stdout
 
+    for what in ("POST finished after idle", "GET after idle"):
+        answer_ms = reported_value(rf"slowest {what}: ([0-9]+) ms", result.stdout)
+        assert answer_ms <= ANSWER_AFTER_IDLE_MAX_MS, f"the slowest {what} took {answer_ms:.0f} ms"
+
     idle_start = reported_value(r"idle start ([0-9.]+)", result.stdout) + IDLE_EDGE_SECONDS
     idle_end = reported_value(r"idle end ([0-9.]+)", result.stdout) - IDLE_EDGE_SECONDS
     assert idle_end - idle_start >= IDLE_SECONDS / 2, f"the idle period was cut short: {result.stdout}"
@@ -161,13 +170,38 @@ def test_h3_idle_connections_are_not_woken(ats_factory: ATSFactory, services: Se
     traffic_out = Path(_ats.traffic_out).read_text(errors="replace")
     stamps = [log_time(stamp, idle_start) for stamp in APP_EVENT_RE.findall(traffic_out)]
     assert stamps, "no HTTP/3 application events were logged, so v_http3 debug output is not reaching traffic.out"
-    idle_events = sum(1 for t in stamps if idle_start <= t <= idle_end)
+    return sum(1 for t in stamps if idle_start <= t <= idle_end), idle_end - idle_start
+
+
+def test_h3_idle_connections_are_not_woken(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """While its clients are silent, ATS delivers almost no events to their HTTP/3 connections.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+    if not ats_factory.has_feature("TS_USE_QUIC"):
+        pytest.skip("ATS was built without QUIC")
+
+    idle_events, seconds = run_idle_connections(ats_factory, services, {})
     allowed = IDLE_EVENTS_ALLOWED_PER_CONNECTION * CONNECTIONS
     assert idle_events <= allowed, (
         f"ATS delivered {idle_events} HTTP/3 application events to {CONNECTIONS} idle connections in "
-        f"{idle_end - idle_start:.2f} seconds; expected at most {allowed}"
+        f"{seconds:.2f} seconds; expected at most {allowed}"
     )
 
-    for what in ("POST finished after idle", "GET after idle"):
-        answer_ms = reported_value(rf"slowest {what}: ([0-9]+) ms", result.stdout)
-        assert answer_ms <= ANSWER_AFTER_IDLE_MAX_MS, f"the slowest {what} took {answer_ms:.0f} ms"
+
+def test_h3_wake_idle_connections_wakes_them(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """proxy.config.quic.server.wake_idle_connections makes every OpenSSL QUIC connection run on a timer.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    """
+    if not (ats_factory.has_feature("TS_USE_QUIC") and ats_factory.has_feature("TS_HAS_OPENSSL_QUIC")):
+        pytest.skip("ATS was built without the OpenSSL QUIC backend")
+
+    idle_events, seconds = run_idle_connections(ats_factory, services, {"proxy.config.quic.server.wake_idle_connections": 1})
+    expected = int(WOKEN_EVENTS_EXPECTED_PER_CONNECTION_SECOND * CONNECTIONS * seconds)
+    assert idle_events >= expected, (
+        f"with wake_idle_connections set, ATS delivered only {idle_events} HTTP/3 application events to "
+        f"{CONNECTIONS} idle connections in {seconds:.2f} seconds; expected at least {expected}"
+    )
