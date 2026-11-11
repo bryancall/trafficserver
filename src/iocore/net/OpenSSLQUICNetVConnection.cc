@@ -214,7 +214,9 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
   this->_openssl_streams.clear();
   this->_openssl_draining_streams.clear();
   this->_openssl_write_closed_streams.clear();
-  this->_openssl_poll_items = {};
+  // The allocator reuses this object without running its destructor, so the buffer is released here, which
+  // clearing alone would not do.
+  std::vector<SSL_POLL_ITEM>().swap(this->_openssl_poll_items);
 
   if (this->_ssl != nullptr) {
     this->_unbindSSLObject();
