@@ -35,7 +35,6 @@ env:
   LC_ALL: C.UTF-8
   LANG: C.UTF-8
   CCACHE_DIR: /tmp/ats-ccache
-  URTEST_MAX_WORKERS: 8
 
 defaults:
   run:
@@ -210,7 +209,6 @@ jobs:
             --init \
             --cap-add=SYS_PTRACE \
             --network=host \
-            --env URTEST_MAX_WORKERS \
             --env CCACHE_DIR=/tmp/ccache \
             --env GITHUB_WORKSPACE=/workspace \
             --env LANG \
@@ -276,14 +274,7 @@ jobs:
             find "${artifact_root}" \( -name '*.sock' -o -name '*.socket' -o -name 'cache.db' \) -delete
           }
 
-          # Each worker runs a full ATS plus its origins and clients, so allow
-          # two CPUs per worker and never more workers than CPUs.
-          urtest_workers=$(( $(nproc) / 2 ))
-          if (( urtest_workers > URTEST_MAX_WORKERS )); then
-            urtest_workers=${URTEST_MAX_WORKERS}
-          elif (( urtest_workers < 1 )); then
-            urtest_workers=1
-          fi
+          urtest_workers=$(nproc)
 
           echo "Running Uranium tests with ${urtest_workers} workers on $(nproc) CPUs"
           urtest_status=0
