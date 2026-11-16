@@ -743,8 +743,12 @@ QUICNetVConnection::_accept_openssl_streams()
 void
 QUICNetVConnection::_process_openssl_streams()
 {
-  std::vector<QUICStreamId> stream_ids;
-  stream_ids.reserve(this->_openssl_streams.size());
+  // Each pass looks a stream up once and keeps the pointer for the second loop. Nothing in a
+  // pass deletes a QUICStream: the application closes one from its read or write completion
+  // event, and the stream's adapter schedules those events instead of calling the application,
+  // so they run after this pass.
+  std::vector<std::pair<QUICStreamId, QUICStream *>> streams;
+  streams.reserve(this->_openssl_streams.size());
   std::vector<QUICStreamId> drained_ids;
   size_t                    streams_with_data = 0;
   this->_openssl_send_buffered                = 0;
@@ -758,13 +762,13 @@ QUICNetVConnection::_process_openssl_streams()
       continue;
     }
 
-    stream_ids.push_back(stream_id);
+    QUICStream *stream = static_cast<QUICStream *>(this->_stream_manager->find_stream(stream_id));
+    streams.emplace_back(stream_id, stream);
     if ((SSL_get_stream_type(stream_ssl) & SSL_STREAM_TYPE_WRITE) == 0) {
       continue;
     }
     this->_openssl_send_buffered += this->_openssl_stream_held(stream_id, stream_ssl);
 
-    QUICStream *stream = static_cast<QUICStream *>(this->_stream_manager->find_stream(stream_id));
     if (stream != nullptr && stream->has_data_to_send() && !this->_openssl_stream_write_closed(stream_id, stream_ssl)) {
       ++streams_with_data;
     }
@@ -786,14 +790,13 @@ QUICNetVConnection::_process_openssl_streams()
   size_t const budget       = QUICStream::compute_fair_send_budget(streams_with_data);
   bool         more_to_send = false;
 
-  for (QUICStreamId stream_id : stream_ids) {
+  for (auto const &[stream_id, stream] : streams) {
     auto stream_it = this->_openssl_streams.find(stream_id);
     if (stream_it == this->_openssl_streams.end()) {
       continue;
     }
 
-    SSL        *stream_ssl = stream_it->second;
-    QUICStream *stream     = static_cast<QUICStream *>(this->_stream_manager->find_stream(stream_id));
+    SSL *stream_ssl = stream_it->second;
     if (stream == nullptr) {
       this->_openssl_write_closed_streams.erase(stream_id);
       // The application deletes a stream only once each direction it has is done (the peer's
