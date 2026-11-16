@@ -997,6 +997,12 @@ QUICNetVConnection::stream_write_capacity(QUICStreamId stream_id)
   // one initial buffer in flight. Offer room up to the configured limits for the
   // stream and for the connection instead; OpenSSL takes less if the stream's flow
   // control window allows less.
+  //
+  // The growth is sstream_ensure_spare() in OpenSSL's ssl/quic/quic_impl.c: when a
+  // write offers more than the buffer has free, it grows the buffer by the shortfall,
+  // up to MAX_WRITE_BUF_SIZE (6 MiB). That is how OpenSSL 3.5 through 4.1 behave, not
+  // a documented contract, so if HTTP/3 throughput drops after an OpenSSL upgrade,
+  // look there first.
   uint64_t size = 0;
   uint64_t used = 0;
   if (SSL_get_stream_write_buf_size(it->second, &size) != 1 || SSL_get_stream_write_buf_used(it->second, &used) != 1) {
