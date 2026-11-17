@@ -43,17 +43,7 @@ sessions:
             fields:
               - [Host, www.example.com]
               - [uuid, esi-header-allowlist]
-              # Lowercase on purpose: ESI's HTTP_HEADER{...} lookup is
-              # case-sensitive on the document side (see
-              # plugins/esi/lib/Variables.cc), and proxy-verifier / ATS may
-              # normalize wire header names. A name that is already canonical
-              # removes the ambiguity.
               - [x-esi-allowed, visible-value]
-              # Authorization and Proxy-Authorization are well-known MIME
-              # fields, so ATS reports them in their canonical case regardless
-              # of the case on the wire. The document below must reference
-              # that same canonical spelling or the lookup would miss even
-              # without the allowlist.
               - [Authorization, "Bearer authorization-secret"]
               - [Proxy-Authorization, "Basic proxy-secret"]
 

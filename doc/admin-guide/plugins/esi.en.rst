@@ -156,9 +156,8 @@ following:
 Header allowlist matching is case-insensitive, but every header name must be listed explicitly. The ``Cookie`` request
 header cannot be exposed through ``HTTP_HEADER``; use the separately filtered ``HTTP_COOKIE`` variable instead.
 
-Note that ``$(HTTP_HEADER{...})`` lookups in the ESI document are case-sensitive and must spell the header name the way
-|TS| reports it. Well-known headers are always reported in their canonical form (for example ``Authorization``)
-regardless of the case used on the wire.
+``$(HTTP_HEADER{...})`` lookups in the ESI document are also case-insensitive, so ``$(HTTP_HEADER{Sec-GPC})`` matches
+a ``sec-gpc`` header sent by an HTTP/2 client.
 
 .. important::
 
