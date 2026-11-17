@@ -342,6 +342,29 @@ IpAllow::BuildTable()
   return {};
 }
 
+bool
+IpAllow::ACL::isNonstandardMethodAllowed(std::string_view method) const
+{
+  if (_r == nullptr) {
+    return false;
+  } else if (_r->_method_mask == ALL_METHOD_MASK) {
+    return true;
+  }
+
+  // The configured methods are tokenized case insensitively, so match the request method the same
+  // way when deciding whether it names a method the ACL denies.
+  if (int const method_idx = hdrtoken_tokenize(method.data(), method.size());
+      HTTP_WKSIDX_CONNECT <= method_idx && method_idx < HTTP_WKSIDX_CONNECT + HTTP_WKSIDX_METHODS_CNT &&
+      !this->isMethodAllowed(method_idx)) {
+    return false;
+  }
+
+  bool method_in_set =
+    std::find_if(_r->_nonstandard_methods.begin(), _r->_nonstandard_methods.end(),
+                 [method](std::string_view const &s) { return 0 == strcasecmp(s, method); }) != _r->_nonstandard_methods.end();
+  return _r->_deny_nonstandard_methods ? !method_in_set : method_in_set;
+}
+
 swoc::Errata
 IpAllow::YAMLLoadMethod(const YAML::Node &node, Record &rec)
 {

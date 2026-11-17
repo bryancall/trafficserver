@@ -182,6 +182,14 @@ public:
 
     bool isMethodAllowed(int method_wksidx) const;
 
+    /** Check whether a request method that did not tokenize as a well known method is allowed.
+     *
+     * @param method The method as sent by the client.
+     *
+     * HTTP/1 method tokenizing is case sensitive, so a case variant of a well known method such as
+     * "delete" arrives here. Such a variant is denied whenever the ACL denies the well known method,
+     * so changing the case of a method cannot get it past the ACL.
+     */
     bool isNonstandardMethodAllowed(std::string_view method) const;
 
     /// Return the configuration source line for this ACL.
@@ -360,20 +368,6 @@ inline bool
 IpAllow::ACL::isMethodAllowed(int method_wksidx) const
 {
   return _r && 0 != (_r->_method_mask & MethodIdxToMask(method_wksidx));
-}
-
-inline bool
-IpAllow::ACL::isNonstandardMethodAllowed(std::string_view method) const
-{
-  if (_r == nullptr) {
-    return false;
-  } else if (_r->_method_mask == ALL_METHOD_MASK) {
-    return true;
-  }
-  bool method_in_set =
-    std::find_if(_r->_nonstandard_methods.begin(), _r->_nonstandard_methods.end(),
-                 [method](std::string_view const &s) { return 0 == strcasecmp(s, method); }) != _r->_nonstandard_methods.end();
-  return _r->_deny_nonstandard_methods ? !method_in_set : method_in_set;
 }
 
 inline void
