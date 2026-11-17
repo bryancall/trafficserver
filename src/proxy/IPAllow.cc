@@ -24,9 +24,11 @@
   limitations under the License.
  */
 
+#include <algorithm>
 #include <string_view>
 
 #include "proxy/IPAllow.h"
+#include "proxy/hdrs/MethodMatch.h"
 #include "mgmt/config/ConfigContextDiags.h"
 #include "mgmt/config/ConfigRegistry.h"
 #include "records/RecCore.h"
@@ -345,24 +347,25 @@ IpAllow::BuildTable()
 bool
 IpAllow::ACL::isNonstandardMethodAllowed(std::string_view method) const
 {
-  if (_r == nullptr) {
+  // A deny-all ACL can reach the method check when the accept-time check is off, as it is when
+  // any remap rule deactivates the ip_allow filter.
+  if (this->isDenyAll()) {
     return false;
-  } else if (_r->_method_mask == ALL_METHOD_MASK) {
+  } else if (this->isAllowAll()) {
     return true;
   }
 
-  // The configured methods are tokenized case insensitively, so match the request method the same
-  // way when deciding whether it names a method the ACL denies.
-  if (int const method_idx = hdrtoken_tokenize(method.data(), method.size());
-      HTTP_WKSIDX_CONNECT <= method_idx && method_idx < HTTP_WKSIDX_CONNECT + HTTP_WKSIDX_METHODS_CNT &&
-      !this->isMethodAllowed(method_idx)) {
-    return false;
+  MethodCase const how = _r->_deny_nonstandard_methods ? MethodCase::FOLD : MethodCase::EXACT;
+
+  if (int const method_idx = acl_method_index(-1, method, how); method_idx >= 0) {
+    return 0 != (_r->_method_mask & (1U << method_idx));
   }
 
-  bool method_in_set =
-    std::find_if(_r->_nonstandard_methods.begin(), _r->_nonstandard_methods.end(),
-                 [method](std::string_view const &s) { return 0 == strcasecmp(s, method); }) != _r->_nonstandard_methods.end();
-  return _r->_deny_nonstandard_methods ? !method_in_set : method_in_set;
+  auto const &methods   = _r->_nonstandard_methods;
+  bool const  is_listed = std::any_of(methods.begin(), methods.end(), [method, how](std::string_view listed) {
+    return acl_method_name_matches(listed, method, how);
+  });
+  return _r->_deny_nonstandard_methods ? !is_listed : is_listed;
 }
 
 swoc::Errata
@@ -375,9 +378,8 @@ IpAllow::YAMLLoadMethod(const YAML::Node &node, Record &rec)
     if (0 == strcasecmp(value, YAML_VALUE_METHODS_ALL)) {
       rec._method_mask = ALL_METHOD_MASK;
     } else {
-      int method_idx = hdrtoken_tokenize(value.data(), value.size());
-      if (HTTP_WKSIDX_CONNECT <= method_idx && method_idx < HTTP_WKSIDX_CONNECT + HTTP_WKSIDX_METHODS_CNT) {
-        rec._method_mask |= ACL::MethodIdxToMask(method_idx);
+      if (int const method_idx = acl_config_method_index(value); method_idx >= 0) {
+        rec._method_mask |= 1U << method_idx;
       } else {
         names.push_back(value);
         Dbg(dbg_ctl_ip_allow, "Found nonstandard method '%.*s' at line %d", int(value.size()), value.data(), node.Mark().line);

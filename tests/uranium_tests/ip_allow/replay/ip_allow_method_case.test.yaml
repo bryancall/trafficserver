@@ -17,7 +17,7 @@
 # HTTP/1 method tokenizing is case sensitive, so "delete" is not tokenized as
 # DELETE. A deny rule written against a well known method must still deny the
 # case variants of that method rather than treating them as unlisted
-# nonstandard methods and tunneling them to the origin. A truly nonstandard
+# nonstandard methods and forwarding them to the origin. A truly nonstandard
 # method that the rule does not list stays allowed.
 
 meta:
@@ -42,6 +42,7 @@ urtest:
     name: ts
     process_config:
       enable_cache: false
+      enable_tls: true
     records_config:
       proxy.config.diags.debug.enabled: 1
       proxy.config.diags.debug.tags: http|ip_allow
@@ -178,6 +179,58 @@ sessions:
         - [ Host, example.com ]
         - [ Content-Length, 0 ]
         - [ uuid, fetch ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+# A case variant of a method the rule does not deny stays allowed.
+- protocol:
+    stack: http
+  transactions:
+  - client-request:
+      method: "get"
+      version: "1.1"
+      url: /test/ip_allow/get_lower
+      headers:
+        fields:
+        - [ Host, example.com ]
+        - [ Content-Length, 0 ]
+        - [ uuid, get_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 200
+
+# The HTTP/2 :method pseudo-header is checked the same way.
+- protocol:
+    stack: http2
+    tls:
+      sni: example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", delete ]
+        - [ ":scheme", https ]
+        - [ ":authority", example.com ]
+        - [ ":path", /test/ip_allow/h2_delete_lower ]
+        - [ uuid, h2_delete_lower ]
+    <<: *standard_response
+    proxy-response:
+      status: 403
+
+- protocol:
+    stack: http2
+    tls:
+      sni: example.com
+  transactions:
+  - client-request:
+      headers:
+        fields:
+        - [ ":method", GET ]
+        - [ ":scheme", https ]
+        - [ ":authority", example.com ]
+        - [ ":path", /test/ip_allow/h2_get ]
+        - [ uuid, h2_get ]
     <<: *standard_response
     proxy-response:
       status: 200
