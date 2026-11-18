@@ -34,8 +34,9 @@ STREAMS = 8
 REQUESTS_PER_CONNECTION = 400
 CONNECTIONS = 10
 # A connection falls into lock step, or not, from how its first requests happen to fall, so
-# now and then one does on any build: on a release build, about 1 in 50 without the fault,
-# and most of them when the server reads its datagrams in bunches.
+# now and then one does on any build: on a release build, about 1 in 50 when the server
+# answers each datagram as it arrives, and most of them when it reads its datagrams in
+# bunches.
 SLOW_CONNECTIONS_ALLOWED = 2
 
 # h2load keeps STREAMS requests open and starts another only once the server has both
@@ -47,8 +48,8 @@ SLOW_CONNECTIONS_ALLOWED = 2
 # most STREAMS / 25 ms = 320 requests a second however fast the host is. Out of lock step
 # the rate is bound by the host, not a timer, and stays above the floor on a release build.
 # Only a server that answers a bunch within about a millisecond falls into lock step, so a
-# debug build, which answers more slowly, may pass whether or not ATS has the fault. It
-# still clears the floor several times over, with or without ASAN.
+# debug build, which answers more slowly, may pass even when ATS reads in bunches. It still
+# clears the floor several times over, with or without ASAN.
 REQUESTS_PER_SECOND_MIN = 500
 
 FINISHED_RE = re.compile(r"^finished in [0-9.]+m?s, ([0-9.]+) req/s", re.MULTILINE)
@@ -180,7 +181,7 @@ def test_h3_concurrent_streams_keep_flowing_with_woken_connections(ats_factory: 
     """The same holds when proxy.config.quic.server.wake_idle_connections runs every connection on a timer.
 
     The timer keeps each connection running whether or not its datagrams are read in bunches, so this
-    guards the setting rather than the fault.
+    guards the setting rather than how promptly datagrams are read.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.

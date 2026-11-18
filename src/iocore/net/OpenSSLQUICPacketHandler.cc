@@ -750,7 +750,7 @@ QUICPacketHandlerIn::_listener_wants_tick()
   }
 
   struct pollfd readable = {this->server.sock.get_fd(), POLLIN, 0};
-  // A poll() failure, or an error condition on the socket, ticks, as every pass did before.
+  // A poll() failure, or an error condition on the socket, ticks, so that OpenSSL meets the error itself.
   return ::poll(&readable, 1, 0) != 0;
 }
 
