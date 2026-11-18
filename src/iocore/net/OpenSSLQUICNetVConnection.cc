@@ -921,7 +921,8 @@ QUICNetVConnection::_openssl_events_pending()
   for (auto const &[stream_id, stream_ssl] : this->_openssl_streams) {
     QUICStream *stream = static_cast<QUICStream *>(this->_stream_manager->find_stream(stream_id));
     if (stream == nullptr) {
-      // The next pass frees this stream's SSL object, so a pass is worth having.
+      // A pass frees this stream's SSL object once OpenSSL has delivered what the stream sent. Until then it counts
+      // that data against the connection's send limit, so each acknowledgment gives the other streams more room.
       return true;
     }
 
