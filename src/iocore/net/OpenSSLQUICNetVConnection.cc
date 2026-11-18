@@ -932,8 +932,8 @@ QUICNetVConnection::_openssl_events_pending()
     if ((type & SSL_STREAM_TYPE_READ) != 0 && !stream->has_no_more_data()) {
       events |= SSL_POLL_EVENT_R | SSL_POLL_EVENT_ER;
     }
-    // A stream with nothing queued can always take more, so its writability says nothing. Nor does that of a stream
-    // whose sending side is reset or whose connection closed: OpenSSL reports it at every poll, and no pass can send.
+    // A stream with nothing queued can always take more, so its writability says nothing. A stream that can no longer
+    // send has nothing for a pass to do, and once the peer stops its sending side OpenSSL reports that at every poll.
     if ((type & SSL_STREAM_TYPE_WRITE) != 0 && stream->has_data_to_send() &&
         this->_openssl_write_closed_streams.count(stream_id) == 0) {
       events |= SSL_POLL_EVENT_W | SSL_POLL_EVENT_EW;
