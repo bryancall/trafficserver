@@ -88,12 +88,14 @@ public:
   QUICConnectionErrorUPtr create_openssl_stream(uint64_t flags, QUICStreamId &new_stream_id);
 
   /** Schedules a pass if OpenSSL has something for this connection: the handshake finished, the connection is
-   * closing, the peer opened a stream, a stream has data or a FIN to read, or a stream with data queued can send more.
+   * closing, the peer opened a stream, a stream has data or a FIN to read, a stream with data queued can send more,
+   * or a finished stream's SSL object is still held, which a pass frees once OpenSSL has delivered its data.
    *
    * The listener that accepted this connection calls this on its own thread after servicing its OpenSSL listener,
    * which is what reads this connection's datagrams and runs its QUIC timers. Each call also counts as activity for
    * the connection's inactivity timeout. Apart from this, a connection runs when its own streams' writers schedule
-   * it, or every 2 ms when wake_idle_connections is set.
+   * it, again at once when a pass stops short of what OpenSSL would take, or every 2 ms when wake_idle_connections
+   * is set.
    */
   void wake_if_openssl_events_pending();
 

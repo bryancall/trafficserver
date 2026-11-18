@@ -6306,7 +6306,8 @@ removed in the future without prior notice.
    when the application writes to one of its streams, and after a datagram
    arrives from its client if OpenSSL then has something for it (the handshake
    finished, the connection is closing, the client opened a stream, a stream
-   has data or a FIN to read, or a stream with queued data can send more).
+   has data or a FIN to read, a stream with queued data can send more, or a
+   finished stream still has data OpenSSL has not delivered).
    Each listener also checks all of its connections about every 100
    milliseconds, which notices what QUIC timers do without a datagram, such as
    closing a connection that has been idle too long. When this is ``1``, every
