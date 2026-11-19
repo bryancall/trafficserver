@@ -7,6 +7,8 @@
     --hook=<vconn_start|client_hello|cert>  The hook to reject at (default vconn_start).
     --async                                 Reenable from a scheduled continuation rather
                                             than from within the hook.
+    --delay=<milliseconds>                  How long --async waits before it reenables
+                                            (default 100).
 
   @section license License
 
@@ -27,6 +29,7 @@
   limitations under the License.
  */
 
+#include <cstdlib>
 #include <string_view>
 
 #include <ts/ts.h>
@@ -37,7 +40,8 @@ constexpr char PLUGIN_NAME[] = "tls_hook_reject";
 
 DbgCtl dbg_ctl{PLUGIN_NAME};
 
-bool reject_async = false;
+bool     reject_async = false;
+TSHRTime reject_delay = 100;
 
 int
 reject_later(TSCont cont, TSEvent /* event */, void * /* edata */)
@@ -59,7 +63,7 @@ handle_tls_hook(TSCont /* cont */, TSEvent /* event */, void *edata)
     TSCont later = TSContCreate(reject_later, TSMutexCreate());
 
     TSContDataSet(later, vconn);
-    TSContScheduleOnPool(later, 100, TS_THREAD_POOL_NET);
+    TSContScheduleOnPool(later, reject_delay, TS_THREAD_POOL_NET);
     return TS_SUCCESS;
   }
 
@@ -90,6 +94,8 @@ TSPluginInit(int argc, const char *argv[])
 
     if (arg == "--async") {
       reject_async = true;
+    } else if (arg.starts_with("--delay=")) {
+      reject_delay = std::strtoll(argv[i] + sizeof("--delay=") - 1, nullptr, 10);
     } else if (arg == "--hook=vconn_start") {
       hook = TS_VCONN_START_HOOK;
     } else if (arg == "--hook=client_hello") {

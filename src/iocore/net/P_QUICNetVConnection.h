@@ -163,6 +163,7 @@ public:
   Continuation   *getContinuationForTLSEvents() override;
   EThread        *getThreadForTLSEvents() override;
   Ptr<ProxyMutex> getMutexForTLSEvents() override;
+  bool            is_tls_handshake_rejected() const override;
 
   bool shouldDestroy();
   void destroy(EThread *t);
@@ -303,6 +304,10 @@ private:
 
   bool _is_verifying_cert = false;
   bool _is_cert_verified  = false;
+
+  bool _tls_handshake_rejected = false;
+  // A close that arrived while a plugin held a TLS hook, delivered once the plugin reenables.
+  int _close_event_held_for_tls_hook = 0;
 };
 
 extern ClassAllocator<QUICNetVConnection, false> quicNetVCAllocator;

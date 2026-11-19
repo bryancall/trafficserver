@@ -168,6 +168,12 @@ TLSEventSupport::callHooks(TSEvent eventId)
       this->curHook = nullptr;
     }
     this->sslHandshakeHookState = SSLHandshakeHookState::HANDSHAKE_HOOKS_DONE;
+  } else if (this->sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CLIENT_HELLO_INVOKE ||
+             this->sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CERT_INVOKE) {
+    // A plugin still holds the hook. TLS does not resume the handshake until the plugin reenables,
+    // but QUIC drives the handshake again for each packet it handles, so wait on the held hook
+    // rather than moving past it.
+    return false;
   } else {
     switch (this->sslHandshakeHookState) {
     case SSLHandshakeHookState::HANDSHAKE_HOOKS_PRE:
@@ -455,14 +461,17 @@ TLSEventSupport::finished_client_hello_hooks() const
  * continue the ClientHello hook list.
  *
  * The ClientHello is only readable during the TLS library's ClientHello callback, so the remaining
- * hooks run when the resumed handshake calls it again.
+ * hooks run when the resumed handshake calls it again. QUIC also calls it while a plugin still
+ * holds a ClientHello hook, which counts here too, since the hook list is under way either way.
  *
  * @return True if the ClientHello callback must run the remaining ClientHello hooks.
  */
 bool
 TLSEventSupport::resuming_client_hello_hooks() const
 {
-  return this->sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CLIENT_HELLO && this->curHook != nullptr;
+  return (this->sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CLIENT_HELLO ||
+          this->sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CLIENT_HELLO_INVOKE) &&
+         this->curHook != nullptr;
 }
 
 bool

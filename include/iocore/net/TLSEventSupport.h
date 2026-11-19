@@ -67,6 +67,8 @@ public:
   virtual EThread        *getThreadForTLSEvents()       = 0;
   virtual Ptr<ProxyMutex> getMutexForTLSEvents()        = 0;
   virtual void            reenable(int event)           = 0;
+  /** Whether a plugin rejected the handshake by reenabling a TLS hook with TS_EVENT_ERROR. */
+  virtual bool is_tls_handshake_rejected() const = 0;
 
 protected:
   void clear();

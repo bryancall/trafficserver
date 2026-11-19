@@ -1,0 +1,184 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements. See the NOTICE file
+#  distributed with this work for additional information regarding
+#  copyright ownership. The ASF licenses this file to you under the Apache
+#  License, Version 2.0 (the "License"); you may not use this file except in
+#  compliance with the License. You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+from pathlib import Path
+import re
+import subprocess
+
+import pytest
+
+from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceFactory, wait_for_file_lines
+
+TEST_DIRECTORY = Path(__file__).parent
+BODY = "h3-tls-hook-reject-body"
+
+
+def _skip_without_http3(ats_factory: ATSFactory, curl: Curl) -> None:
+    """Skip unless both Traffic Server and curl speak HTTP/3.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param curl: Transport-aware curl command runner.
+    """
+    curl_help = subprocess.check_output(("curl", "--help", "all"), text=True)
+    if not ats_factory.has_feature("TS_USE_QUIC") or not Curl.supports("http3") or "--http3-only" not in curl_help:
+        pytest.skip("ATS QUIC and curl HTTP/3 support are required")
+    if curl.uses_uds:
+        pytest.skip("HTTP/3 requires a UDP listener")
+
+
+def _start(ats_factory: ATSFactory, services: ServiceFactory, plugin_line: str, records: dict[str, int | str] | None = None) -> ATS:
+    """Start an origin and a QUIC-enabled Traffic Server with one TLS hook plugin.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param plugin_line: The plugin.config line for the hook plugin.
+    :param records: Extra records.yaml settings.
+    """
+    origin: OriginServer = services.origin("server")
+    origin.add_response(
+        {"headers": "GET /reject HTTP/1.1\r\nHost: foo.com\r\n\r\n"},
+        {"headers": f"HTTP/1.1 200 OK\r\nContent-Length: {len(BODY)}\r\n\r\n", "body": BODY},
+    )
+
+    ats = ats_factory.create("ts", enable_tls=True, enable_quic=True, enable_cache=False)
+    ats.set_startup_timeout(60)
+    ats.add_default_ssl_files()
+    ats.copy_to_ssl(
+        TEST_DIRECTORY.parent / "tls" / "ssl" / "signed-foo.pem",
+        TEST_DIRECTORY.parent / "tls" / "ssl" / "signed-foo.key",
+    )
+    ats.ssl_multicert_config.add_lines(
+        (
+            "ssl_multicert:",
+            "  - ssl_cert_name: signed-foo.pem",
+            "    ssl_key_name: signed-foo.key",
+            "  - ssl_cert_name: server.pem",
+            "    ssl_key_name: server.key",
+            '    dest_ip: "*"',
+        )
+    )
+    ats.records.update(
+        {
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "tls_hook_reject|ssl_hook_test|ssl|quic",
+            "proxy.config.quic.server.stateless_retry_enabled": 0,
+            **(records or {}),
+        }
+    )
+    ats.remap_config.add_line(f"map / http://127.0.0.1:{origin.port}")
+    plugin = plugin_line.split()[0]
+    ats.copy_custom_plugin(f"{{AtsTestPluginsDir}}/{plugin}")
+    ats.plugin_config.add_line(plugin_line)
+
+    origin.start()
+    ats.start()
+    return ats
+
+
+def _request_h3(curl: Curl, ats: ATS, host: str, max_time: float = 10) -> str:
+    """Send one HTTP/3 request and return curl's output.
+
+    :param curl: Transport-aware curl command runner.
+    :param ats: Traffic Server instance under test.
+    :param host: Host for the URL. An IP address sends no SNI.
+    :param max_time: curl's --max-time in seconds.
+    """
+    result = curl.run_for(
+        ats,
+        (
+            f"--silent --show-error --ipv4 --http3-only --insecure --max-time {max_time} "
+            f"--resolve 'foo.com:{ats.https_port}:127.0.0.1' 'https://{host}:{ats.https_port}/reject'"
+        ),
+        timeout=30,
+    )
+    return result.stdout
+
+
+def _assert_clean_diagnostics(ats: ATS) -> None:
+    """Fail if Traffic Server logged an error.
+
+    :param ats: Stopped Traffic Server instance under test.
+    """
+    diagnostics = ats.diags_log.read_text(errors="replace")
+    assert not re.search(r"ERROR:|FATAL:", diagnostics), diagnostics
+
+
+@pytest.mark.parametrize("hook", ("client_hello", "cert"))
+@pytest.mark.parametrize("reject_async", (False, True), ids=("synchronous", "asynchronous"))
+@pytest.mark.parametrize("host", ("foo.com", "127.0.0.1"), ids=("sni", "no_sni"))
+def test_h3_tls_hooks_reject(
+    ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, hook: str, reject_async: bool, host: str
+) -> None:
+    """A TLS hook rejection stops an HTTP/3 handshake as it stops a TLS one.
+
+    Without SNI, Traffic Server drops the connection once the handshake ends,
+    so a handshake that runs past an asynchronous rejection frees the
+    connection before the plugin reenables it.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param curl: Transport-aware curl command runner.
+    :param hook: TLS hook at which the plugin rejects the connection.
+    :param reject_async: Whether to reenable from a scheduled continuation.
+    :param host: Host the client connects to, which decides whether it sends SNI.
+    """
+    _skip_without_http3(ats_factory, curl)
+    ats = _start(ats_factory, services, f"tls_hook_reject.so --hook={hook}" + (" --async" if reject_async else ""))
+
+    output = _request_h3(curl, ats, host)
+
+    assert BODY not in output
+    wait_for_file_lines(ats.traffic_out, r"Rejecting connection", 1)
+    # Let a reenable on a freed connection take effect before the stop.
+    wait_for_file_lines(ats.traffic_out, r"(?s)Rejecting connection.*Destroy connection", 1)
+    ats.stop()
+    _assert_clean_diagnostics(ats)
+
+
+@pytest.mark.parametrize("hook", ("client_hello", "cert"))
+def test_h3_close_while_tls_hook_held(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, hook: str) -> None:
+    """A QUIC connection that times out during a held TLS hook outlives the hook.
+
+    The plugin holds the hook for ten seconds. The client gives up at once, so
+    the idle timeout closes the connection, after about five seconds since
+    quiche stretches a short timeout to three probe timeouts. The connection
+    must not be freed before the plugin reenables it.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param curl: Transport-aware curl command runner.
+    :param hook: TLS hook the plugin holds.
+    """
+    _skip_without_http3(ats_factory, curl)
+    ats = _start(
+        ats_factory,
+        services,
+        f"tls_hook_reject.so --hook={hook} --async --delay=10000",
+        {"proxy.config.quic.no_activity_timeout_in": 1000},
+    )
+
+    output = _request_h3(curl, ats, "foo.com", max_time=0.5)
+
+    assert BODY not in output
+    # The close must come while the plugin holds the hook, and the connection
+    # must go only after the plugin reenables it.
+    wait_for_file_lines(
+        ats.traffic_out,
+        r"(?s)QUIC Idle timeout detected.*Rejecting connection .* asynchronously.*Destroy connection",
+        1,
+        timeout=30,
+    )
+    ats.stop()
+    _assert_clean_diagnostics(ats)

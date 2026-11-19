@@ -187,6 +187,12 @@ QUICNetVConnection::state_handshake(int event, Event *data)
   case VC_EVENT_ERROR:
   case VC_EVENT_ACTIVE_TIMEOUT:
   case VC_EVENT_INACTIVITY_TIMEOUT:
+    if (this->is_invoked_state()) {
+      // The plugin holding the hook will reenable this connection, so it must outlive the hook.
+      QUICConDebug("Holding close event %d until a plugin reenables", event);
+      this->_close_event_held_for_tls_hook = event;
+      break;
+    }
     _unschedule_packet_write_ready();
     this->_propagate_event(event);
     this->closed = 1;
@@ -197,7 +203,8 @@ QUICNetVConnection::state_handshake(int event, Event *data)
     break;
   }
 
-  if (this->closed != 1 && (quiche_conn_is_closed(this->_quiche_con) || quiche_conn_is_draining(this->_quiche_con))) {
+  if (this->closed != 1 && this->_close_event_held_for_tls_hook == 0 &&
+      (quiche_conn_is_closed(this->_quiche_con) || quiche_conn_is_draining(this->_quiche_con))) {
     this->_schedule_closing_event();
   }
 
@@ -845,8 +852,35 @@ QUICNetVConnection::reenable(int event)
   this->_is_verifying_cert = false;
 
   if (event == TS_EVENT_ERROR) {
-    this->_is_cert_verified = false;
+    this->_is_cert_verified       = false;
+    this->_tls_handshake_rejected = true;
   }
+
+  // As in SSLNetVConnection: the TLS library calls the ClientHello callback again to run the
+  // remaining ClientHello hooks, while the remaining cert hooks are walked here.
+  switch (this->get_handshake_hook_state()) {
+  case SSLHandshakeHookState::HANDSHAKE_HOOKS_CLIENT_HELLO_INVOKE:
+    this->resume_tls_event();
+    break;
+  case SSLHandshakeHookState::HANDSHAKE_HOOKS_CERT_INVOKE:
+    this->resume_tls_event();
+    this->invoke_tls_event();
+    break;
+  default:
+    // The verify hooks run and reenable within _verify_certificate().
+    break;
+  }
+
+  if (this->_close_event_held_for_tls_hook != 0 && !this->is_invoked_state()) {
+    this->thread->schedule_imm(this, this->_close_event_held_for_tls_hook);
+    this->_close_event_held_for_tls_hook = 0;
+  }
+}
+
+bool
+QUICNetVConnection::is_tls_handshake_rejected() const
+{
+  return this->_tls_handshake_rejected;
 }
 
 Continuation *

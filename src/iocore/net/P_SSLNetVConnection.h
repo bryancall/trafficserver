@@ -324,6 +324,11 @@ public:
   Continuation   *getContinuationForTLSEvents() override;
   EThread        *getThreadForTLSEvents() override;
   Ptr<ProxyMutex> getMutexForTLSEvents() override;
+  bool
+  is_tls_handshake_rejected() const override
+  {
+    return getSSLHandShakeRejected();
+  }
 
 protected:
   // UnixNetVConnection
