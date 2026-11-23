@@ -46,6 +46,7 @@ public:
 
   void on_stream_open(QUICStream &stream) override;
   void on_stream_close(QUICStream &stream) override;
+  bool is_in_use() const override;
 
   int main_event_handler(int event, Event *data);
 

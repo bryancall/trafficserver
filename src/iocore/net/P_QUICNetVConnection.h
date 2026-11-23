@@ -95,6 +95,9 @@ public:
   int acceptEvent(int event, Event *e);
   int state_handshake(int event, Event *e);
   int state_established(int event, Event *e);
+#if TS_HAS_OPENSSL_QUIC
+  int state_free_deferred(int event, Event *e);
+#endif
 
   // RefCountObj
   void free() override;
@@ -288,6 +291,8 @@ private:
   void     _schedule_openssl_event(bool delay = true);
   void     _unschedule_openssl_event();
   bool     _openssl_connection_closed() const;
+
+  Event *_free_retry_event = nullptr;
 #endif
 
   void _propagate_event(int event);

@@ -42,6 +42,17 @@ public:
   virtual void on_stream_open(QUICStream &stream)  = 0;
   virtual void on_stream_close(QUICStream &stream) = 0;
 
+  /** Whether the application still needs the connection although the connection has closed.
+   *
+   *  The connection is not freed while this is true. An HTTP/3 transaction, for example, can outlive its client while
+   *  its HttpSM fills the cache from the origin, and the HttpSM keeps using the client connection until it is done.
+   */
+  virtual bool
+  is_in_use() const
+  {
+    return false;
+  }
+
 protected:
   QUICConnection *_qc = nullptr;
 

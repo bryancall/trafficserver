@@ -34,6 +34,7 @@ public:
   void             set(QUICStreamId id, std::unique_ptr<QUICApplication> app);
   void             set_default(QUICApplication *app);
   QUICApplication *get(QUICStreamId id);
+  bool             is_in_use() const;
   ~QUICApplicationMap() { delete _default_app; }
 
 private:

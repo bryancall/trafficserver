@@ -150,6 +150,12 @@ Http3App::on_stream_close(QUICStream &stream)
   }
 }
 
+bool
+Http3App::is_in_use() const
+{
+  return this->_ssn->is_held_by_sm();
+}
+
 int
 Http3App::main_event_handler(int event, Event *data)
 {

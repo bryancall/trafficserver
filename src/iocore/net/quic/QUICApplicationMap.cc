@@ -45,3 +45,17 @@ QUICApplicationMap::set_default(QUICApplication *app)
 {
   this->_default_app = app;
 }
+
+bool
+QUICApplicationMap::is_in_use() const
+{
+  if (this->_default_app != nullptr && this->_default_app->is_in_use()) {
+    return true;
+  }
+  for (auto const &[id, app] : this->_map) {
+    if (app->is_in_use()) {
+      return true;
+    }
+  }
+  return false;
+}

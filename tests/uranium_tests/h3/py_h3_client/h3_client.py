@@ -556,6 +556,43 @@ async def run_send_buffer_shared(
     )
 
 
+async def run_close_with_requests_pending(
+    host: str,
+    port: int,
+    authority: str,
+    server_name: str,
+    method: bytes,
+    streams: int,
+    request_size: int,
+    close_after: float,
+    wait: float,
+) -> None:
+    """Close the connection while every request still waits on the origin, then make sure ATS still serves.
+
+    The origin holds /held responses, so each request is still in progress when the client closes the
+    whole QUIC connection. After ``wait`` seconds, long enough for the origin to have answered, a
+    request on a new connection must still succeed.
+    """
+    async with await connect_h3(host, port, server_name) as client:
+        pending = [
+            asyncio.ensure_future(
+                client.request(authority, RequestCase(f"held-{index}", method, f"/held/{index}", request_size=request_size))
+            )
+            for index in range(streams)
+        ]
+        await asyncio.sleep(close_after)
+        client.close()
+        await client.wait_closed()
+        await asyncio.gather(*pending, return_exceptions=True)
+    print(f"closed the connection with {streams} requests pending", flush=True)
+
+    await asyncio.sleep(wait)
+    after = RequestCase("after-close", b"GET", "/after-close")
+    async with await connect_h3(host, port, server_name) as client:
+        verify_response(after, await client.request(authority, after))
+    print(f"ok {after.name}", flush=True)
+
+
 async def async_main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--addr", required=True, help="ATS HTTP/3 address in host:port form")
@@ -578,6 +615,7 @@ async def async_main() -> None:
             "send-buffer-stream-limit",
             "send-buffer-shared",
             "send-buffer-reset-share",
+            "close-with-requests-pending",
         ),
         default="interop",
         help="Which checks to run",
@@ -599,6 +637,11 @@ async def async_main() -> None:
     parser.add_argument("--spacing", type=float, default=0.25, help="Seconds between send-buffer-unacknowledged requests")
     parser.add_argument(
         "--wait", type=float, default=2.0, help="Seconds send-buffer-unacknowledged and -reset-share wait after their last request"
+    )
+    parser.add_argument("--method", default="GET", help="Request method for close-with-requests-pending")
+    parser.add_argument("--request-size", type=int, default=0, help="Request body size for close-with-requests-pending")
+    parser.add_argument(
+        "--close-after", type=float, default=0.5, help="Seconds close-with-requests-pending waits before closing the connection"
     )
     args = parser.parse_args()
 
@@ -644,6 +687,20 @@ async def async_main() -> None:
     if args.scenario == "send-buffer-reset-share":
         await run_send_buffer_reset_share(host, port, args.authority, args.server_name, args.streams, args.wait)
         print("completed send-buffer-reset-share")
+        return
+    if args.scenario == "close-with-requests-pending":
+        await run_close_with_requests_pending(
+            host,
+            port,
+            args.authority,
+            args.server_name,
+            args.method.encode(),
+            args.streams,
+            args.request_size,
+            args.close_after,
+            args.wait,
+        )
+        print("completed close-with-requests-pending", flush=True)
         return
     if args.scenario == "send-buffer-shared":
         await run_send_buffer_shared(host, port, args.authority, args.server_name, args.streams, args.credit, args.interval)

@@ -1,0 +1,177 @@
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information regarding
+#  copyright ownership.  The ASF licenses this file to you under
+#  the Apache License, Version 2.0 (the "License"); you may not use
+#  this file except in compliance with the License.  You may obtain
+#  a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+from pathlib import Path
+import re
+import sys
+import time
+
+import pytest
+
+from tools.uranium.services import ATS, ATSFactory, ProcessService, ServiceFactory
+
+TEST_DIRECTORY = Path(__file__).parent
+STREAMS = 8
+ORIGIN_DELAY_SECONDS = 3
+# Long enough for the origin to answer every held request before the client tries again.
+WAIT_AFTER_CLOSE_SECONDS = ORIGIN_DELAY_SECONDS + 3
+# How long ATS gets to free the closed connection once its transactions are done.
+FREE_TIMEOUT_SECONDS = 30
+
+
+def configure_origin(services: ServiceFactory, port: int, answers: bool) -> ProcessService:
+    """Create the origin that holds its responses.
+
+    :param services: Factory for bespoke support processes.
+    :param port: TCP port on which the origin listens.
+    :param answers: Whether the origin answers a held request or closes without a response.
+    """
+
+    command = [sys.executable, TEST_DIRECTORY / "held_response_origin.py", str(port), "--delay", str(ORIGIN_DELAY_SECONDS)]
+    if not answers:
+        command.append("--no-response")
+    return services.process("origin", tuple(command), ready_port=port)
+
+
+def configure_ats(ats_factory: ATSFactory, origin_port: int) -> ATS:
+    """Configure an HTTP/3 listener with the cache on, as a default install has it.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param origin_port: Port of the origin that holds its responses.
+    """
+
+    ats = ats_factory.create("ts", enable_tls=True, enable_quic=True, enable_cache=True)
+    ats.set_startup_timeout(60)
+    ats.add_default_ssl_files()
+    ats.ssl_multicert_config.add_lines(
+        (
+            "ssl_multicert:",
+            '  - dest_ip: "*"',
+            "    ssl_cert_name: server.pem",
+            "    ssl_key_name: server.key",
+        )
+    )
+    ats.records.update(
+        {
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "http3|http_ss|quic_net",
+            "proxy.config.quic.server.stateless_retry_enabled": 0,
+        }
+    )
+    ats.remap_config.add_line(f"map / http://127.0.0.1:{origin_port}/")
+    return ats
+
+
+def wait_for_kept_connection_freed(ats: ATS) -> None:
+    """Make sure ATS kept the closed connection for its transactions and freed it afterwards.
+
+    :param ats: The Traffic Server whose debug log records the connection's lifetime.
+    """
+
+    deadline = time.monotonic() + FREE_TIMEOUT_SECONDS
+    while True:
+        log = ats.traffic_out.read_text(errors="replace")
+        kept = re.search(r"\[([^\]]*)\] Keep the closed connection", log)
+        assert kept is not None, "ATS did not keep the closed connection for its pending transactions"
+        if f"[{kept.group(1)}] Free connection" in log[kept.end() :]:
+            return
+        assert time.monotonic() < deadline, "ATS never freed the closed connection"
+        time.sleep(0.5)
+
+
+def configure_client(services: ServiceFactory, ats: ATS, method: str, request_size: int, close_after: float) -> ProcessService:
+    """Create the aioquic client that closes its connection with requests pending.
+
+    :param services: Factory for bespoke support processes.
+    :param ats: Traffic Server the client connects to.
+    :param method: Request method for the held requests.
+    :param request_size: Request body size for the held requests.
+    :param close_after: Seconds the client waits before closing the connection.
+    """
+
+    return services.process(
+        "client",
+        (
+            sys.executable,
+            TEST_DIRECTORY / "py_h3_client" / "h3_client.py",
+            "--addr",
+            f"127.0.0.1:{ats.https_port}",
+            "--authority",
+            f"held.example.com:{ats.https_port}",
+            "--server-name",
+            "held.example.com",
+            "--scenario",
+            "close-with-requests-pending",
+            "--streams",
+            str(STREAMS),
+            "--method",
+            method,
+            "--request-size",
+            str(request_size),
+            "--close-after",
+            str(close_after),
+            "--wait",
+            str(WAIT_AFTER_CLOSE_SECONDS),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "request_size", "close_after", "origin_answers"),
+    (
+        pytest.param("GET", 0, 0.5, True, id="get"),
+        pytest.param("POST", 262144, 2.0, True, id="post"),
+        # A GET the origin drops is retried, so the HttpSM opens a new origin connection after the client left.
+        pytest.param("GET", 0, 0.5, False, id="get-retried"),
+    ),
+)
+def test_h3_client_close_with_requests_pending(
+    ats_factory: ATSFactory,
+    services: ServiceFactory,
+    method: str,
+    request_size: int,
+    close_after: float,
+    origin_answers: bool,
+) -> None:
+    """ATS keeps serving after a client closes its QUIC connection while the origin still owes it responses.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory for the origin and client processes.
+    :param method: Request method for the held requests.
+    :param request_size: Request body size for the held requests.
+    :param close_after: Seconds the client waits before closing the connection.
+    :param origin_answers: Whether the origin answers the held requests or drops them.
+    """
+    if not ats_factory.has_feature("TS_USE_QUIC"):
+        pytest.skip("ATS was built without QUIC")
+    origin_port = services.allocate_port()
+    _origin = configure_origin(services, origin_port, origin_answers)
+    _ats = configure_ats(ats_factory, origin_port)
+    _client = configure_client(services, _ats, method, request_size, close_after)
+
+    _origin.start()
+    _ats.start()
+    result = _client.run(timeout=WAIT_AFTER_CLOSE_SECONDS + 60)
+    assert result.returncode == 0, result.output
+    assert f"closed the connection with {STREAMS} requests pending" in result.stdout, result.output
+    assert "ok after-close" in result.stdout, result.output
+    assert _ats.is_running, _ats.process_output
+    # The requests must have reached the origin before the client left, or nothing was pending.
+    assert "request complete" in _origin.output, _origin.output
+    if not origin_answers:
+        # Each dropped GET must have been sent again after the client left.
+        assert _origin.output.count("request complete") > STREAMS, _origin.output
+    wait_for_kept_connection_freed(_ats)

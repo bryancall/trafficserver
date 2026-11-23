@@ -58,6 +58,12 @@ public:
   int  get_transaction_id() const override;
   void stream_closed();
   void set_stream_cleanup(std::function<void()> cleanup);
+
+  /** Whether the HttpSM has yet to call transaction_done().
+   *
+   *  @c _transaction_done cannot answer this, because a connection error sets it while the HttpSM still runs.
+   */
+  bool is_held_by_sm() const;
   void increment_transactions_stat() override;
   void decrement_transactions_stat() override;
 
@@ -129,6 +135,7 @@ protected:
 
   bool _transaction_done     = false;
   bool _event_handler_active = false;
+  bool _sm_done              = false;
 
   std::function<void()> _stream_cleanup;
 };

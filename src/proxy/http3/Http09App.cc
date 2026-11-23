@@ -93,6 +93,12 @@ Http09App::on_stream_close(QUICStream & /* stream ATS_UNUSED */)
 {
 }
 
+bool
+Http09App::is_in_use() const
+{
+  return this->_ssn->is_held_by_sm();
+}
+
 int
 Http09App::main_event_handler(int event, Event *data)
 {

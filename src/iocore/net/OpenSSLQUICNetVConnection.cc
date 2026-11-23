@@ -49,6 +49,10 @@ namespace
 {
 constexpr ink_hrtime OPENSSL_QUIC_EVENT_INTERVAL = HRTIME_MSECONDS(2);
 
+// How often a closed connection that a transaction still uses checks whether it can be freed. It matches the cadence
+// of the closed connection collector, which destroys the connection afterwards.
+constexpr ink_hrtime FREE_RETRY_INTERVAL = HRTIME_MSECONDS(100);
+
 // The least a stream's share of the connection send limit can fall to, so that a connection
 // with many streams still hands OpenSSL each one's data in useful amounts. Past this floor
 // the shares add up to more than the limit, which then decides alone, in pass order.
@@ -190,6 +194,19 @@ QUICNetVConnection::destroy(EThread *t)
   }
 }
 
+int
+QUICNetVConnection::state_free_deferred(int /* event ATS_UNUSED */, Event *e)
+{
+  if (e == this->_packet_write_ready) {
+    this->_packet_write_ready = nullptr;
+  }
+  if (e == this->_free_retry_event) {
+    this->_free_retry_event = nullptr;
+  }
+  this->free_thread(this_ethread());
+  return EVENT_DONE;
+}
+
 void
 QUICNetVConnection::set_local_addr()
 {
@@ -198,6 +215,25 @@ QUICNetVConnection::set_local_addr()
 void
 QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
 {
+  // A client can close the connection while an HttpSM still uses one of its transactions, for example to fill the
+  // cache from the origin. The HttpSM uses the client connection until it is done, so keep the closed connection, as
+  // HTTP/2 keeps its NetVConnection until its last stream is done, and free it once nothing uses it.
+  if (this->_application_map != nullptr && this->_application_map->is_in_use()) {
+    if (!this->handler.is<&QUICNetVConnection::state_free_deferred>()) {
+      QUICConDebug("Keep the closed connection, a transaction still uses it");
+      this->_unschedule_openssl_event();
+      SET_HANDLER(&QUICNetVConnection::state_free_deferred);
+    }
+    if (this->_free_retry_event == nullptr) {
+      this->_free_retry_event = this->thread->schedule_in(this, FREE_RETRY_INTERVAL);
+    }
+    return;
+  }
+  if (this->_free_retry_event != nullptr) {
+    this->_free_retry_event->cancel();
+    this->_free_retry_event = nullptr;
+  }
+
   QUICConDebug("Free connection, %zu stream objects still held, %zu of them draining", this->_openssl_streams.size(),
                this->_openssl_draining_streams.size());
 

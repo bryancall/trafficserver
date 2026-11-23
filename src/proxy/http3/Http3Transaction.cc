@@ -219,8 +219,15 @@ HQTransaction::transaction_done()
   // TODO: start closing transaction
   super::transaction_done();
   this->_transaction_done = true;
+  this->_sm_done          = true;
   this->_delete_if_possible();
   return;
+}
+
+bool
+HQTransaction::is_held_by_sm() const
+{
+  return !this->_sm_done;
 }
 
 int
