@@ -61,9 +61,11 @@ public:
 
   /** Whether the HttpSM has yet to call transaction_done().
    *
-   *  @c _transaction_done cannot answer this, because a connection error sets it while the HttpSM still runs.
+   *  @c _transaction_done cannot answer this, because _handle_error() sets it on a connection error while the HttpSM
+   *  still runs. Neither can get_sm(), because release() clears it before the HttpSM is done.
    */
   bool is_held_by_sm() const;
+
   void increment_transactions_stat() override;
   void decrement_transactions_stat() override;
 

@@ -567,11 +567,11 @@ async def run_close_with_requests_pending(
     close_after: float,
     wait: float,
 ) -> None:
-    """Close the connection while every request still waits on the origin, then make sure ATS still serves.
+    """Close the connection while the requests still wait on the origin, then make sure ATS still serves.
 
     The origin holds /held responses, so each request is still in progress when the client closes the
-    whole QUIC connection. After ``wait`` seconds, long enough for the origin to have answered, a
-    request on a new connection must still succeed.
+    whole QUIC connection. After ``wait`` seconds, long enough for the origin to finish with the held
+    requests, a request on a new connection must still succeed.
     """
     async with await connect_h3(host, port, server_name) as client:
         pending = [
@@ -628,7 +628,10 @@ async def async_main() -> None:
         help="Stream flow control window; send-buffer-windows takes it more than once",
     )
     parser.add_argument(
-        "--streams", type=int, default=8, help="Requests for send-buffer-concurrent, -unacknowledged, -shared and -reset-share"
+        "--streams",
+        type=int,
+        default=8,
+        help="Requests for send-buffer-concurrent, -unacknowledged, -shared, -reset-share and close-with-requests-pending",
     )
     parser.add_argument(
         "--credit", type=int, default=32768, help="Bytes send-buffer-shared adds to the connection window each time"
@@ -636,7 +639,10 @@ async def async_main() -> None:
     parser.add_argument("--interval", type=float, default=0.02, help="Seconds between send-buffer-shared window updates")
     parser.add_argument("--spacing", type=float, default=0.25, help="Seconds between send-buffer-unacknowledged requests")
     parser.add_argument(
-        "--wait", type=float, default=2.0, help="Seconds send-buffer-unacknowledged and -reset-share wait after their last request"
+        "--wait",
+        type=float,
+        default=2.0,
+        help="Seconds send-buffer-unacknowledged and -reset-share wait after their last request, and close-with-requests-pending after it closes",
     )
     parser.add_argument("--method", default="GET", help="Request method for close-with-requests-pending")
     parser.add_argument("--request-size", type=int, default=0, help="Request body size for close-with-requests-pending")

@@ -56,10 +56,10 @@ public:
   void           remove_transaction(HQTransaction *trans);
   HQTransaction *get_transaction(QUICStreamId);
 
-  /** Whether an HttpSM still uses one of this session's transactions.
+  /** Whether an HttpSM has yet to finish one of this session's transactions.
    *
-   *  The QUIC connection stays allocated while this is true, even after it closed, because an HttpSM uses the client
-   *  connection until it is done with its transaction.
+   *  The OpenSSL QUIC connection is kept after it closes while this is true, because the HttpSM uses the client
+   *  connection until it calls transaction_done().
    */
   bool is_held_by_sm() const;
 

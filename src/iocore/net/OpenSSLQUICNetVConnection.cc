@@ -49,8 +49,8 @@ namespace
 {
 constexpr ink_hrtime OPENSSL_QUIC_EVENT_INTERVAL = HRTIME_MSECONDS(2);
 
-// How often a closed connection that a transaction still uses checks whether it can be freed. It matches the cadence
-// of the closed connection collector, which destroys the connection afterwards.
+// How often a closed connection that a transaction still uses checks whether it can be freed. Checking more often frees
+// nothing sooner, because the closed connection collector that destroys the connection afterwards runs every 100 ms.
 constexpr ink_hrtime FREE_RETRY_INTERVAL = HRTIME_MSECONDS(100);
 
 // The least a stream's share of the connection send limit can fall to, so that a connection
@@ -194,6 +194,8 @@ QUICNetVConnection::destroy(EThread *t)
   }
 }
 
+// The handler while free_thread() waits for the transactions to finish. The packet write event can still fire once,
+// because the streams of the closed connection keep writing until their HttpSMs are done.
 int
 QUICNetVConnection::state_free_deferred(int /* event ATS_UNUSED */, Event *e)
 {
@@ -202,6 +204,10 @@ QUICNetVConnection::state_free_deferred(int /* event ATS_UNUSED */, Event *e)
   }
   if (e == this->_free_retry_event) {
     this->_free_retry_event = nullptr;
+  }
+  // The connection was freed already. A late event must not tear it down a second time.
+  if (this->_application_map == nullptr) {
+    return EVENT_DONE;
   }
   this->free_thread(this_ethread());
   return EVENT_DONE;
@@ -221,6 +227,7 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
   if (this->_application_map != nullptr && this->_application_map->is_in_use()) {
     if (!this->handler.is<&QUICNetVConnection::state_free_deferred>()) {
       QUICConDebug("Keep the closed connection, a transaction still uses it");
+      this->_free_deferred_at = ink_get_hrtime();
       this->_unschedule_openssl_event();
       SET_HANDLER(&QUICNetVConnection::state_free_deferred);
     }
@@ -232,6 +239,10 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
   if (this->_free_retry_event != nullptr) {
     this->_free_retry_event->cancel();
     this->_free_retry_event = nullptr;
+  }
+  if (this->_free_deferred_at != 0) {
+    QUICConDebug("Free the kept connection after %" PRId64 " ms", ink_hrtime_to_msec(ink_get_hrtime() - this->_free_deferred_at));
+    this->_free_deferred_at = 0;
   }
 
   QUICConDebug("Free connection, %zu stream objects still held, %zu of them draining", this->_openssl_streams.size(),

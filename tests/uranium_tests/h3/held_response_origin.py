@@ -31,6 +31,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("port", type=int, help="The port to listen on.")
     parser.add_argument("--delay", type=float, default=3.0, help="Seconds to hold a /held response after its request arrives.")
     parser.add_argument("--no-response", action="store_true", help="Close a held request without answering it.")
+    parser.add_argument(
+        "--partial-body",
+        action="store_true",
+        help="Answer a held request at once with the header and part of a cacheable body, then hold the rest of the body.",
+    )
     return parser.parse_args()
 
 
@@ -58,7 +63,7 @@ def content_length(head: bytes) -> int:
     return 0
 
 
-def serve(connection: socket.socket, delay: float, no_response: bool) -> None:
+def serve(connection: socket.socket, delay: float, no_response: bool, partial_body: bool) -> None:
     """Read one request, hold the response if the path asks for it, then answer.
 
     :param connection: The accepted connection.
@@ -80,6 +85,19 @@ def serve(connection: socket.socket, delay: float, no_response: bool) -> None:
                 return
             remaining -= len(chunk)
         print(f"{path}: request complete", flush=True)
+        if path.startswith("/held") and partial_body:
+            body = b"x" * (1 << 20)
+            try:
+                connection.sendall(
+                    b"HTTP/1.1 200 OK\r\nCache-Control: max-age=300\r\nContent-Length: %d\r\n\r\n" % len(body) + body[:65536]
+                )
+                print(f"{path}: sent part of the body", flush=True)
+                time.sleep(delay)
+                connection.sendall(body[65536:])
+                print(f"{path}: responded", flush=True)
+            except OSError:
+                print(f"{path}: proxy closed during the response body", flush=True)
+            return
         if path.startswith("/held"):
             time.sleep(delay)
             if no_response:
@@ -101,7 +119,7 @@ def main() -> int:
         print(f"Listening on port {args.port}", flush=True)
         while True:
             connection, _ = listener.accept()
-            threading.Thread(target=serve, args=(connection, args.delay, args.no_response), daemon=True).start()
+            threading.Thread(target=serve, args=(connection, args.delay, args.no_response, args.partial_body), daemon=True).start()
 
 
 if __name__ == "__main__":

@@ -413,14 +413,23 @@ HQTransaction::_signal_event(int event, Event *)
   }
 
   // HttpSM::main_handler expects a VIO* as the event data for VC events so it
-  // can locate the vc_table entry. Prefer the read side because H3 creates a
-  // zero-byte write VIO before HttpSM installs a client write handler.
+  // can locate the vc_table entry. While a response is being written, the
+  // write side belongs to the tunnel, and only the tunnel can drop the client
+  // and finish the transfer, for example to fill the cache, so it must hear
+  // the event. Otherwise prefer the read side, because H3 creates a zero-byte
+  // write VIO before HttpSM installs a client write handler.
+  bool const writing = this->_write_vio.cont && this->_write_vio.op != VIO::NONE && this->_write_vio.nbytes > 0;
+  if (writing && this->_write_vio.ntodo() > 0) {
+    SCOPED_MUTEX_LOCK(lock, this->_write_vio.mutex, this_ethread());
+    this->_write_vio.cont->handleEvent(event, &this->_write_vio);
+    return;
+  }
   if (this->_read_vio.cont && this->_read_vio.op != VIO::NONE) {
     SCOPED_MUTEX_LOCK(lock, this->_read_vio.mutex, this_ethread());
     this->_read_vio.cont->handleEvent(event, &this->_read_vio);
     return;
   }
-  if (this->_write_vio.cont && this->_write_vio.op != VIO::NONE && this->_write_vio.nbytes > 0) {
+  if (writing) {
     SCOPED_MUTEX_LOCK(lock, this->_write_vio.mutex, this_ethread());
     this->_write_vio.cont->handleEvent(event, &this->_write_vio);
   }

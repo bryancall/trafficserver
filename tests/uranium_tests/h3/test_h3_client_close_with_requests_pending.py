@@ -26,23 +26,29 @@ from tools.uranium.services import ATS, ATSFactory, ProcessService, ServiceFacto
 TEST_DIRECTORY = Path(__file__).parent
 STREAMS = 8
 ORIGIN_DELAY_SECONDS = 3
-# Long enough for the origin to answer every held request before the client tries again.
+# Long enough for the origin to finish with every held request before the client tries again.
 WAIT_AFTER_CLOSE_SECONDS = ORIGIN_DELAY_SECONDS + 3
 # How long ATS gets to free the closed connection once its transactions are done.
 FREE_TIMEOUT_SECONDS = 30
+# Every case keeps the connection for most of a second or longer, while a hold that ends while an HttpSM still runs
+# lasts one or two of the 100 ms retries.
+MIN_HOLD_MS = 300
 
 
-def configure_origin(services: ServiceFactory, port: int, answers: bool) -> ProcessService:
+def configure_origin(services: ServiceFactory, port: int, origin_mode: str) -> ProcessService:
     """Create the origin that holds its responses.
 
     :param services: Factory for bespoke support processes.
     :param port: TCP port on which the origin listens.
-    :param answers: Whether the origin answers a held request or closes without a response.
+    :param origin_mode: "answer" to hold the response, "drop" to close without one, or "stream" to send the header and
+        part of a cacheable body at once and hold the rest of the body.
     """
 
     command = [sys.executable, TEST_DIRECTORY / "held_response_origin.py", str(port), "--delay", str(ORIGIN_DELAY_SECONDS)]
-    if not answers:
+    if origin_mode == "drop":
         command.append("--no-response")
+    elif origin_mode == "stream":
+        command.append("--partial-body")
     return services.process("origin", tuple(command), ready_port=port)
 
 
@@ -75,20 +81,26 @@ def configure_ats(ats_factory: ATSFactory, origin_port: int) -> ATS:
     return ats
 
 
-def wait_for_kept_connection_freed(ats: ATS) -> None:
-    """Make sure ATS kept the closed connection for its transactions and freed it afterwards.
+def wait_for_kept_connection_freed(ats: ATS, min_hold_ms: int) -> None:
+    """Make sure ATS kept the closed connection until its transactions were done, then freed it.
 
     :param ats: The Traffic Server whose debug log records the connection's lifetime.
+    :param min_hold_ms: The shortest hold that covers the time the origin still owed its responses. A free that ends
+        the hold early, while an HttpSM still runs, is shorter.
     """
 
     deadline = time.monotonic() + FREE_TIMEOUT_SECONDS
     while True:
         log = ats.traffic_out.read_text(errors="replace")
         kept = re.search(r"\[([^\]]*)\] Keep the closed connection", log)
-        assert kept is not None, "ATS did not keep the closed connection for its pending transactions"
-        if f"[{kept.group(1)}] Free connection" in log[kept.end() :]:
-            return
-        assert time.monotonic() < deadline, "ATS never freed the closed connection"
+        if kept is not None:
+            freed = re.search(re.escape(f"[{kept.group(1)}]") + r" Free the kept connection after (\d+) ms", log[kept.end() :])
+            if freed is not None:
+                assert int(freed.group(1)) >= min_hold_ms, f"ATS freed the kept connection after {freed.group(1)} ms"
+                return
+        assert time.monotonic() < deadline, (
+            "ATS never freed the closed connection" if kept else "ATS did not keep the closed connection for its transactions"
+        )
         time.sleep(0.5)
 
 
@@ -130,12 +142,14 @@ def configure_client(services: ServiceFactory, ats: ATS, method: str, request_si
 
 
 @pytest.mark.parametrize(
-    ("method", "request_size", "close_after", "origin_answers"),
+    ("method", "request_size", "close_after", "origin_mode"),
     (
-        pytest.param("GET", 0, 0.5, True, id="get"),
-        pytest.param("POST", 262144, 2.0, True, id="post"),
+        pytest.param("GET", 0, 0.5, "answer", id="get"),
+        pytest.param("POST", 262144, 2.0, "answer", id="post"),
         # A GET the origin drops is retried, so the HttpSM opens a new origin connection after the client left.
-        pytest.param("GET", 0, 0.5, False, id="get-retried"),
+        pytest.param("GET", 0, 0.5, "drop", id="get-retried"),
+        # The client leaves while the tunnel writes it a cacheable body, so the tunnel goes on to fill the cache.
+        pytest.param("GET", 0, 1.0, "stream", id="get-cache-fill"),
     ),
 )
 def test_h3_client_close_with_requests_pending(
@@ -144,7 +158,7 @@ def test_h3_client_close_with_requests_pending(
     method: str,
     request_size: int,
     close_after: float,
-    origin_answers: bool,
+    origin_mode: str,
 ) -> None:
     """ATS keeps serving after a client closes its QUIC connection while the origin still owes it responses.
 
@@ -153,12 +167,12 @@ def test_h3_client_close_with_requests_pending(
     :param method: Request method for the held requests.
     :param request_size: Request body size for the held requests.
     :param close_after: Seconds the client waits before closing the connection.
-    :param origin_answers: Whether the origin answers the held requests or drops them.
+    :param origin_mode: How the origin treats the held requests, see configure_origin().
     """
-    if not ats_factory.has_feature("TS_USE_QUIC"):
-        pytest.skip("ATS was built without QUIC")
+    if not (ats_factory.has_feature("TS_USE_QUIC") and ats_factory.has_feature("TS_HAS_OPENSSL_QUIC")):
+        pytest.skip("Only the OpenSSL QUIC connection keeps a closed connection for its transactions")
     origin_port = services.allocate_port()
-    _origin = configure_origin(services, origin_port, origin_answers)
+    _origin = configure_origin(services, origin_port, origin_mode)
     _ats = configure_ats(ats_factory, origin_port)
     _client = configure_client(services, _ats, method, request_size, close_after)
 
@@ -169,9 +183,11 @@ def test_h3_client_close_with_requests_pending(
     assert f"closed the connection with {STREAMS} requests pending" in result.stdout, result.output
     assert "ok after-close" in result.stdout, result.output
     assert _ats.is_running, _ats.process_output
-    # The requests must have reached the origin before the client left, or nothing was pending.
-    assert "request complete" in _origin.output, _origin.output
-    if not origin_answers:
+    # Every held request must have reached the origin, or the client left with fewer requests pending.
+    assert _origin.output.count("request complete") >= STREAMS, _origin.output
+    if origin_mode == "drop":
         # Each dropped GET must have been sent again after the client left.
         assert _origin.output.count("request complete") > STREAMS, _origin.output
-    wait_for_kept_connection_freed(_ats)
+    if origin_mode == "stream":
+        assert _origin.output.count("responded") >= STREAMS, _origin.output
+    wait_for_kept_connection_freed(_ats, MIN_HOLD_MS)
