@@ -476,6 +476,20 @@ TLSEventSupport::resuming_client_hello_hooks() const
          this->curHook != nullptr;
 }
 
+/** Whether a plugin holds a ClientHello hook that it has not reenabled yet.
+ *
+ * A tunnel request also leaves the state at CLIENT_HELLO_INVOKE, without invoking the hook, so
+ * nothing holds it then.
+ *
+ * @return True while a ClientHello hook waits on its plugin.
+ */
+bool
+TLSEventSupport::holding_client_hello_hook() const
+{
+  return this->sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CLIENT_HELLO_INVOKE &&
+         !this->_is_tunneling_requested();
+}
+
 bool
 TLSEventSupport::finished_cert_hooks() const
 {

@@ -61,6 +61,7 @@ public:
   bool                    calledHooks(TSEvent eventId) const;
   bool                    finished_client_hello_hooks() const;
   bool                    resuming_client_hello_hooks() const;
+  bool                    holding_client_hello_hook() const;
   bool                    finished_cert_hooks() const;
   bool                    reached_cert_hooks() const;
   virtual Continuation   *getContinuationForTLSEvents() = 0;

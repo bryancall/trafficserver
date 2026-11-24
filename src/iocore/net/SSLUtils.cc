@@ -636,6 +636,13 @@ ssl_client_hello_callback(const SSL_CLIENT_HELLO *client_hello)
 #endif
 
   TLSEventSupport *es = TLSEventSupport::getInstance(s);
+  // QUIC drives the handshake again while a plugin holds a ClientHello hook. Processing the
+  // ClientHello again would free the SNI buffer the plugin may have read, so wait for the reenable.
+  // Over TCP, SSLNetVConnection does not call back into the TLS library until then.
+  if (es != nullptr && es->holding_client_hello_hook()) {
+    Dbg(dbg_ctl_ssl, "Called back while a ClientHello hook is held");
+    return CLIENT_HELLO_RETRY;
+  }
   // The TLS library calls back again once a paused ClientHello hook reenables, by which time the
   // ClientHello work and its hooks have run and the hook state has moved on. Dispatching from
   // that state would hand the next stage's hooks TS_EVENT_SSL_CLIENT_HELLO.
