@@ -46,6 +46,28 @@ constexpr ink_hrtime WRITE_READY_INTERVAL = HRTIME_MSECONDS(2);
 DbgCtl dbg_ctl_quic_net{"quic_net"};
 DbgCtl dbg_ctl_v_quic_net{"v_quic_net"};
 
+/// Runs a TLS hook reenable on the connection's own thread.
+class QUICTLSReenable : public Continuation
+{
+public:
+  QUICTLSReenable(QUICNetVConnection *vc, int event) : Continuation(vc->mutex), _vc(vc), _event(event)
+  {
+    SET_HANDLER(&QUICTLSReenable::reenable);
+  }
+
+  int
+  reenable(int /* event ATS_UNUSED */, void * /* data ATS_UNUSED */)
+  {
+    this->_vc->reenable(this->_event);
+    delete this;
+    return EVENT_DONE;
+  }
+
+private:
+  QUICNetVConnection *_vc;
+  int                 _event;
+};
+
 } // end anonymous namespace
 
 #define QUICConDebug(fmt, ...)  Dbg(dbg_ctl_quic_net, "[%s] " fmt, this->cids().data(), ##__VA_ARGS__)
@@ -849,6 +871,16 @@ QUICNetVConnection::write_stream(QUICStreamId stream_id, const uint8_t *buf, siz
 void
 QUICNetVConnection::reenable(int event)
 {
+  // TSVConnReenableEx calls this on the plugin's thread whenever it can lock the NetHandler mutex,
+  // but the QUIC handshake does not run under that mutex, so the hook state would be shared with
+  // the handshake running on this connection's thread. The connection cannot go away meanwhile,
+  // since a close is held until the hook is reenabled.
+  if (this_ethread() != this->thread) {
+    QUICConDebug("Moving a TLS hook reenable to the connection's thread");
+    this->thread->schedule_imm(new QUICTLSReenable(this, event));
+    return;
+  }
+
   this->_is_verifying_cert = false;
 
   if (event == TS_EVENT_ERROR) {
