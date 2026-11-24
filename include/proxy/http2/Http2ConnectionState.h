@@ -25,6 +25,7 @@
 
 #include <array>
 #include <atomic>
+#include <memory>
 #include <queue>
 
 #include "iocore/net/NetTimeout.h"
@@ -37,6 +38,7 @@
 
 class Http2CommonSession;
 class Http2Frame;
+class Http2OriginLatency;
 
 enum class Http2SendDataFrameResult {
   NO_ERROR = 0,
@@ -496,14 +498,15 @@ private:
   uint8_t              _recent_response_count = 0;
   uint8_t              _recent_response_next  = 0;
 
-  uint64_t _origin_key_value = 0;
-  bool     _origin_key_set   = false;
+  /// Outbound only: this origin's response time model, shared with its other sessions; set at first use.
+  std::shared_ptr<Http2OriginLatency> _origin_model;
 
-  uint64_t           _origin_key();
-  bool               _slow_session_enabled() const;
-  bool               _slow_session_threshold(double &threshold);
-  void               _check_waiting_streams();
-  void               _retire_slow_session(const char *reason);
+  Http2OriginLatency &_origin();
+  bool                _slow_session_enabled() const;
+  bool                _slow_session_threshold(double &threshold);
+  void                _check_waiting_streams();
+  void                _retire_slow_session(const char *reason);
+
   bool               in_destroy          = false;
   int                recursion           = 0;
   int                _data_event_backoff = DATA_EVENT_BACKOFF_START;

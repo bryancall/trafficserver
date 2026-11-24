@@ -6156,10 +6156,10 @@ HTTP/2 Configuration
    that origin's normal, so new requests go to another connection instead of
    queuing behind a sick one. ``0`` turns the check off.
 
-   For each origin (its address and host name), every thread learns the usual
-   time from sending a request's header to receiving its response header, as a
+   For each origin (its address and host name), |TS| learns the usual time
+   from sending the whole request to receiving its response header, as a
    median and a spread measured in log seconds, from that origin's first 20
-   responses and then from every response after. A session is retired when the
+   responses on any connection and then from every response after. A session is retired when the
    average of its last
    :ts:cv:`proxy.config.http2.slow_session_samples_out` response times, or as
    many of its streams still waiting for a response, sit more than this many
@@ -6171,9 +6171,8 @@ HTTP/2 Configuration
 
    A retired session takes no new streams. The streams already on it finish,
    and it closes once it has none, without sending a GOAWAY.
-   :ts:stat:`proxy.process.http2.slow_sessions_retired_out` counts them.
-   Response times include the time to send a request body, so a client
-   uploading slowly makes its own stream look slow.
+   :ts:stat:`proxy.process.http2.slow_sessions_retired_out` counts them. At
+   most one session to an origin is retired per second.
 
 .. ts:cv:: CONFIG proxy.config.http2.slow_session_floor_out INT 500
    :reloadable:

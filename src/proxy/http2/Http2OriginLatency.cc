@@ -24,52 +24,93 @@
 #include "proxy/http2/Http2OriginLatency.h"
 
 #include <algorithm>
+#include <cmath>
+
+namespace
+{
+int32_t
+to_units(double log_seconds)
+{
+  return static_cast<int32_t>(std::lround(log_seconds / Http2OriginLatency::UNIT));
+}
+
+// The steps, in units (STEP is 10 units): each estimate moves up by STEP * q when a response is
+// above it and down by STEP * (1 - q) when it is below, so it settles where a fraction q of
+// responses fall below it.
+constexpr int32_t Q50_STEP      = 5;
+constexpr int32_t Q90_STEP_UP   = 9;
+constexpr int32_t Q90_STEP_DOWN = 1;
+} // namespace
 
 void
 Http2OriginLatency::add(double log_seconds)
 {
-  if (_count < WARMUP_SAMPLES) {
-    _warmup[_count++] = static_cast<float>(log_seconds);
-    if (_count == WARMUP_SAMPLES) {
-      std::array<float, WARMUP_SAMPLES> sorted = _warmup;
-      std::sort(sorted.begin(), sorted.end());
-      _q50 = sorted[WARMUP_SAMPLES / 2];
-      _q90 = sorted[(WARMUP_SAMPLES * 9) / 10];
+  int32_t const sample = to_units(log_seconds);
+  if (!this->ready()) {
+    std::lock_guard<std::mutex> lock(_warmup_mutex);
+    if (!_ready.load(std::memory_order_relaxed)) {
+      _warmup[_count++] = static_cast<float>(log_seconds);
+      if (_count == WARMUP_SAMPLES) {
+        std::array<float, WARMUP_SAMPLES> sorted = _warmup;
+        std::sort(sorted.begin(), sorted.end());
+        _q50.store(to_units(sorted[WARMUP_SAMPLES / 2]), std::memory_order_relaxed);
+        _q90.store(to_units(sorted[(WARMUP_SAMPLES * 9) / 10]), std::memory_order_relaxed);
+        _ready.store(true, std::memory_order_release);
+      }
+      return;
     }
-    return;
   }
-  // Each estimate moves up by STEP * q when a response is above it and down by STEP * (1 - q) when
-  // it is below, so it settles where a fraction q of responses fall below it.
-  _q50 += log_seconds > _q50 ? STEP * 0.5 : -STEP * 0.5;
-  _q90 += log_seconds > _q90 ? STEP * 0.9 : -STEP * 0.1;
+  // Two threads can read the same estimate and both move it; each still moves it one step.
+  _q50.fetch_add(sample > _q50.load(std::memory_order_relaxed) ? Q50_STEP : -Q50_STEP, std::memory_order_relaxed);
+  _q90.fetch_add(sample > _q90.load(std::memory_order_relaxed) ? Q90_STEP_UP : -Q90_STEP_DOWN, std::memory_order_relaxed);
 }
 
 double
 Http2OriginLatency::threshold(double spreads, double floor_log_seconds) const
 {
-  double const spread = std::max((_q90 - _q50) / Z90, MIN_SPREAD);
-  return std::min(MAX_THRESHOLD, std::max(floor_log_seconds, _q50 + spreads * spread));
+  double const q50    = this->median();
+  double const spread = std::max((this->q90() - q50) / Z90, MIN_SPREAD);
+  return std::min(MAX_THRESHOLD, std::max(floor_log_seconds, q50 + spreads * spread));
 }
 
-Http2OriginLatency &
+bool
+Http2OriginLatency::claim_retirement(int64_t now, int64_t interval)
+{
+  int64_t last = _last_retired.load(std::memory_order_relaxed);
+  do {
+    if (last != 0 && now - last < interval) {
+      return false;
+    }
+  } while (!_last_retired.compare_exchange_weak(last, now, std::memory_order_relaxed));
+  return true;
+}
+
+std::shared_ptr<Http2OriginLatency>
 Http2OriginLatencyTable::get(uint64_t origin_key)
 {
-  if (_origins.size() >= MAX_ORIGINS && _origins.find(origin_key) == _origins.end()) {
+  std::lock_guard<std::mutex> lock(_mutex);
+  auto                        spot = _origins.find(origin_key);
+  if (spot != _origins.end()) {
+    return spot->second;
+  }
+  if (_origins.size() >= MAX_ORIGINS) {
     _origins.clear();
   }
-  return _origins[origin_key];
+  auto model = std::make_shared<Http2OriginLatency>();
+  _origins.emplace(origin_key, model);
+  return model;
 }
 
-Http2OriginLatency *
-Http2OriginLatencyTable::find(uint64_t origin_key)
+size_t
+Http2OriginLatencyTable::size() const
 {
-  auto const spot = _origins.find(origin_key);
-  return spot == _origins.end() ? nullptr : &spot->second;
+  std::lock_guard<std::mutex> lock(_mutex);
+  return _origins.size();
 }
 
 Http2OriginLatencyTable &
-Http2OriginLatencyTable::for_this_thread()
+Http2OriginLatencyTable::instance()
 {
-  static thread_local Http2OriginLatencyTable table;
+  static Http2OriginLatencyTable table;
   return table;
 }

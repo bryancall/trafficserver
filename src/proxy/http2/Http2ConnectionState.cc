@@ -1631,7 +1631,9 @@ Http2ConnectionState::destroy()
   peer_hpack_handle = nullptr;
   delete dependency_tree;
   dependency_tree = nullptr;
-  this->session   = nullptr;
+  // The session allocator does not run destructors, so let go of the shared model here.
+  this->_origin_model.reset();
+  this->session = nullptr;
 
   if (fini_event) {
     fini_event->cancel();
@@ -3070,23 +3072,22 @@ Http2ConnectionState::drain_outbound_session(const char *reason)
 
 namespace
 {
-/// The least time between two slow-session retirements for one origin on one thread.
+/// The least time between two slow-session retirements for one origin.
 constexpr ink_hrtime SLOW_SESSION_RETIRE_INTERVAL = HRTIME_SECOND;
 } // namespace
 
-uint64_t
-Http2ConnectionState::_origin_key()
+Http2OriginLatency &
+Http2ConnectionState::_origin()
 {
-  if (!this->_origin_key_set) {
+  if (!this->_origin_model) {
     // The same origin address under different host names can be different services behind one
     // front end, so the key is the address and the host name the pool matches sessions on.
-    auto const *ssn          = static_cast<Http2ServerSession const *>(this->session->get_proxy_session());
-    uint64_t    key          = ats_ip_port_hash(ssn->get_remote_addr());
-    key                     ^= ssn->hostname_hash.fold() + 0x9e3779b97f4a7c15ULL + (key << 6) + (key >> 2);
-    this->_origin_key_value  = key;
-    this->_origin_key_set    = true;
+    auto const *ssn      = static_cast<Http2ServerSession const *>(this->session->get_proxy_session());
+    uint64_t    key      = ats_ip_port_hash(ssn->get_remote_addr());
+    key                 ^= ssn->hostname_hash.fold() + 0x9e3779b97f4a7c15ULL + (key << 6) + (key >> 2);
+    this->_origin_model  = Http2OriginLatencyTable::instance().get(key);
   }
-  return this->_origin_key_value;
+  return *this->_origin_model;
 }
 
 bool
@@ -3102,12 +3103,12 @@ Http2ConnectionState::_slow_session_threshold(double &threshold)
   if (!this->_slow_session_enabled()) {
     return false;
   }
-  Http2OriginLatency const *model = Http2OriginLatencyTable::for_this_thread().find(this->_origin_key());
-  if (model == nullptr || !model->ready()) {
+  Http2OriginLatency const &model = this->_origin();
+  if (!model.ready()) {
     return false;
   }
   double const floor = Http2::slow_session_floor_out > 0 ? std::log(Http2::slow_session_floor_out / 1000.0) : -HUGE_VAL;
-  threshold          = model->threshold(Http2::slow_session_spreads_out, floor);
+  threshold          = model.threshold(Http2::slow_session_spreads_out, floor);
   return true;
 }
 
@@ -3119,7 +3120,7 @@ Http2ConnectionState::note_outbound_response(ink_hrtime elapsed)
   }
   // Clamp at 1 ms so a response that beats the clock's resolution has a finite log.
   double const log_seconds = std::log(std::max<double>(elapsed, HRTIME_MSECOND) / HRTIME_SECOND);
-  Http2OriginLatencyTable::for_this_thread().get(this->_origin_key()).add(log_seconds);
+  this->_origin().add(log_seconds);
 
   this->_recent_response_times[this->_recent_response_next] = static_cast<float>(log_seconds);
   this->_recent_response_next  = (this->_recent_response_next + 1) % this->_recent_response_times.size();
@@ -3176,13 +3177,10 @@ Http2ConnectionState::_retire_slow_session(const char *reason)
   if (this->session->get_half_close_local_flag()) {
     return;
   }
-  Http2OriginLatency &model = Http2OriginLatencyTable::for_this_thread().get(this->_origin_key());
-  ink_hrtime const    now   = ink_get_hrtime();
-  if (model.last_retired != 0 && now - model.last_retired < SLOW_SESSION_RETIRE_INTERVAL) {
+  if (!this->_origin().claim_retirement(ink_get_hrtime(), SLOW_SESSION_RETIRE_INTERVAL)) {
     Http2ConDebug(session, "Keeping the origin session: another to this origin was retired as slow under a second ago");
     return;
   }
-  model.last_retired = now;
   Metrics::Counter::increment(http2_rsb.slow_sessions_retired_out);
   this->drain_outbound_session(reason);
 }
