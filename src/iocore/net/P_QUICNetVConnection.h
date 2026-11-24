@@ -306,8 +306,10 @@ private:
   bool _is_cert_verified  = false;
 
   bool _tls_handshake_rejected = false;
+#if TS_HAS_QUICHE
   // A close that arrived while a plugin held a TLS hook, delivered once the plugin reenables.
-  int _close_event_held_for_tls_hook = 0;
+  int _close_event_held_for_tls_hook = EVENT_NONE;
+#endif
 };
 
 extern ClassAllocator<QUICNetVConnection, false> quicNetVCAllocator;

@@ -1077,8 +1077,15 @@ QUICNetVConnection::reenable(int event)
   this->_is_verifying_cert = false;
 
   if (event == TS_EVENT_ERROR) {
-    this->_is_cert_verified = false;
+    this->_is_cert_verified       = false;
+    this->_tls_handshake_rejected = true;
   }
+}
+
+bool
+QUICNetVConnection::is_tls_handshake_rejected() const
+{
+  return this->_tls_handshake_rejected;
 }
 
 Continuation *
