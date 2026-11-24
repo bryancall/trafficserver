@@ -41,12 +41,17 @@ def _skip_without_http3(ats_factory: ATSFactory, curl: Curl) -> None:
         pytest.skip("HTTP/3 requires a UDP listener")
 
 
-def _start(ats_factory: ATSFactory, services: ServiceFactory, plugin_line: str, records: dict[str, int | str] | None = None) -> ATS:
-    """Start an origin and a QUIC-enabled Traffic Server with one TLS hook plugin.
+def _start(
+    ats_factory: ATSFactory,
+    services: ServiceFactory,
+    plugin_lines: list[str],
+    records: dict[str, int | str] | None = None,
+) -> ATS:
+    """Start an origin and a QUIC-enabled Traffic Server with TLS hook plugins.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
-    :param plugin_line: The plugin.config line for the hook plugin.
+    :param plugin_lines: The plugin.config lines for the hook plugins, in load order.
     :param records: Extra records.yaml settings.
     """
     origin: OriginServer = services.origin("server")
@@ -81,9 +86,9 @@ def _start(ats_factory: ATSFactory, services: ServiceFactory, plugin_line: str, 
         }
     )
     ats.remap_config.add_line(f"map / http://127.0.0.1:{origin.port}")
-    plugin = plugin_line.split()[0]
-    ats.copy_custom_plugin(f"{{AtsTestPluginsDir}}/{plugin}")
-    ats.plugin_config.add_line(plugin_line)
+    for plugin_line in plugin_lines:
+        ats.copy_custom_plugin(f"{{AtsTestPluginsDir}}/{plugin_line.split()[0]}")
+        ats.plugin_config.add_line(plugin_line)
 
     origin.start()
     ats.start()
@@ -91,7 +96,7 @@ def _start(ats_factory: ATSFactory, services: ServiceFactory, plugin_line: str, 
 
 
 def _request_h3(curl: Curl, ats: ATS, host: str, max_time: float = 10) -> str:
-    """Send one HTTP/3 request and return curl's output.
+    """Send one HTTP/3 request and return curl's output, its exit code and its errors.
 
     :param curl: Transport-aware curl command runner.
     :param ats: Traffic Server instance under test.
@@ -106,7 +111,7 @@ def _request_h3(curl: Curl, ats: ATS, host: str, max_time: float = 10) -> str:
         ),
         timeout=30,
     )
-    return result.stdout
+    return f"{result.stdout}\ncurl exit code {result.returncode}\n{result.stderr}"
 
 
 ESTABLISHED = "Enter state_connection_established"
@@ -143,7 +148,7 @@ def test_h3_tls_hooks_reject(
     :param host: Host the client connects to, which decides whether it sends SNI.
     """
     _skip_without_http3(ats_factory, curl)
-    ats = _start(ats_factory, services, f"tls_hook_reject.so --hook={hook}" + (" --async" if reject_async else ""))
+    ats = _start(ats_factory, services, [f"tls_hook_reject.so --hook={hook}" + (" --async" if reject_async else "")])
 
     output = _request_h3(curl, ats, host)
 
@@ -168,19 +173,73 @@ def test_h3_tls_hook_async_continue(ats_factory: ATSFactory, services: ServiceFa
     :param hook: TLS hook the plugin holds.
     """
     _skip_without_http3(ats_factory, curl)
-    ats = _start(ats_factory, services, f"tls_hook_reject.so --hook={hook} --async --continue")
+    ats = _start(ats_factory, services, [f"tls_hook_reject.so --hook={hook} --async --continue"])
 
     output = _request_h3(curl, ats, "foo.com")
 
-    assert BODY in output
+    assert BODY in output, output
     ats.stop()
     traffic_out = ats.traffic_out.read_text(errors="replace")
     assert re.search(r"(?s)Continuing connection .* asynchronously.*" + ESTABLISHED, traffic_out), traffic_out
     _assert_clean_diagnostics(ats)
 
 
-def test_h3_tls_hook_reenable_from_another_thread(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
-    """A cert hook reenabled from another thread runs the next cert hook on the connection's thread.
+def test_h3_held_client_hello_hook_is_not_driven_again(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    """While a ClientHello hook is held, QUIC driving the handshake leaves the ClientHello alone.
+
+    quiche calls the ClientHello callback again whenever it drives the
+    handshake. Processing the ClientHello again would free the SNI buffer
+    that the plugin holding the hook may have read, so the callback must
+    return before it and before the hook walk until the plugin reenables.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param curl: Transport-aware curl command runner.
+    """
+    _skip_without_http3(ats_factory, curl)
+    ats = _start(ats_factory, services, ["tls_hook_reject.so --hook=client_hello --async --continue --delay=1000"])
+
+    output = _request_h3(curl, ats, "foo.com")
+
+    assert BODY in output, output
+    ats.stop()
+    traffic_out = ats.traffic_out.read_text(errors="replace")
+    # The hook walk logs this only when the ClientHello callback ran past the held hook's check.
+    assert "sslHandshakeHookState=TS_SSL_HOOK_CLIENT_HELLO_INVOKE " not in traffic_out, traffic_out
+    # The handshake was driven at least once during the hold, or the check above proves nothing.
+    assert "Called back while a ClientHello hook is held" in traffic_out, traffic_out
+    _assert_clean_diagnostics(ats)
+
+
+@pytest.mark.parametrize("sni_hooks", (1, 2))
+def test_h3_cert_hook_after_servername_hooks(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, sni_hooks: int) -> None:
+    """Servername hooks that reenable from within the hook leave the cert hooks to run as usual.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param curl: Transport-aware curl command runner.
+    :param sni_hooks: How many servername hooks to add ahead of the rejecting cert hook.
+    """
+    _skip_without_http3(ats_factory, curl)
+    ats = _start(ats_factory, services, [f"ssl_hook_test.so -sni={sni_hooks}", "tls_hook_reject.so --hook=cert"])
+
+    output = _request_h3(curl, ats, "foo.com")
+
+    assert BODY not in output, output
+    ats.stop()
+    traffic_out = ats.traffic_out.read_text(errors="replace")
+    for sni_hook in range(sni_hooks):
+        assert f"SNI callback {sni_hook} " in traffic_out, traffic_out
+    # A servername hook handed the cert event logs it as bad.
+    assert "event is bad" not in traffic_out, traffic_out
+    assert "Rejecting connection" in traffic_out, traffic_out
+    assert ESTABLISHED not in traffic_out, traffic_out
+    _assert_clean_diagnostics(ats)
+
+
+@pytest.mark.parametrize("hook", ("client_hello", "cert"))
+def test_h3_tls_hook_reenable_from_another_thread(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, hook: str) -> None:
+    """A TLS hook reenabled from another thread runs the next hook on the connection's thread.
 
     The plugin keeps the connection's thread busy while a task thread
     reenables the held hook. The QUIC handshake does not run under the lock
@@ -190,20 +249,22 @@ def test_h3_tls_hook_reenable_from_another_thread(ats_factory: ATSFactory, servi
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
     :param curl: Transport-aware curl command runner.
+    :param hook: TLS hook the plugin holds, with a second hook behind it.
     """
     _skip_without_http3(ats_factory, curl)
     ats = _start(
         ats_factory,
         services,
-        "tls_hook_reject.so --hook=cert --async --continue --pool=task --delay=100 --block-thread=1000 --check-thread",
+        [f"tls_hook_reject.so --hook={hook} --async --continue --pool=task --delay=100 --block-thread=1000 --check-thread"],
     )
 
     output = _request_h3(curl, ats, "foo.com")
 
-    assert BODY in output
+    assert BODY in output, output
     ats.stop()
     traffic_out = ats.traffic_out.read_text(errors="replace")
     assert "Blocking the hook's thread" in traffic_out, traffic_out
+    assert "Moving a TLS hook reenable to the connection's thread" in traffic_out, traffic_out
     assert "The second hook runs on the first hook's thread" in traffic_out, traffic_out
     _assert_clean_diagnostics(ats)
 
@@ -226,7 +287,7 @@ def test_h3_close_while_tls_hook_held(ats_factory: ATSFactory, services: Service
     ats = _start(
         ats_factory,
         services,
-        f"tls_hook_reject.so --hook={hook} --async --delay=10000",
+        [f"tls_hook_reject.so --hook={hook} --async --delay=10000"],
         {"proxy.config.quic.no_activity_timeout_in": 1000},
     )
 
@@ -242,4 +303,7 @@ def test_h3_close_while_tls_hook_held(ats_factory: ATSFactory, services: Service
         timeout=30,
     )
     ats.stop()
+    # A close that arrives while one is already held is not held again.
+    traffic_out = ats.traffic_out.read_text(errors="replace")
+    assert len(re.findall(r"Holding close event", traffic_out)) == 1, traffic_out
     _assert_clean_diagnostics(ats)
