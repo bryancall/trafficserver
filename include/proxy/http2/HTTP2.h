@@ -110,6 +110,7 @@ struct Http2StatsBlock {
   Metrics::Counter::AtomicType *insufficient_avg_window_update;
   Metrics::Counter::AtomicType *max_concurrent_streams_exceeded_in;
   Metrics::Counter::AtomicType *max_concurrent_streams_exceeded_out;
+  Metrics::Counter::AtomicType *slow_sessions_retired_out;
   Metrics::Counter::AtomicType *max_active_streams_exceeded_in;
   Metrics::Counter::AtomicType *data_frames_in;
   Metrics::Counter::AtomicType *headers_frames_in;
@@ -445,6 +446,9 @@ public:
   static int32_t  max_settings_frames_per_minute;
   static int32_t  max_ping_frames_per_minute;
   static int32_t  max_ping_frames_per_minute_out;
+  static float    slow_session_spreads_out;
+  static uint32_t slow_session_floor_out;
+  static uint32_t slow_session_samples_out;
   static int32_t  max_priority_frames_per_minute;
   static int32_t  max_rst_stream_frames_per_minute;
   static int32_t  max_continuation_frames_per_minute;

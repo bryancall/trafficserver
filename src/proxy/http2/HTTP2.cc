@@ -518,6 +518,9 @@ int32_t  Http2::max_settings_per_minute            = 32;
 int32_t  Http2::max_settings_frames_per_minute     = 14;
 int32_t  Http2::max_ping_frames_per_minute         = 60;
 int32_t  Http2::max_ping_frames_per_minute_out     = 300;
+float    Http2::slow_session_spreads_out           = 0;
+uint32_t Http2::slow_session_floor_out             = 500;
+uint32_t Http2::slow_session_samples_out           = 3;
 int32_t  Http2::max_priority_frames_per_minute     = 120;
 int32_t  Http2::max_rst_stream_frames_per_minute   = 200;
 int32_t  Http2::max_continuation_frames_per_minute = 120;
@@ -565,6 +568,9 @@ Http2::init()
   RecEstablishStaticConfigInt32(max_settings_frames_per_minute, "proxy.config.http2.max_settings_frames_per_minute");
   RecEstablishStaticConfigInt32(max_ping_frames_per_minute, "proxy.config.http2.max_ping_frames_per_minute");
   RecEstablishStaticConfigInt32(max_ping_frames_per_minute_out, "proxy.config.http2.max_ping_frames_per_minute_out");
+  RecEstablishStaticConfigFloat(slow_session_spreads_out, "proxy.config.http2.slow_session_spreads_out");
+  RecEstablishStaticConfigUInt32(slow_session_floor_out, "proxy.config.http2.slow_session_floor_out");
+  RecEstablishStaticConfigUInt32(slow_session_samples_out, "proxy.config.http2.slow_session_samples_out");
   RecEstablishStaticConfigInt32(max_priority_frames_per_minute, "proxy.config.http2.max_priority_frames_per_minute");
   RecEstablishStaticConfigInt32(max_rst_stream_frames_per_minute, "proxy.config.http2.max_rst_stream_frames_per_minute");
   RecEstablishStaticConfigInt32(max_continuation_frames_per_minute, "proxy.config.http2.max_continuation_frames_per_minute");
@@ -630,6 +636,7 @@ Http2::init()
     Metrics::Counter::createPtr("proxy.process.http2.max_concurrent_streams_exceeded_in");
   http2_rsb.max_concurrent_streams_exceeded_out =
     Metrics::Counter::createPtr("proxy.process.http2.max_concurrent_streams_exceeded_out");
+  http2_rsb.slow_sessions_retired_out      = Metrics::Counter::createPtr("proxy.process.http2.slow_sessions_retired_out");
   http2_rsb.max_active_streams_exceeded_in = Metrics::Counter::createPtr("proxy.process.http2.max_active_streams_exceeded_in");
   http2_rsb.data_frames_in                 = Metrics::Counter::createPtr("proxy.process.http2.data_frames_in"),
   http2_rsb.headers_frames_in              = Metrics::Counter::createPtr("proxy.process.http2.headers_frames_in"),

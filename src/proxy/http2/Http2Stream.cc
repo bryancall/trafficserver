@@ -293,7 +293,7 @@ Http2Stream::decode_header_blocks(HpackHandle &hpack_handle, uint32_t maximum_ta
 }
 
 void
-Http2Stream::send_headers(Http2ConnectionState & /* cstate ATS_UNUSED */)
+Http2Stream::send_headers(Http2ConnectionState &cstate)
 {
   if (closed) {
     return;
@@ -322,8 +322,12 @@ Http2Stream::send_headers(Http2ConnectionState & /* cstate ATS_UNUSED */)
       }
     }
     ink_release_assert(this->_sm != nullptr);
-    this->_http_sm_id      = this->_sm->sm_id;
-    this->_received_header = true;
+    bool const first_header = !this->_received_header;
+    this->_http_sm_id       = this->_sm->sm_id;
+    this->_received_header  = true;
+    if (first_header && this->is_outbound_connection() && this->_request_sent_at != 0) {
+      cstate.note_outbound_response(ink_get_hrtime() - this->_request_sent_at);
+    }
   }
 
   // Write header to a buffer.  Borrowing logic from HttpSM::write_header_into_buffer.

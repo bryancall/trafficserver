@@ -180,6 +180,21 @@ public:
 
   void mark_milestone(Http2StreamMilestone type);
 
+  /// Outbound only: the whole request, END_STREAM included, has gone out. Only the first call counts.
+  void note_request_sent();
+  /// When the whole request went out, or 0 if it has not.
+  ink_hrtime
+  request_sent_at() const
+  {
+    return _request_sent_at;
+  }
+  /// Whether the final response header (or, inbound, the request header) has been handed to the SM.
+  bool
+  received_header() const
+  {
+    return _received_header;
+  }
+
   void             increment_data_length(uint64_t length);
   bool             payload_length_is_valid() const;
   void             cache_send_request_for_response_validation();
@@ -267,9 +282,12 @@ private:
    *
    * On an origin stream this is the final response header.
    */
-  bool _received_header        = false;
-  bool _expect_send_trailer    = false;
-  bool _expect_receive_trailer = false;
+  bool _received_header = false;
+  /// Outbound only: when the whole request went out, for the session's response time check. Timing
+  /// from the end of the request keeps a slow upload from counting against the origin.
+  ink_hrtime _request_sent_at        = 0;
+  bool       _expect_send_trailer    = false;
+  bool       _expect_receive_trailer = false;
 
   bool has_body = false;
 
@@ -355,6 +373,14 @@ inline void
 Http2Stream::mark_milestone(Http2StreamMilestone type)
 {
   this->_milestones.mark(type);
+}
+
+inline void
+Http2Stream::note_request_sent()
+{
+  if (this->_request_sent_at == 0) {
+    this->_request_sent_at = ink_get_hrtime();
+  }
 }
 
 inline bool

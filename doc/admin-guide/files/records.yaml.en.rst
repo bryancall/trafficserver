@@ -6149,6 +6149,48 @@ HTTP/2 Configuration
    default.
    Any negative value configures no limit to the number of PING frames received.
 
+.. ts:cv:: CONFIG proxy.config.http2.slow_session_spreads_out FLOAT 0
+   :reloadable:
+
+   Retires an outbound HTTP/2 session whose responses come far slower than
+   that origin's normal, so new requests go to another connection instead of
+   queuing behind a sick one. ``0`` turns the check off.
+
+   For each origin (its address and host name), every thread learns the usual
+   time from sending a request's header to receiving its response header, as a
+   median and a spread measured in log seconds, from that origin's first 20
+   responses and then from every response after. A session is retired when the
+   average of its last
+   :ts:cv:`proxy.config.http2.slow_session_samples_out` response times, or as
+   many of its streams still waiting for a response, sit more than this many
+   spreads above the median, and above
+   :ts:cv:`proxy.config.http2.slow_session_floor_out`. The spread is at least
+   0.25, so with ``3`` a session must be at least about twice its origin's
+   normal. An origin that is slow on every connection is slow by its own
+   normal too, so its sessions are kept.
+
+   A retired session takes no new streams. The streams already on it finish,
+   and it closes once it has none, without sending a GOAWAY.
+   :ts:stat:`proxy.process.http2.slow_sessions_retired_out` counts them.
+   Response times include the time to send a request body, so a client
+   uploading slowly makes its own stream look slow.
+
+.. ts:cv:: CONFIG proxy.config.http2.slow_session_floor_out INT 500
+   :reloadable:
+   :units: milliseconds
+
+   The shortest response time that
+   :ts:cv:`proxy.config.http2.slow_session_spreads_out` treats as slow, so a
+   session to an origin that answers in a few milliseconds is not retired for
+   answering in a few more.
+
+.. ts:cv:: CONFIG proxy.config.http2.slow_session_samples_out INT 3
+   :reloadable:
+
+   How many recent responses, or waiting streams, on one outbound HTTP/2
+   session :ts:cv:`proxy.config.http2.slow_session_spreads_out` judges it by,
+   from 1 to 8.
+
 .. ts:cv:: CONFIG proxy.config.http2.max_priority_frames_per_minute INT 120
    :reloadable:
 

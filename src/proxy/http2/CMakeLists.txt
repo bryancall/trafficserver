@@ -25,6 +25,7 @@ add_library(
     Http2CommonSession.cc
     Http2ConnectionState.cc
     Http2DebugNames.cc
+    Http2OriginLatency.cc
     Http2Stream.cc
     Http2SessionAccept.cc
     Http2ServerSession.cc
@@ -48,6 +49,10 @@ if(BUILD_TESTING)
   )
   target_link_libraries(test_http2 PRIVATE Catch2::Catch2WithMain records tscore hdrs inkevent configmanager)
   add_catch2_test(NAME test_http2 COMMAND test_http2)
+
+  add_executable(test_Http2OriginLatency unit_tests/test_Http2OriginLatency.cc Http2OriginLatency.cc)
+  target_link_libraries(test_Http2OriginLatency PRIVATE Catch2::Catch2WithMain)
+  add_catch2_test(NAME test_Http2OriginLatency COMMAND test_Http2OriginLatency)
 
   add_executable(test_Http2DependencyTree unit_tests/test_Http2DependencyTree.cc)
   target_link_libraries(test_Http2DependencyTree PRIVATE Catch2::Catch2WithMain tscore libswoc::libswoc)

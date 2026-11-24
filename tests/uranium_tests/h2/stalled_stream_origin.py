@@ -20,8 +20,10 @@ get their response header and part of their body, then nothing more. Paths
 starting with /slow get their response header at once and their body one byte
 at a time, every TRICKLE_INTERVAL seconds, over --slow-delay seconds, so the
 stream stays busy without going idle. Paths starting with /split get their
-whole body in one DATA frame and END_STREAM in a second, empty one. Everything
-else is answered at once.
+whole body in one DATA frame and END_STREAM in a second, empty one. Paths
+starting with /late get a whole short response after --late-delay seconds.
+Everything else is answered at once, or after --late-delay seconds too with
+--all-late.
 Every connection is numbered, and each line it prints starts with "conn N".
 """
 
@@ -55,7 +57,9 @@ def respond(connection: H2Connection, stream_id: int, path: str) -> None:
     connection.send_data(stream_id, body, end_stream=True)
 
 
-def serve_connection(tls_socket: ssl.SSLSocket, number: int, slow_delay: float, lifecycle: OriginLifecycle) -> None:
+def serve_connection(
+    tls_socket: ssl.SSLSocket, number: int, slow_delay: float, late_delay: float, all_late: bool, lifecycle: OriginLifecycle
+) -> None:
     """Serve one ATS connection until it closes or the test stops the origin."""
     connection = H2Connection(config=H2Configuration(client_side=False, header_encoding="utf-8"))
     connection.initiate_connection()
@@ -64,6 +68,8 @@ def serve_connection(tls_socket: ssl.SSLSocket, number: int, slow_delay: float, 
 
     # Each entry is (next send time, stream id, path, body bytes still to send).
     slow: list[tuple[float, int, str, int]] = []
+    # Each entry is (answer time, stream id, path).
+    late: list[tuple[float, int, str]] = []
     closed: set[int] = set()
     while not lifecycle.stopped:
         try:
@@ -104,6 +110,9 @@ def serve_connection(tls_socket: ssl.SSLSocket, number: int, slow_delay: float, 
                     )
                     slow.append((time.monotonic() + TRICKLE_INTERVAL, event.stream_id, path, pieces))
                     continue
+                if all_late or path.startswith("/late"):
+                    late.append((time.monotonic() + late_delay, event.stream_id, path))
+                    continue
                 respond(connection, event.stream_id, path)
             elif isinstance(event, StreamReset):
                 closed.add(event.stream_id)
@@ -112,6 +121,12 @@ def serve_connection(tls_socket: ssl.SSLSocket, number: int, slow_delay: float, 
                 say(f"conn {number} goaway error={int(event.error_code)}")
 
         now = time.monotonic()
+        for due in [entry for entry in late if entry[0] <= now]:
+            late.remove(due)
+            _, stream_id, path = due
+            if stream_id not in closed:
+                respond(connection, stream_id, path)
+                say(f"conn {number} answered stream={stream_id} path={path}")
         for due in [entry for entry in slow if entry[0] <= now]:
             slow.remove(due)
             _, stream_id, path, left = due
@@ -128,7 +143,9 @@ def serve_connection(tls_socket: ssl.SSLSocket, number: int, slow_delay: float, 
             send_bytes(tls_socket, wire)
 
 
-def run_server(port: int, certificate: str, private_key: str, slow_delay: float, stop_file: str) -> int:
+def run_server(
+    port: int, certificate: str, private_key: str, slow_delay: float, late_delay: float, all_late: bool, stop_file: str
+) -> int:
     """Accept ATS connections, each on its own thread, until the test asks the origin to stop."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certificate, private_key)
@@ -156,7 +173,7 @@ def run_server(port: int, certificate: str, private_key: str, slow_delay: float,
                 say(f"conn {connection_number} not_h2")
                 return
             tls_socket.settimeout(0.1)
-            serve_connection(tls_socket, connection_number, slow_delay, lifecycle)
+            serve_connection(tls_socket, connection_number, slow_delay, late_delay, all_late, lifecycle)
 
     with socket.create_server(("127.0.0.1", port)) as listener:
         listener.settimeout(0.2)
@@ -183,13 +200,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("private_key")
     parser.add_argument("stop_file")
     parser.add_argument("--slow-delay", type=float, default=1.5)
+    parser.add_argument("--late-delay", type=float, default=1.5)
+    parser.add_argument("--all-late", action="store_true")
     return parser.parse_args()
 
 
 def main() -> int:
     """Run the test origin."""
     args = parse_args()
-    return run_server(args.port, args.certificate, args.private_key, args.slow_delay, args.stop_file)
+    return run_server(
+        args.port, args.certificate, args.private_key, args.slow_delay, args.late_delay, args.all_late, args.stop_file
+    )
 
 
 if __name__ == "__main__":

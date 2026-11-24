@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <queue>
 
@@ -195,6 +196,15 @@ public:
    * @param[in] reason Why, for the debug log.
    */
   void drain_outbound_session(const char *reason);
+
+  /** Outbound only: an origin stream received its final response header.
+   *
+   * Teaches this origin's latency model and retires the session when its recent responses sit far
+   * above that origin's normal. Does nothing while proxy.config.http2.slow_session_spreads_out is 0.
+   *
+   * @param[in] elapsed Time from sending the request header to receiving the response header.
+   */
+  void note_outbound_response(ink_hrtime elapsed);
 
   bool is_state_closed() const;
   bool is_recursing() const;
@@ -477,9 +487,23 @@ private:
   //   - [RFC 7540] 6.10 CONTINUATION
   //     "If the END_HEADERS bit is not set, this frame MUST be followed by
   //     another CONTINUATION frame."
-  Http2StreamId      continued_stream_id = 0;
-  bool               fini_received       = false;
-  bool               _outbound_drain     = false; ///< Outbound only: half-closed, streams still on it finish before close.
+  Http2StreamId continued_stream_id = 0;
+  bool          fini_received       = false;
+  bool          _outbound_drain     = false; ///< Outbound only: half-closed, streams still on it finish before close.
+
+  /// Outbound only: the most recent response times on this session, in log seconds, as a ring.
+  std::array<float, 8> _recent_response_times{};
+  uint8_t              _recent_response_count = 0;
+  uint8_t              _recent_response_next  = 0;
+
+  uint64_t _origin_key_value = 0;
+  bool     _origin_key_set   = false;
+
+  uint64_t           _origin_key();
+  bool               _slow_session_enabled() const;
+  bool               _slow_session_threshold(double &threshold);
+  void               _check_waiting_streams();
+  void               _retire_slow_session(const char *reason);
   bool               in_destroy          = false;
   int                recursion           = 0;
   int                _data_event_backoff = DATA_EVENT_BACKOFF_START;

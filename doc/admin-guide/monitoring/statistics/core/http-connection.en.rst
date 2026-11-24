@@ -425,3 +425,10 @@ HTTP/2
    Represents the number of times an outbound HTTP/2 stream was not created for
    reaching the maximum number of concurrent streams per outbound connection
    the client can initiate as specified by the server.
+
+.. ts:stat:: global proxy.process.http2.slow_sessions_retired_out integer
+   :type: counter
+
+   The number of outbound HTTP/2 sessions retired because their responses came
+   far slower than their origin's normal. See
+   :ts:cv:`proxy.config.http2.slow_session_spreads_out`.
