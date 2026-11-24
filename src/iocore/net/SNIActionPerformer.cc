@@ -322,6 +322,11 @@ TunnelDestination::replace_match_groups(std::string_view dst, const ActionItem::
         }
         pos += number_str.size() + 1;
         std::advance(c, number_str.size() + 1);
+        // The advance skips the check at the top of the loop for the character it lands on, which
+        // is the port separator after a group in the host.
+        if (*c == ':') {
+          is_writing_port = true;
+        }
       }
       // If there is no match for a specific group, then we keep the `$#` as defined in the string.
     }

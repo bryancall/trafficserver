@@ -133,6 +133,9 @@ TEST_CASE("TunnelDestination leaves a '$' it cannot fill in as written")
     {"$3.x",           "$3.x",           false},
     {"$1.backend:$2",  "a.backend:8443", true },
     {"backend.$1:443", "backend.a:443",  false},
+    {"$1:$2",          "a:8443",         true },
+    {"backend.$1:$2",  "backend.a:8443", true },
+    {"10.0.0.$1:$2",   "10.0.0.a:8443",  true },
   }));
 
   CAPTURE(destination);
