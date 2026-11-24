@@ -287,4 +287,6 @@ def test_tls_client_hello_tunnel_before_another_hook(ats_factory: ATSFactory, se
     assert re.search(r"< HTTP/[0-9.]+ 200", result.stderr), result.output
     output = _ats.traffic_out.read_text(errors="replace")
     assert "Client Hello tunnel callback 0" in output, output
+    # The immediate hook behind the tunnel request is skipped.
+    assert "Client Hello callback 0" not in output, output
     assert f"CONNECT tunnel://127.0.0.1:{_origin.https_port}" in output, output

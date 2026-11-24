@@ -783,6 +783,8 @@ ssl_client_hello_callback(const SSL_CLIENT_HELLO *client_hello)
         }
       } while (es->resuming_client_hello_hooks());
     }
+    // On QUIC, a rejection made while a hook was held is seen here, after the remaining ClientHello
+    // hooks have run. Over TCP, the read fails before the TLS library calls back again.
     if (es->is_tls_handshake_rejected()) {
       return CLIENT_HELLO_ERROR;
     }

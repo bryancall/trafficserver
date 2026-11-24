@@ -171,10 +171,11 @@ TLSEventSupport::callHooks(TSEvent eventId)
   } else if ((this->sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CLIENT_HELLO_INVOKE ||
               this->sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CERT_INVOKE) &&
              !this->_is_tunneling_requested()) {
-    // A plugin still holds the hook. TLS does not resume the handshake until the plugin reenables,
-    // but QUIC drives the handshake again whenever it receives or sends packets, so wait on the held
-    // hook rather than moving past it. A tunnel request also leaves the state at INVOKE, without
-    // invoking the hook, so nothing holds it: keep walking, which skips the rest of the list.
+    // A plugin still holds the hook. Over TCP, SSLNetVConnection does not call back into the TLS
+    // library until the plugin reenables, but QUIC drives the handshake again whenever it receives
+    // or sends packets, so wait on the held hook rather than moving past it. A tunnel request also
+    // leaves the state at INVOKE, without invoking the hook, so nothing holds it: keep walking,
+    // which skips the rest of the list.
     return false;
   } else {
     switch (this->sslHandshakeHookState) {
@@ -462,9 +463,8 @@ TLSEventSupport::finished_client_hello_hooks() const
 /** Whether the ClientHello hook list has started and not finished.
  *
  * The ClientHello is only readable during the TLS library's ClientHello callback, so the remaining
- * hooks run when the resumed handshake calls it again. QUIC also calls it while a plugin still
- * holds a ClientHello hook; the callback must then neither run the SNI actions again nor move past
- * the held hook.
+ * hooks run when the resumed handshake calls it again. A tunnel request leaves the state at
+ * CLIENT_HELLO_INVOKE without invoking the hook, and the walk then skips the rest of the list.
  *
  * @return True if the ClientHello callback is continuing the ClientHello hook list.
  */

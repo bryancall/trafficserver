@@ -875,10 +875,9 @@ QUICNetVConnection::write_stream(QUICStreamId stream_id, const uint8_t *buf, siz
 void
 QUICNetVConnection::reenable(int event)
 {
-  // TSVConnReenableEx calls this on the plugin's thread whenever it can lock the NetHandler mutex,
-  // but the QUIC handshake does not run under that mutex, so the hook state would be shared with
-  // the handshake running on this connection's thread. The connection cannot go away meanwhile,
-  // since a close is held until the hook is reenabled.
+  // TSVConnReenableEx calls this on the calling thread whenever it can lock the NetHandler mutex,
+  // but the QUIC handshake does not run under that mutex, so walking the hooks here would race the
+  // handshake on this connection's thread over the hook state and the quiche connection.
   if (this_ethread() != this->thread) {
     QUICConDebug("Moving a TLS hook reenable to the connection's thread");
     this->thread->schedule_imm(new QUICTLSReenable(this, event));
@@ -910,11 +909,15 @@ QUICNetVConnection::reenable(int event)
     this->invoke_tls_event();
     break;
   default:
-    // The verify hooks run and reenable within _verify_certificate().
+    // The verify hook runs and reenables within _verify_certificate(), which invokes only the first
+    // one, and no other state has a hook to resume.
+    QUICConDebug("Nothing to resume on a TLS hook reenable in state %s",
+                 TLSEventSupport::get_ssl_handshake_hook_state_name(this->get_handshake_hook_state()));
     break;
   }
 
   if (this->_close_event_held_for_tls_hook != EVENT_NONE && !this->is_invoked_state()) {
+    QUICConDebug("Delivering held close event %d", this->_close_event_held_for_tls_hook);
     this->thread->schedule_imm(this, this->_close_event_held_for_tls_hook);
     this->_close_event_held_for_tls_hook = EVENT_NONE;
   }

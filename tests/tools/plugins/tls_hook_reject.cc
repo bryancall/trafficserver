@@ -1,7 +1,8 @@
 /** @file
 
   A test plugin that rejects every TLS connection by reenabling a TLS hook with
-  TS_EVENT_ERROR, or that only holds the hook for a while.
+  TS_EVENT_ERROR, or with --continue lets every connection go on, optionally
+  after holding the hook for a while.
 
   Options:
     --hook=<vconn_start|client_hello|cert>  The hook to reject at (default vconn_start).

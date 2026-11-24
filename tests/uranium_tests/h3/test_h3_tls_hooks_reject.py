@@ -137,7 +137,7 @@ def test_h3_tls_hooks_reject(
     """A TLS hook rejection stops an HTTP/3 handshake as it stops a TLS one.
 
     Without SNI, Traffic Server drops the connection once the handshake ends,
-    so a handshake that runs past an asynchronous rejection frees the
+    so a handshake that ran past an asynchronous rejection would free the
     connection before the plugin reenables it.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
@@ -154,7 +154,8 @@ def test_h3_tls_hooks_reject(
 
     assert BODY not in output
     wait_for_file_lines(ats.traffic_out, r"Rejecting connection", 1)
-    # Let a reenable on a freed connection take effect before the stop.
+    # Wait for the connection to go after the rejection, so that a reenable on a freed
+    # connection would take effect before the stop.
     wait_for_file_lines(ats.traffic_out, r"(?s)Rejecting connection.*Destroy connection", 1)
     ats.stop()
     # Without SNI, Traffic Server drops a connection once its handshake ends, so the request
