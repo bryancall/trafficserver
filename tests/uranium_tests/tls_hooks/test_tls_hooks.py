@@ -246,11 +246,12 @@ TUNNEL_HOST = "tunnel.example.com"
 
 
 def test_tls_client_hello_tunnel_before_another_hook(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
-    """A ClientHello hook that asks for a blind tunnel is not stalled by a later ClientHello hook.
+    """A ClientHello hook that asks for a blind tunnel is not held up by a later ClientHello hook.
 
     The first of two ClientHello hooks calls TSVConnTunnel and reenables from
-    within the hook. The connection must become a blind tunnel to the origin
-    rather than wait for a reenable that the later hook never gets to give.
+    within the hook, for a name that sni.yaml routes to the origin. The
+    connection must become a blind tunnel to the origin, without the
+    ClientHello callback waiting on the later hook, which is never invoked.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
@@ -264,11 +265,10 @@ def test_tls_client_hello_tunnel_before_another_hook(ats_factory: ATSFactory, se
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.show_location": 0,
             "proxy.config.diags.debug.tags": "ssl_hook_test|http",
-            "proxy.config.http.connect_ports": f"{_origin.https_port}",
         }
     )
     _ats.allow_private_connect()
-    _ats.remap_config.add_line(f"map tunnel://{TUNNEL_HOST}:{_ats.https_port} tunnel://127.0.0.1:{_origin.https_port}")
+    _ats.write_config_file("sni.yaml", f"sni:\n  - fqdn: {TUNNEL_HOST}\n    tunnel_route: 127.0.0.1:{_origin.https_port}\n")
     _ats.copy_custom_plugin("{AtsTestPluginsDir}/ssl_hook_test.so")
     _ats.plugin_config.add_line("ssl_hook_test.so -client_hello_tunnel=1 -client_hello_imm=1")
 
@@ -284,7 +284,7 @@ def test_tls_client_hello_tunnel_before_another_hook(ats_factory: ATSFactory, se
     )
 
     assert result.returncode == 0, result.output
-    assert re.search(r"< HTTP/1\.1 200", result.stderr), result.output
+    assert re.search(r"< HTTP/[0-9.]+ 200", result.stderr), result.output
     output = _ats.traffic_out.read_text(errors="replace")
     assert "Client Hello tunnel callback 0" in output, output
-    assert f"CONNECT tunnel://{TUNNEL_HOST}:{_ats.https_port}" in output, output
+    assert f"CONNECT tunnel://127.0.0.1:{_origin.https_port}" in output, output
