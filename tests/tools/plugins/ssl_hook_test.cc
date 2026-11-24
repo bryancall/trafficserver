@@ -195,6 +195,24 @@ CB_Client_Hello_Immediate(TSCont cont, TSEvent event, void *edata)
   return TS_SUCCESS;
 }
 
+// Ask for a blind tunnel and reenable from within the hook.
+int
+CB_Client_Hello_Tunnel(TSCont cont, TSEvent event, void *edata)
+{
+  TSVConn ssl_vc = reinterpret_cast<TSVConn>(edata);
+
+  int count = reinterpret_cast<intptr_t>(TSContDataGet(cont));
+
+  Dbg(dbg_ctl, "Client Hello tunnel callback %d ssl_vc=%p - event is %s", count, ssl_vc,
+      event == TS_EVENT_SSL_CLIENT_HELLO ? "good" : "bad");
+
+  if (TSVConnTunnel(ssl_vc) != TS_SUCCESS) {
+    TSError(PCP "TSVConnTunnel failed");
+  }
+  TSVConnReenable(ssl_vc);
+  return TS_SUCCESS;
+}
+
 int
 CB_Client_Hello(TSCont cont, TSEvent event, void *edata)
 {
@@ -265,8 +283,9 @@ CB_Cert(TSCont cont, TSEvent event, void *edata)
 
 void
 parse_callbacks(int argc, const char *argv[], int &preaccept_count, int &client_hello_count, int &client_hello_count_immediate,
-                int &sni_count, int &cert_count, int &cert_count_immediate, int &preaccept_count_delay, int &close_count,
-                int &out_start_count, int &out_start_delay_count, int &out_close_count)
+                int &client_hello_count_tunnel, int &sni_count, int &cert_count, int &cert_count_immediate,
+                int &preaccept_count_delay, int &close_count, int &out_start_count, int &out_start_delay_count,
+                int &out_close_count)
 {
   int         i = 0;
   const char *ptr;
@@ -290,6 +309,8 @@ parse_callbacks(int argc, const char *argv[], int &preaccept_count, int &client_
         if (ptr) {
           if (strncmp(argv[i] + 1, "close", strlen("close")) == 0) {
             close_count = atoi(ptr + 1);
+          } else if (strncmp(argv[i] + 1, "client_hello_tunnel", strlen("client_hello_tunnel")) == 0) {
+            client_hello_count_tunnel = atoi(ptr + 1);
           } else if (strncmp(argv[i] + 1, "client_hello_imm", strlen("client_hello_imm")) == 0) {
             client_hello_count_immediate = atoi(ptr + 1);
           } else if (strncmp(argv[i] + 1, "client_hello", strlen("client_hello")) == 0) {
@@ -330,9 +351,9 @@ parse_callbacks(int argc, const char *argv[], int &preaccept_count, int &client_
 }
 
 void
-setup_callbacks(TSHttpTxn txn, int preaccept_count, int client_hello_count, int client_hello_count_immediate, int sni_count,
-                int cert_count, int cert_count_immediate, int preaccept_count_delay, int close_count, int out_start_count,
-                int out_start_delay_count, int out_close_count)
+setup_callbacks(TSHttpTxn txn, int preaccept_count, int client_hello_count, int client_hello_count_immediate,
+                int client_hello_count_tunnel, int sni_count, int cert_count, int cert_count_immediate, int preaccept_count_delay,
+                int close_count, int out_start_count, int out_start_delay_count, int out_close_count)
 {
   TSCont cb = nullptr; // pre-accept callback continuation
   int    i;
@@ -355,6 +376,16 @@ setup_callbacks(TSHttpTxn txn, int preaccept_count, int client_hello_count, int 
       TSHttpTxnHookAdd(txn, TS_VCONN_START_HOOK, cb);
     } else {
       TSHttpHookAdd(TS_VCONN_START_HOOK, cb);
+    }
+  }
+  // The tunnel hooks go first, so that the other ClientHello hooks follow a tunnel request.
+  for (i = 0; i < client_hello_count_tunnel; i++) {
+    cb = TSContCreate(&CB_Client_Hello_Tunnel, TSMutexCreate());
+    TSContDataSet(cb, (void *)static_cast<intptr_t>(i));
+    if (txn) {
+      TSHttpTxnHookAdd(txn, TS_SSL_CLIENT_HELLO_HOOK, cb);
+    } else {
+      TSHttpHookAdd(TS_SSL_CLIENT_HELLO_HOOK, cb);
     }
   }
   for (i = 0; i < client_hello_count; i++) {
@@ -458,6 +489,7 @@ TSPluginInit(int argc, const char *argv[])
   int preaccept_count              = 0;
   int client_hello_count           = 0;
   int client_hello_count_immediate = 0;
+  int client_hello_count_tunnel    = 0;
   int sni_count                    = 0;
   int cert_count                   = 0;
   int cert_count_immediate         = 0;
@@ -466,11 +498,11 @@ TSPluginInit(int argc, const char *argv[])
   int out_start_count              = 0;
   int out_start_delay_count        = 0;
   int out_close_count              = 0;
-  parse_callbacks(argc, argv, preaccept_count, client_hello_count, client_hello_count_immediate, sni_count, cert_count,
-                  cert_count_immediate, preaccept_count_delay, close_count, out_start_count, out_start_delay_count,
-                  out_close_count);
-  setup_callbacks(nullptr, preaccept_count, client_hello_count, client_hello_count_immediate, sni_count, cert_count,
-                  cert_count_immediate, preaccept_count_delay, close_count, out_start_count, out_start_delay_count,
+  parse_callbacks(argc, argv, preaccept_count, client_hello_count, client_hello_count_immediate, client_hello_count_tunnel,
+                  sni_count, cert_count, cert_count_immediate, preaccept_count_delay, close_count, out_start_count,
+                  out_start_delay_count, out_close_count);
+  setup_callbacks(nullptr, preaccept_count, client_hello_count, client_hello_count_immediate, client_hello_count_tunnel, sni_count,
+                  cert_count, cert_count_immediate, preaccept_count_delay, close_count, out_start_count, out_start_delay_count,
                   out_close_count);
   return;
 }
