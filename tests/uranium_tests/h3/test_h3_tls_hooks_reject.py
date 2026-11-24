@@ -26,14 +26,17 @@ BODY = "h3-tls-hook-reject-body"
 
 
 def _skip_without_http3(ats_factory: ATSFactory, curl: Curl) -> None:
-    """Skip unless both Traffic Server and curl speak HTTP/3.
+    """Skip unless Traffic Server speaks HTTP/3 through quiche and curl speaks HTTP/3.
+
+    OpenSSL's native QUIC replaces the ClientHello and certificate callbacks
+    that run the TLS hooks, so these tests need the quiche backend.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param curl: Transport-aware curl command runner.
     """
     curl_help = subprocess.check_output(("curl", "--help", "all"), text=True)
-    if not ats_factory.has_feature("TS_USE_QUIC") or not Curl.supports("http3") or "--http3-only" not in curl_help:
-        pytest.skip("ATS QUIC and curl HTTP/3 support are required")
+    if not ats_factory.has_feature("TS_HAS_QUICHE") or not Curl.supports("http3") or "--http3-only" not in curl_help:
+        pytest.skip("ATS QUIC through quiche and curl HTTP/3 support are required")
     if curl.uses_uds:
         pytest.skip("HTTP/3 requires a UDP listener")
 
