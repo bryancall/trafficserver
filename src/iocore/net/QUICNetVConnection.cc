@@ -53,12 +53,17 @@ public:
   QUICTLSReenable(QUICNetVConnection *vc, int event) : Continuation(vc->mutex), _vc(vc), _event(event)
   {
     SET_HANDLER(&QUICTLSReenable::reenable);
+    // A closed connection is freed only once nothing references it.
+    this->_vc->refcount_inc();
   }
 
   int
   reenable(int /* event ATS_UNUSED */, void * /* data ATS_UNUSED */)
   {
-    this->_vc->reenable(this->_event);
+    if (!this->_vc->closed) {
+      this->_vc->reenable(this->_event);
+    }
+    this->_vc->refcount_dec();
     delete this;
     return EVENT_DONE;
   }
