@@ -168,11 +168,13 @@ TLSEventSupport::callHooks(TSEvent eventId)
       this->curHook = nullptr;
     }
     this->sslHandshakeHookState = SSLHandshakeHookState::HANDSHAKE_HOOKS_DONE;
-  } else if (this->sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CLIENT_HELLO_INVOKE ||
-             this->sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CERT_INVOKE) {
+  } else if ((this->sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CLIENT_HELLO_INVOKE ||
+              this->sslHandshakeHookState == SSLHandshakeHookState::HANDSHAKE_HOOKS_CERT_INVOKE) &&
+             !this->_is_tunneling_requested()) {
     // A plugin still holds the hook. TLS does not resume the handshake until the plugin reenables,
-    // but QUIC drives the handshake again for each packet it handles, so wait on the held hook
-    // rather than moving past it.
+    // but QUIC drives the handshake again whenever it receives or sends packets, so wait on the held
+    // hook rather than moving past it. A tunnel request also leaves the state at INVOKE, without
+    // invoking the hook, so nothing holds it: keep walking, which skips the rest of the list.
     return false;
   } else {
     switch (this->sslHandshakeHookState) {
