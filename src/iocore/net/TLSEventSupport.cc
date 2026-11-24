@@ -459,14 +459,14 @@ TLSEventSupport::finished_client_hello_hooks() const
   }
 }
 
-/** Whether a ClientHello hook has reenabled the connection and the ClientHello callback must
- * continue the ClientHello hook list.
+/** Whether the ClientHello hook list has started and not finished.
  *
  * The ClientHello is only readable during the TLS library's ClientHello callback, so the remaining
  * hooks run when the resumed handshake calls it again. QUIC also calls it while a plugin still
- * holds a ClientHello hook, which counts here too, since the hook list is under way either way.
+ * holds a ClientHello hook; the callback must then neither run the SNI actions again nor move past
+ * the held hook.
  *
- * @return True if the ClientHello callback must run the remaining ClientHello hooks.
+ * @return True if the ClientHello callback is continuing the ClientHello hook list.
  */
 bool
 TLSEventSupport::resuming_client_hello_hooks() const

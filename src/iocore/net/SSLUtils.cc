@@ -884,7 +884,8 @@ ssl_cert_callback(SSL *ssl, [[maybe_unused]] void *arg)
           retval = -1; // Pause
         }
       }
-      // A plugin that held the cert hook can reject after the last hook ran, before this retry.
+      // A rejection fails the handshake whether the cert hooks just ran within this callback or a
+      // plugin that held one rejected it before this retry.
       if (retval == 1 && tes->is_tls_handshake_rejected()) {
         retval = 0;
       }

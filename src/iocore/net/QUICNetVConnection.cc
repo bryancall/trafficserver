@@ -210,9 +210,13 @@ QUICNetVConnection::state_handshake(int event, Event *data)
   case VC_EVENT_ACTIVE_TIMEOUT:
   case VC_EVENT_INACTIVITY_TIMEOUT:
     if (this->is_invoked_state()) {
-      // The plugin holding the hook will reenable this connection, so it must outlive the hook.
-      QUICConDebug("Holding close event %d until a plugin reenables", event);
-      this->_close_event_held_for_tls_hook = event;
+      // The plugin holding the hook will reenable this connection, so it must outlive the hook. The
+      // first close is the one delivered then; the connection is closing, so stop the write timer.
+      if (this->_close_event_held_for_tls_hook == EVENT_NONE) {
+        QUICConDebug("Holding close event %d until a plugin reenables", event);
+        this->_close_event_held_for_tls_hook = event;
+      }
+      _unschedule_packet_write_ready();
       break;
     }
     _unschedule_packet_write_ready();
@@ -225,7 +229,7 @@ QUICNetVConnection::state_handshake(int event, Event *data)
     break;
   }
 
-  if (this->closed != 1 && this->_close_event_held_for_tls_hook == 0 &&
+  if (this->closed != 1 && this->_close_event_held_for_tls_hook == EVENT_NONE &&
       (quiche_conn_is_closed(this->_quiche_con) || quiche_conn_is_draining(this->_quiche_con))) {
     this->_schedule_closing_event();
   }
@@ -888,8 +892,10 @@ QUICNetVConnection::reenable(int event)
     this->_tls_handshake_rejected = true;
   }
 
-  // As in SSLNetVConnection: the TLS library calls the ClientHello callback again to run the
-  // remaining ClientHello hooks, while the remaining cert hooks are walked here.
+  // Only the two hooks QUIC holds are resumed here. The TLS library calls the ClientHello callback
+  // again to run the remaining ClientHello hooks, while the remaining cert hooks are walked here.
+  // Unlike SSLNetVConnection, nothing is rescheduled: the handshake goes on the next time quiche
+  // drives it.
   switch (this->get_handshake_hook_state()) {
   case SSLHandshakeHookState::HANDSHAKE_HOOKS_CLIENT_HELLO_INVOKE:
     this->resume_tls_event();
@@ -903,9 +909,9 @@ QUICNetVConnection::reenable(int event)
     break;
   }
 
-  if (this->_close_event_held_for_tls_hook != 0 && !this->is_invoked_state()) {
+  if (this->_close_event_held_for_tls_hook != EVENT_NONE && !this->is_invoked_state()) {
     this->thread->schedule_imm(this, this->_close_event_held_for_tls_hook);
-    this->_close_event_held_for_tls_hook = 0;
+    this->_close_event_held_for_tls_hook = EVENT_NONE;
   }
 }
 
