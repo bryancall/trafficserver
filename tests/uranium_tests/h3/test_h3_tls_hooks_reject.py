@@ -75,7 +75,7 @@ def _start(ats_factory: ATSFactory, services: ServiceFactory, plugin_line: str, 
     ats.records.update(
         {
             "proxy.config.diags.debug.enabled": 1,
-            "proxy.config.diags.debug.tags": "tls_hook_reject|ssl_hook_test|ssl|quic",
+            "proxy.config.diags.debug.tags": "tls_hook_reject|ssl|quic",
             "proxy.config.quic.server.stateless_retry_enabled": 0,
             **(records or {}),
         }
@@ -109,13 +109,18 @@ def _request_h3(curl: Curl, ats: ATS, host: str, max_time: float = 10) -> str:
     return result.stdout
 
 
+ESTABLISHED = "Enter state_connection_established"
+
+
 def _assert_clean_diagnostics(ats: ATS) -> None:
-    """Fail if Traffic Server logged an error.
+    """Fail if Traffic Server logged an error, a sanitizer report or a fatal signal.
 
     :param ats: Stopped Traffic Server instance under test.
     """
     diagnostics = ats.diags_log.read_text(errors="replace")
     assert not re.search(r"ERROR:|FATAL:", diagnostics), diagnostics
+    output = ats.traffic_out.read_text(errors="replace")
+    assert not re.search(r"AddressSanitizer|LeakSanitizer|received signal", output), output
 
 
 @pytest.mark.parametrize("hook", ("client_hello", "cert"))
@@ -147,6 +152,59 @@ def test_h3_tls_hooks_reject(
     # Let a reenable on a freed connection take effect before the stop.
     wait_for_file_lines(ats.traffic_out, r"(?s)Rejecting connection.*Destroy connection", 1)
     ats.stop()
+    # Without SNI, Traffic Server drops a connection once its handshake ends, so the request
+    # fails either way: only the handshake never ending shows that the rejection took effect.
+    assert ESTABLISHED not in ats.traffic_out.read_text(errors="replace")
+    _assert_clean_diagnostics(ats)
+
+
+@pytest.mark.parametrize("hook", ("client_hello", "cert"))
+def test_h3_tls_hook_async_continue(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, hook: str) -> None:
+    """An HTTP/3 handshake waits on a held TLS hook and goes on once the plugin continues.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param curl: Transport-aware curl command runner.
+    :param hook: TLS hook the plugin holds.
+    """
+    _skip_without_http3(ats_factory, curl)
+    ats = _start(ats_factory, services, f"tls_hook_reject.so --hook={hook} --async --continue")
+
+    output = _request_h3(curl, ats, "foo.com")
+
+    assert BODY in output
+    ats.stop()
+    traffic_out = ats.traffic_out.read_text(errors="replace")
+    assert re.search(r"(?s)Continuing connection .* asynchronously.*" + ESTABLISHED, traffic_out), traffic_out
+    _assert_clean_diagnostics(ats)
+
+
+def test_h3_tls_hook_reenable_from_another_thread(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    """A cert hook reenabled from another thread runs the next cert hook on the connection's thread.
+
+    The plugin keeps the connection's thread busy while a task thread
+    reenables the held hook. The QUIC handshake does not run under the lock
+    that TSVConnReenableEx takes, so the reenable has to wait for the
+    connection's thread rather than walk the hooks from the task thread.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param curl: Transport-aware curl command runner.
+    """
+    _skip_without_http3(ats_factory, curl)
+    ats = _start(
+        ats_factory,
+        services,
+        "tls_hook_reject.so --hook=cert --async --continue --pool=task --delay=100 --block-thread=1000 --check-thread",
+    )
+
+    output = _request_h3(curl, ats, "foo.com")
+
+    assert BODY in output
+    ats.stop()
+    traffic_out = ats.traffic_out.read_text(errors="replace")
+    assert "Blocking the hook's thread" in traffic_out, traffic_out
+    assert "The second hook runs on the first hook's thread" in traffic_out, traffic_out
     _assert_clean_diagnostics(ats)
 
 
@@ -154,10 +212,10 @@ def test_h3_tls_hooks_reject(
 def test_h3_close_while_tls_hook_held(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl, hook: str) -> None:
     """A QUIC connection that times out during a held TLS hook outlives the hook.
 
-    The plugin holds the hook for ten seconds. The client gives up at once, so
-    the idle timeout closes the connection, after about five seconds since
-    quiche stretches a short timeout to three probe timeouts. The connection
-    must not be freed before the plugin reenables it.
+    The plugin holds the hook for ten seconds. The client gives up after half a
+    second, so the idle timeout closes the connection while the hook is held,
+    after a few seconds since quiche stretches a short timeout to three probe
+    timeouts. The connection must not be freed before the plugin reenables it.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
@@ -179,7 +237,7 @@ def test_h3_close_while_tls_hook_held(ats_factory: ATSFactory, services: Service
     # must go only after the plugin reenables it.
     wait_for_file_lines(
         ats.traffic_out,
-        r"(?s)QUIC Idle timeout detected.*Rejecting connection .* asynchronously.*Destroy connection",
+        r"(?s)Holding close event.*Rejecting connection .* asynchronously.*Destroy connection",
         1,
         timeout=30,
     )
