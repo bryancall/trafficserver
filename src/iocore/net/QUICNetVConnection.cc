@@ -892,13 +892,18 @@ QUICNetVConnection::reenable(int event)
     this->_tls_handshake_rejected = true;
   }
 
-  // Only the two hooks QUIC holds are resumed here. The TLS library calls the ClientHello callback
-  // again to run the remaining ClientHello hooks, while the remaining cert hooks are walked here.
-  // Unlike SSLNetVConnection, nothing is rescheduled: the handshake goes on the next time quiche
-  // drives it.
+  // The TLS library calls the ClientHello callback again to run the remaining ClientHello hooks,
+  // while the remaining servername and cert hooks are walked here. Unlike SSLNetVConnection, no I/O
+  // is rescheduled: the handshake goes on the next time quiche drives it.
   switch (this->get_handshake_hook_state()) {
   case SSLHandshakeHookState::HANDSHAKE_HOOKS_CLIENT_HELLO_INVOKE:
     this->resume_tls_event();
+    break;
+  case SSLHandshakeHookState::HANDSHAKE_HOOKS_SNI:
+    // Walk the rest of the servername hooks, as SSLNetVConnection does. Left on a servername hook,
+    // curHook would be advanced along the servername list by the cert callback, which would then
+    // skip the cert hooks or hand TS_EVENT_SSL_CERT to a servername hook.
+    this->invoke_tls_event();
     break;
   case SSLHandshakeHookState::HANDSHAKE_HOOKS_CERT_INVOKE:
     this->resume_tls_event();
