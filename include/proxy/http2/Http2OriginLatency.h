@@ -1,6 +1,6 @@
 /** @file
 
-  What an origin's HTTP/2 responses normally take, learned from the streams sent to it.
+  What an HTTP/2 origin session's responses normally take, learned from its own streams.
 
   @par License
 
@@ -24,14 +24,9 @@
 #pragma once
 
 #include <array>
-#include <atomic>
-#include <cstddef>
 #include <cstdint>
-#include <memory>
-#include <mutex>
-#include <unordered_map>
 
-/** The usual response time of one origin, as a median and a spread.
+/** The usual response time of one origin session, as a median and a spread.
  *
  * Response times go in as the natural log of seconds, so the spread is a ratio: an origin that
  * answers in 20 ms and one that answers in 2 s are judged by how far a response sits from their own
@@ -40,10 +35,9 @@
  * a small step (a streaming quantile estimate), so the model follows an origin whose speed drifts
  * but keeps no history.
  *
- * One model serves every thread. A session that is slow from its first response must be judged
- * against the origin's other sessions, and a thread often has only one session to an origin. The
- * estimates are kept in thousandths of a log second so each step is one atomic add; only the
- * warm-up takes a lock.
+ * Each session keeps its own model and only its own thread touches it, so there is no lock, no
+ * atomic and no state shared between sessions. A session is judged against how it answered before,
+ * which catches a connection that starts healthy and turns slow partway through.
  */
 class Http2OriginLatency
 {
@@ -63,8 +57,6 @@ public:
   static constexpr double MIN_SPREAD = 0.25;
   /// The highest threshold, in log seconds (an hour), so it always converts to a time.
   static constexpr double MAX_THRESHOLD = 8.1887;
-  /// The estimates' unit: a thousandth of a log second, so STEP * 0.1 is a whole number of units.
-  static constexpr double UNIT = 0.001;
 
   /** Learn from one response time.
    *
@@ -76,7 +68,7 @@ public:
   bool
   ready() const
   {
-    return _ready.load(std::memory_order_acquire);
+    return _count >= WARMUP_SAMPLES;
   }
 
   /** The response time above which a response counts as far slower than normal.
@@ -94,57 +86,18 @@ public:
   double
   median() const
   {
-    return _q50.load(std::memory_order_relaxed) * UNIT;
+    return _q50;
   }
 
   double
   q90() const
   {
-    return _q90.load(std::memory_order_relaxed) * UNIT;
+    return _q90;
   }
 
-  /** Claim the right to retire a session to this origin as slow.
-   *
-   * Retirements are spaced out, so an origin that slows down everywhere, faster than the model
-   * follows, costs at most one new connection per @a interval instead of one for every few
-   * responses.
-   *
-   * @param[in] now The caller's clock.
-   * @param[in] interval The least time between two retirements, in the same clock.
-   * @return Whether the caller may retire its session.
-   */
-  bool claim_retirement(int64_t now, int64_t interval);
-
 private:
-  std::mutex                        _warmup_mutex;
-  uint32_t                          _count = 0; ///< Warm-up responses seen, under _warmup_mutex.
+  uint32_t                          _count = 0; ///< Responses seen, up to WARMUP_SAMPLES.
   std::array<float, WARMUP_SAMPLES> _warmup{};
-  std::atomic<bool>                 _ready{false};
-  std::atomic<int32_t>              _q50{0};
-  std::atomic<int32_t>              _q90{0};
-  std::atomic<int64_t>              _last_retired{0};
-};
-
-/** The origin models, keyed by the caller's hash of an origin.
- *
- * A session looks its origin's model up once and keeps a reference to it, so the table's lock is
- * only taken when a session starts judging its origin. A full table is cleared, which only costs
- * a warm-up; sessions that hold a model keep using it.
- */
-class Http2OriginLatencyTable
-{
-public:
-  static constexpr size_t MAX_ORIGINS = 4096;
-
-  /// The model for @a origin_key, made empty if it is new.
-  std::shared_ptr<Http2OriginLatency> get(uint64_t origin_key);
-
-  size_t size() const;
-
-  /// The table every thread shares.
-  static Http2OriginLatencyTable &instance();
-
-private:
-  mutable std::mutex                                                _mutex;
-  std::unordered_map<uint64_t, std::shared_ptr<Http2OriginLatency>> _origins;
+  double                            _q50 = 0;
+  double                            _q90 = 0;
 };

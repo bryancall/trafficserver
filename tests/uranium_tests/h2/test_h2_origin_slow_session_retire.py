@@ -13,7 +13,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""An HTTP/2 origin session must stop taking new streams once it answers far slower than its origin's normal."""
+"""An HTTP/2 origin session must stop taking new streams once it answers far slower than its own normal."""
 
 import http.client
 import re
@@ -89,7 +89,7 @@ def start_origin(
 
 
 def warm_up(ats: ATS, origin: ProcessService, conn: int = 1) -> None:
-    """Teach ATS this origin's normal with fast responses, all on the first connection."""
+    """Teach the first session its normal with fast responses, all on the first connection."""
     for i in range(WARMUP):
         assert get(ats.http_port, f"/ok-warm-{i}") == 200
     output = origin.wait_for_output(rf"^conn {conn} request stream=\d+ path=/ok-warm-{WARMUP - 1}$")
@@ -107,7 +107,7 @@ def finish(services: ServiceFactory, ats: ATS, origin: ProcessService, stop: Pat
 
 
 def test_h2_origin_session_retired_after_slow_responses(ats_factory: ATSFactory, services: ServiceFactory) -> None:
-    """Retire an origin session whose last few responses came far slower than that origin's normal.
+    """Retire an origin session whose last few responses came far slower than the session's normal.
 
     After a fast warm-up, responses that each take 1.5 s on the first connection retire it (the
     check averages the last three in log seconds, so it can fire on the second), and the next
@@ -137,7 +137,7 @@ def test_h2_origin_session_retired_after_slow_responses(ats_factory: ATSFactory,
 
 
 def test_h2_origin_session_retired_with_streams_waiting(ats_factory: ATSFactory, services: ServiceFactory) -> None:
-    """Retire an origin session when several of its streams have waited far past the origin's normal.
+    """Retire an origin session when several of its streams have waited far past the session's normal.
 
     Three streams the origin never answers are enough, before any of them times out: the next
     request still goes out on the session and is answered there, and the one after it opens a

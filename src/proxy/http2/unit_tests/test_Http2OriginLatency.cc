@@ -26,8 +26,6 @@
 
 #include <cmath>
 #include <random>
-#include <thread>
-#include <vector>
 
 #include "proxy/http2/Http2OriginLatency.h"
 
@@ -42,7 +40,7 @@ TEST_CASE("Http2OriginLatency warms up before judging", "[http2][origin_latency]
   }
   model.add(std::log(0.025));
   CHECK(model.ready());
-  CHECK_THAT(model.median(), WithinAbs(std::log(0.025), Http2OriginLatency::UNIT));
+  CHECK_THAT(model.median(), WithinAbs(std::log(0.025), 1e-5));
 }
 
 TEST_CASE("Http2OriginLatency seeds its quantiles from the warm-up", "[http2][origin_latency]")
@@ -53,8 +51,8 @@ TEST_CASE("Http2OriginLatency seeds its quantiles from the warm-up", "[http2][or
     uint32_t const ms = (i * 7) % Http2OriginLatency::WARMUP_SAMPLES + 1;
     model.add(std::log(ms / 1000.0));
   }
-  CHECK_THAT(model.median(), WithinAbs(std::log(0.011), Http2OriginLatency::UNIT));
-  CHECK_THAT(model.q90(), WithinAbs(std::log(0.019), Http2OriginLatency::UNIT));
+  CHECK_THAT(model.median(), WithinAbs(std::log(0.011), 1e-5));
+  CHECK_THAT(model.q90(), WithinAbs(std::log(0.019), 1e-5));
 }
 
 TEST_CASE("Http2OriginLatency threshold", "[http2][origin_latency]")
@@ -118,52 +116,21 @@ TEST_CASE("Http2OriginLatency follows an origin that slows down", "[http2][origi
   CHECK_THAT(model.median(), WithinAbs(std::log(2.0), 0.01));
 }
 
-TEST_CASE("Http2OriginLatency spaces out retirements", "[http2][origin_latency]")
+TEST_CASE("Http2OriginLatency flags a session that turns slow", "[http2][origin_latency]")
 {
-  Http2OriginLatency model;
-  CHECK(model.claim_retirement(1000, 100));
-  CHECK_FALSE(model.claim_retirement(1050, 100));
-  CHECK(model.claim_retirement(1100, 100));
-}
-
-TEST_CASE("Http2OriginLatency learns from many threads at once", "[http2][origin_latency]")
-{
-  Http2OriginLatency       model;
-  std::vector<std::thread> threads;
-  for (int t = 0; t < 8; ++t) {
-    threads.emplace_back([&model, t]() {
-      std::mt19937                     rng(t);
-      std::normal_distribution<double> noise(0, 0.5);
-      for (int i = 0; i < 5000; ++i) {
-        model.add(std::log(0.025) + noise(rng));
-      }
-    });
+  // A session that answered in about 25 ms and then takes 20 s, as a connection whose path turns
+  // lossy partway through does.
+  std::mt19937                     rng(48);
+  std::normal_distribution<double> noise(0, 0.3);
+  Http2OriginLatency               model;
+  for (int i = 0; i < 200; ++i) {
+    model.add(std::log(0.025) + noise(rng));
   }
-  for (auto &thread : threads) {
-    thread.join();
+  double const threshold = model.threshold(3, std::log(0.5));
+  CHECK(std::log(20.0) > threshold);
+  // A few slow responses barely move the normal, so the session is still judged against its past.
+  for (int i = 0; i < 3; ++i) {
+    model.add(std::log(20.0));
   }
-  CHECK(model.ready());
-  CHECK_THAT(model.median(), WithinAbs(std::log(0.025), 0.1));
-}
-
-TEST_CASE("Http2OriginLatencyTable keeps one model per origin", "[http2][origin_latency]")
-{
-  Http2OriginLatencyTable table;
-  auto const              first = table.get(1);
-  first->add(std::log(0.025));
-  table.get(2);
-  CHECK(table.size() == 2);
-  CHECK(table.get(1) == first);
-  CHECK(table.size() == 2);
-
-  for (uint64_t key = 3; table.size() < Http2OriginLatencyTable::MAX_ORIGINS; ++key) {
-    table.get(key);
-  }
-  // A known origin in a full table is still found.
-  CHECK(table.get(1) == first);
-  CHECK(table.size() == Http2OriginLatencyTable::MAX_ORIGINS);
-  // A new one clears the table; a session holding a model keeps it.
-  table.get(Http2OriginLatencyTable::MAX_ORIGINS + 10);
-  CHECK(table.size() == 1);
-  CHECK(table.get(1) != first);
+  CHECK_THAT(model.threshold(3, std::log(0.5)), WithinAbs(threshold, 0.05));
 }

@@ -6152,27 +6152,28 @@ HTTP/2 Configuration
 .. ts:cv:: CONFIG proxy.config.http2.slow_session_spreads_out FLOAT 0
    :reloadable:
 
-   Retires an outbound HTTP/2 session whose responses come far slower than
-   that origin's normal, so new requests go to another connection instead of
-   queuing behind a sick one. ``0`` turns the check off.
+   Retires an outbound HTTP/2 session whose responses turn far slower than
+   that session's own normal, so new requests go to another connection
+   instead of queuing behind a sick one. ``0`` turns the check off.
 
-   For each origin (its address and host name), |TS| learns the usual time
-   from sending the whole request to receiving its response header, as a
-   median and a spread measured in log seconds, from that origin's first 20
-   responses on any connection and then from every response after. A session is retired when the
-   average of its last
+   Each session learns its usual time from sending the whole request to
+   receiving the response header, as a median and a spread measured in log
+   seconds, from its first 20 responses and then from every response after.
+   Sessions share nothing, so the check takes no lock. A session is retired
+   when the average of its last
    :ts:cv:`proxy.config.http2.slow_session_samples_out` response times, or as
    many of its streams still waiting for a response, sit more than this many
    spreads above the median, and above
    :ts:cv:`proxy.config.http2.slow_session_floor_out`. The spread is at least
-   0.25, so with ``3`` a session must be at least about twice its origin's
-   normal. An origin that is slow on every connection is slow by its own
-   normal too, so its sessions are kept.
+   0.25, so with ``3`` a session must be at least about twice its normal. An
+   origin that is slow on every connection is slow by each session's normal
+   too, so its sessions are kept. A session that is slow from its first
+   response has no fast normal to be judged against, and is not retired by
+   this check.
 
    A retired session takes no new streams. The streams already on it finish,
    and it closes once it has none, without sending a GOAWAY.
-   :ts:stat:`proxy.process.http2.slow_sessions_retired_out` counts them. At
-   most one session to an origin is retired per second.
+   :ts:stat:`proxy.process.http2.slow_sessions_retired_out` counts them.
 
 .. ts:cv:: CONFIG proxy.config.http2.slow_session_floor_out INT 500
    :reloadable:

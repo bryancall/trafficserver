@@ -32,7 +32,6 @@
 #include "proxy/http2/Http2Stream.h"
 #include "proxy/http2/Http2Frame.h"
 #include "proxy/http2/Http2DebugNames.h"
-#include "proxy/http2/Http2OriginLatency.h"
 #include "proxy/http/HttpDebugNames.h"
 #include "proxy/http/HttpSM.h"
 #include "proxy/http/HttpConfig.h"
@@ -1631,9 +1630,7 @@ Http2ConnectionState::destroy()
   peer_hpack_handle = nullptr;
   delete dependency_tree;
   dependency_tree = nullptr;
-  // The session allocator does not run destructors, so let go of the shared model here.
-  this->_origin_model.reset();
-  this->session = nullptr;
+  this->session   = nullptr;
 
   if (fini_event) {
     fini_event->cancel();
@@ -3070,26 +3067,6 @@ Http2ConnectionState::drain_outbound_session(const char *reason)
   this->session->set_half_close_local_flag(true);
 }
 
-namespace
-{
-/// The least time between two slow-session retirements for one origin.
-constexpr ink_hrtime SLOW_SESSION_RETIRE_INTERVAL = HRTIME_SECOND;
-} // namespace
-
-Http2OriginLatency &
-Http2ConnectionState::_origin()
-{
-  if (!this->_origin_model) {
-    // The same origin address under different host names can be different services behind one
-    // front end, so the key is the address and the host name the pool matches sessions on.
-    auto const *ssn      = static_cast<Http2ServerSession const *>(this->session->get_proxy_session());
-    uint64_t    key      = ats_ip_port_hash(ssn->get_remote_addr());
-    key                 ^= ssn->hostname_hash.fold() + 0x9e3779b97f4a7c15ULL + (key << 6) + (key >> 2);
-    this->_origin_model  = Http2OriginLatencyTable::instance().get(key);
-  }
-  return *this->_origin_model;
-}
-
 bool
 Http2ConnectionState::_slow_session_enabled() const
 {
@@ -3103,12 +3080,11 @@ Http2ConnectionState::_slow_session_threshold(double &threshold)
   if (!this->_slow_session_enabled()) {
     return false;
   }
-  Http2OriginLatency const &model = this->_origin();
-  if (!model.ready()) {
+  if (!this->_latency.ready()) {
     return false;
   }
   double const floor = Http2::slow_session_floor_out > 0 ? std::log(Http2::slow_session_floor_out / 1000.0) : -HUGE_VAL;
-  threshold          = model.threshold(Http2::slow_session_spreads_out, floor);
+  threshold          = this->_latency.threshold(Http2::slow_session_spreads_out, floor);
   return true;
 }
 
@@ -3120,7 +3096,7 @@ Http2ConnectionState::note_outbound_response(ink_hrtime elapsed)
   }
   // Clamp at 1 ms so a response that beats the clock's resolution has a finite log.
   double const log_seconds = std::log(std::max<double>(elapsed, HRTIME_MSECOND) / HRTIME_SECOND);
-  this->_origin().add(log_seconds);
+  this->_latency.add(log_seconds);
 
   this->_recent_response_times[this->_recent_response_next] = static_cast<float>(log_seconds);
   this->_recent_response_next  = (this->_recent_response_next + 1) % this->_recent_response_times.size();
@@ -3140,9 +3116,9 @@ Http2ConnectionState::note_outbound_response(ink_hrtime elapsed)
   }
   double const mean = sum / samples;
   if (mean > threshold) {
-    Http2ConDebug(session, "Last %u responses averaged %.3f s, over this origin's limit of %.3f s", samples, std::exp(mean),
+    Http2ConDebug(session, "Last %u responses averaged %.3f s, over this session's limit of %.3f s", samples, std::exp(mean),
                   std::exp(threshold));
-    this->_retire_slow_session("its responses are far slower than this origin's normal");
+    this->_retire_slow_session("its responses are far slower than its normal");
   }
 }
 
@@ -3163,8 +3139,8 @@ Http2ConnectionState::_check_waiting_streams()
     if (s->get_state() == Http2StreamState::HTTP2_STREAM_STATE_HALF_CLOSED_LOCAL && s->request_sent_at() != 0 &&
         !s->received_header() && now - s->request_sent_at() > limit) {
       if (++waiting >= samples) {
-        Http2ConDebug(session, "%u streams have waited over this origin's limit of %.3f s", waiting, std::exp(threshold));
-        this->_retire_slow_session("several of its streams have waited far longer than this origin's normal");
+        Http2ConDebug(session, "%u streams have waited over this session's limit of %.3f s", waiting, std::exp(threshold));
+        this->_retire_slow_session("several of its streams have waited far longer than its normal");
         return;
       }
     }
@@ -3175,10 +3151,6 @@ void
 Http2ConnectionState::_retire_slow_session(const char *reason)
 {
   if (this->session->get_half_close_local_flag()) {
-    return;
-  }
-  if (!this->_origin().claim_retirement(ink_get_hrtime(), SLOW_SESSION_RETIRE_INTERVAL)) {
-    Http2ConDebug(session, "Keeping the origin session: another to this origin was retired as slow under a second ago");
     return;
   }
   Metrics::Counter::increment(http2_rsb.slow_sessions_retired_out);
