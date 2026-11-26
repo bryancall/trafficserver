@@ -33,6 +33,9 @@ FREE_TIMEOUT_SECONDS = 30
 # Every case keeps the connection for most of a second or longer, while a hold that ends while an HttpSM still runs
 # lasts one or two of the 100 ms retries.
 MIN_HOLD_MS = 300
+# The QUIC idle timeout, past which ATS warns that it still keeps a closed connection. Only the get-retried hold, one
+# ORIGIN_DELAY_SECONDS wait for each of its four origin attempts, lasts that long.
+IDLE_TIMEOUT_MS = 6000
 
 
 def configure_origin(services: ServiceFactory, port: int, origin_mode: str) -> ProcessService:
@@ -75,6 +78,7 @@ def configure_ats(ats_factory: ATSFactory, origin_port: int) -> ATS:
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.debug.tags": "http3|http_ss|quic_net",
             "proxy.config.quic.server.stateless_retry_enabled": 0,
+            "proxy.config.quic.no_activity_timeout_in": IDLE_TIMEOUT_MS,
             # The get-cache-fill client leaves with a few percent of the body, so any higher threshold would abort the
             # fill instead of finishing it.
             "proxy.config.http.background_fill_completed_threshold": 0.0,
@@ -239,6 +243,11 @@ def test_h3_client_close_with_requests_pending(
     if origin_mode == "stream":
         assert held_lines(_origin, "responded") == STREAMS, _origin.output
     wait_for_kept_connection_freed(_ats, MIN_HOLD_MS)
+    # A hold past the idle timeout must say so once, not on every retry, and a shorter one not at all.
+    warnings = re.findall(
+        r"QUIC connection \[[^\]]*\] closed \d+ ms ago and is still kept", _ats.diags_log.read_text(errors="replace")
+    )
+    assert len(warnings) == (1 if origin_mode == "drop" else 0), warnings
 
     # The free must leave ATS able to serve a new connection.
     assert _ats.is_running, _ats.process_output

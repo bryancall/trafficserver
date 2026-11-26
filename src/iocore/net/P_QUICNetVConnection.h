@@ -292,8 +292,9 @@ private:
   void     _unschedule_openssl_event();
   bool     _openssl_connection_closed() const;
 
-  Event     *_free_retry_event = nullptr;
-  ink_hrtime _free_deferred_at = 0;
+  Event     *_free_retry_event      = nullptr;
+  ink_hrtime _free_deferred_at      = 0;
+  ink_hrtime _free_deferred_warn_at = 0; ///< When a kept connection warns that it is still kept, or 0 once it has.
 #endif
 
   void _propagate_event(int event);

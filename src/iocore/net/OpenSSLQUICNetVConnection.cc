@@ -53,6 +53,19 @@ constexpr ink_hrtime OPENSSL_QUIC_EVENT_INTERVAL = HRTIME_MSECONDS(2);
 // nothing sooner, because the closed connection collector that destroys the connection afterwards runs every 100 ms.
 constexpr ink_hrtime FREE_RETRY_INTERVAL = HRTIME_MSECONDS(100);
 
+// How long a closed connection may be kept for its transactions before it says so in a warning. The connection's own
+// timeouts stopped when it closed, so only its HttpSMs' origin-side timeouts end the hold. Past the connection's idle
+// timeout, the longest it would have stayed open with nothing from its client, the hold is either a long transfer, such
+// as a slow cache fill, or an HttpSM that never finishes, and nothing but a debug log would show the second.
+ink_hrtime
+free_deferred_warn_after()
+{
+  QUICConfig::scoped_config params;
+  uint32_t const            idle_timeout_ms = params->no_activity_timeout_in();
+  // A connection without an idle timeout warns after the default one.
+  return HRTIME_MSECONDS(idle_timeout_ms > 0 ? idle_timeout_ms : 30000);
+}
+
 // The least a stream's share of the connection send limit can fall to, so that a connection
 // with many streams still hands OpenSSL each one's data in useful amounts. Past this floor
 // the shares add up to more than the limit, which then decides alone, in pass order.
@@ -225,11 +238,18 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
   // cache from the origin. The HttpSM uses the client connection until it is done, so keep the closed connection, as
   // HTTP/2 keeps its NetVConnection until its last stream is done, and free it once nothing uses it.
   if (this->_application_map != nullptr && this->_application_map->is_in_use()) {
+    ink_hrtime const now = ink_get_hrtime();
     if (!this->handler.is<&QUICNetVConnection::state_free_deferred>()) {
       QUICConDebug("Keep the closed connection, a transaction still uses it");
-      this->_free_deferred_at = ink_get_hrtime();
+      this->_free_deferred_at      = now;
+      this->_free_deferred_warn_at = now + free_deferred_warn_after();
       this->_unschedule_openssl_event();
       SET_HANDLER(&QUICNetVConnection::state_free_deferred);
+    } else if (this->_free_deferred_warn_at != 0 && now >= this->_free_deferred_warn_at) {
+      Warning("QUIC connection [%s] closed %" PRId64 " ms ago and is still kept, past its idle timeout, because a transaction "
+              "has not finished",
+              this->cids().data(), ink_hrtime_to_msec(now - this->_free_deferred_at));
+      this->_free_deferred_warn_at = 0;
     }
     if (this->_free_retry_event == nullptr) {
       this->_free_retry_event = this->thread->schedule_in(this, FREE_RETRY_INTERVAL);
@@ -242,7 +262,8 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
   }
   if (this->_free_deferred_at != 0) {
     QUICConDebug("Free the kept connection after %" PRId64 " ms", ink_hrtime_to_msec(ink_get_hrtime() - this->_free_deferred_at));
-    this->_free_deferred_at = 0;
+    this->_free_deferred_at      = 0;
+    this->_free_deferred_warn_at = 0;
   }
 
   QUICConDebug("Free connection, %zu stream objects still held, %zu of them draining", this->_openssl_streams.size(),
