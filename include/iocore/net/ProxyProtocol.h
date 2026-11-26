@@ -86,8 +86,8 @@ public:
   /** Release owned heap and reset to the default-constructed state.
    *
    * Swap rather than clear() the containers: clear() retains capacity, which would be abandoned
-   * (leaked) when the slot is reused, since the NetVConnection allocators are Destruct_on_free=false
-   * and so never run ~ProxyProtocol.
+   * (leaked) when the slot is reused, since the TCP and TLS NetVConnection allocators (netVCAllocator
+   * and sslNetVCAllocator) are Destruct_on_free=false and so never run ~ProxyProtocol.
    */
   void
   reset()
