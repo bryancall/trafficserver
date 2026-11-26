@@ -1425,7 +1425,7 @@ static constexpr RecordElement RecordsConfig[] =
   ,
   {RECT_CONFIG, "proxy.config.http2.slow_session_floor_out", RECD_INT, "500", RECU_DYNAMIC, RR_NULL, RECC_STR, "^[0-9]+$", RECA_NULL}
   ,
-  {RECT_CONFIG, "proxy.config.http2.slow_session_samples_out", RECD_INT, "3", RECU_DYNAMIC, RR_NULL, RECC_STR, "^[1-8]$", RECA_NULL}
+  {RECT_CONFIG, "proxy.config.http2.slow_session_samples_out", RECD_INT, "5", RECU_DYNAMIC, RR_NULL, RECC_STR, "^[1-8]$", RECA_NULL}
   ,
   {RECT_CONFIG, "proxy.config.http2.max_priority_frames_per_minute", RECD_INT, "120", RECU_DYNAMIC, RR_NULL, RECC_STR, "^-?[0-9]+$", RECA_NULL}
   ,

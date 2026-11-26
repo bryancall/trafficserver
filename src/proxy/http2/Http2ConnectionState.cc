@@ -3096,15 +3096,20 @@ Http2ConnectionState::note_outbound_response(ink_hrtime elapsed)
   }
   // Clamp at 1 ms so a response that beats the clock's resolution has a finite log.
   double const log_seconds = std::log(std::max<double>(elapsed, HRTIME_MSECOND) / HRTIME_SECOND);
-  this->_latency.add(log_seconds);
+  double       threshold;
+  bool const   judged = this->_slow_session_threshold(threshold);
+  // A response over the limit is not learned from. Otherwise a session that turns slow teaches its
+  // own normal to be slow, and can outrun the check before enough slow responses arrive to trip it.
+  if (!judged || log_seconds <= threshold) {
+    this->_latency.add(log_seconds);
+  }
 
   this->_recent_response_times[this->_recent_response_next] = static_cast<float>(log_seconds);
   this->_recent_response_next  = (this->_recent_response_next + 1) % this->_recent_response_times.size();
   this->_recent_response_count = std::min<uint8_t>(this->_recent_response_count + 1, this->_recent_response_times.size());
 
   uint32_t const samples = std::clamp<uint32_t>(Http2::slow_session_samples_out, 1, this->_recent_response_times.size());
-  double         threshold;
-  if (this->_recent_response_count < samples || !this->_slow_session_threshold(threshold)) {
+  if (this->_recent_response_count < samples || !judged) {
     return;
   }
   // The mean of the last few, in log seconds, so one slow response among fast ones is not enough.

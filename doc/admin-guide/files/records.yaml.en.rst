@@ -6158,7 +6158,9 @@ HTTP/2 Configuration
 
    Each session learns its usual time from sending the whole request to
    receiving the response header, as a median and a spread measured in log
-   seconds, from its first 20 responses and then from every response after.
+   seconds, from its first 20 responses and then from every later response
+   that was not already over its limit, so a session that turns slow cannot
+   teach itself that slow is normal.
    Sessions share nothing, so the check takes no lock. A session is retired
    when the average of its last
    :ts:cv:`proxy.config.http2.slow_session_samples_out` response times, or as
@@ -6184,7 +6186,7 @@ HTTP/2 Configuration
    session to an origin that answers in a few milliseconds is not retired for
    answering in a few more.
 
-.. ts:cv:: CONFIG proxy.config.http2.slow_session_samples_out INT 3
+.. ts:cv:: CONFIG proxy.config.http2.slow_session_samples_out INT 5
    :reloadable:
 
    How many recent responses, or waiting streams, on one outbound HTTP/2
