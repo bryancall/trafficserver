@@ -224,6 +224,7 @@ QUICNetVConnection::state_free_deferred(int /* event ATS_UNUSED */, Event *e)
   }
   // The connection was freed already. A late event must not tear it down a second time.
   if (this->_application_map == nullptr) {
+    QUICConDebug("Drop an event for the freed connection");
     return EVENT_DONE;
   }
   this->free_thread(this_ethread());

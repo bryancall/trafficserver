@@ -409,6 +409,7 @@ void
 HQTransaction::_signal_event(int event, Event *)
 {
   if (this->_is_closed() || this->_is_stream_closed()) {
+    Http3TransDebug("Drop %s (%d), the transaction or its stream is closed", get_vc_event_name(event), event);
     return;
   }
 
@@ -416,10 +417,10 @@ HQTransaction::_signal_event(int event, Event *)
   // can locate the vc_table entry. While a response is being written, the
   // write side belongs to the tunnel, and only the tunnel can drop the client
   // and finish the transfer, for example to fill the cache, so it must hear
-  // the event. HTTP/2 makes the same choice only when its connection closes,
-  // in Http2Stream::initiating_close(). Otherwise prefer the read side,
-  // because H3 creates a zero-byte write VIO before HttpSM installs a client
-  // write handler.
+  // the event. HTTP/2 makes the same choice in Http2Stream::initiating_close(),
+  // which it calls whenever it tears a stream down itself. Otherwise prefer
+  // the read side, because H3 creates a zero-byte write VIO before HttpSM
+  // installs a client write handler.
   bool const writing = this->_write_vio.cont && this->_write_vio.op != VIO::NONE && this->_write_vio.nbytes > 0;
   if (writing && this->_write_vio.ntodo() > 0) {
     SCOPED_MUTEX_LOCK(lock, this->_write_vio.mutex, this_ethread());
@@ -434,7 +435,9 @@ HQTransaction::_signal_event(int event, Event *)
   if (writing) {
     SCOPED_MUTEX_LOCK(lock, this->_write_vio.mutex, this_ethread());
     this->_write_vio.cont->handleEvent(event, &this->_write_vio);
+    return;
   }
+  Http3TransDebug("Drop %s (%d), no continuation waits on the transaction", get_vc_event_name(event), event);
 }
 
 /**
