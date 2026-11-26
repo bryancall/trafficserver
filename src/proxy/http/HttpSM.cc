@@ -2440,9 +2440,10 @@ HttpSM::add_to_existing_request()
   if (nullptr == ethread->connecting_pool) {
     initialize_thread_for_connecting_pools(ethread);
   }
+  // The connecting pool belongs to this thread, so the HttpSM must run on its client's thread. Ask the thread, not the
+  // NetHandler: a closed HTTP/3 connection kept for its transactions has left its NetHandler but stays on its thread.
   NetVConnection *vc = _ua.get_txn()->get_netvc();
-  ink_assert(dynamic_cast<UnixNetVConnection *>(vc) == nullptr /* PluginVC */ ||
-             dynamic_cast<UnixNetVConnection *>(vc)->nh == get_NetHandler(this_ethread()));
+  ink_assert(dynamic_cast<UnixNetVConnection *>(vc) == nullptr /* PluginVC */ || vc->thread == this_ethread());
 
   HTTP_SM_SET_DEFAULT_HANDLER(&HttpSM::state_http_server_open);
 
