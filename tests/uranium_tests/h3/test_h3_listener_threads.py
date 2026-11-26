@@ -17,7 +17,6 @@
 import re
 import socket
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -40,6 +39,12 @@ ACCEPTED_RE = r"\[(ET_NET \d+)\] DIAG: .*\(http3\) \[[^]]*\] accepted connection
 ALL_NET_THREADS = {f"ET_NET {i}" for i in range(NET_THREADS)}
 LISTENERS_STARTED = f"accepting OpenSSL QUIC connections on {NET_THREADS} of {NET_THREADS} net threads"
 LISTENER_FAILED_RE = r"failed to .*OpenSSL QUIC"
+# The closed-connection collector logs this when it frees a connection object.
+DESTROYED_RE = r"\(quic_net\) \[[^]]*\] Destroy connection$"
+# One LeakSanitizer report: its header line and the stack frames under it.
+LEAK_REPORT_RE = r"^(?:Direct|Indirect) leak of [^\n]*\n(?:[ \t]+#\d+[^\n]*\n)*"
+# A frame of the HTTP/3 application, which allocates for itself after the connection hands it the streams.
+APPLICATION_FRAME_RE = r"(?:Http3|Http09|HQ|QUICApplication)"
 
 
 def configure_origin(services: ServiceFactory) -> OriginServer:
@@ -81,7 +86,7 @@ def configure_ats(ats_factory: ATSFactory, name: str, records: dict[str, int], *
             "proxy.config.exec_thread.autoconfig.enabled": 0,
             "proxy.config.exec_thread.limit": NET_THREADS,
             "proxy.config.diags.debug.enabled": 1,
-            "proxy.config.diags.debug.tags": "http3|openssl_quic",
+            "proxy.config.diags.debug.tags": "http3|openssl_quic|quic_net",
             **records,
         }
     )
@@ -169,6 +174,44 @@ def accepting_threads(connections: int, *, _ats: ATS) -> set[str]:
     return threads
 
 
+def leak_sanitizer_active(_ats: ATS) -> bool:
+    """Return whether traffic_server reports leaks when it exits.
+
+    LeakSanitizer runs in an AddressSanitizer build on Linux unless the environment turns leak detection off.
+
+    :param _ats: Traffic Server instance, started, so that its environment is known.
+    """
+
+    if not sys.platform.startswith("linux"):
+        return False
+    options = ":".join(_ats.environment.get(name, "") for name in ("ASAN_OPTIONS", "LSAN_OPTIONS"))
+    if re.search(r"(?:^|:)detect_leaks=(?:0|false)(?::|$)", options):
+        return False
+    libraries = _ats.run_shell('ldd "$(command -v traffic_server)"')
+    assert libraries.returncode == 0, libraries.stdout + libraries.stderr
+    return bool(re.search(r"\blib(?:asan|lsan)\.so", libraries.stdout))
+
+
+def connection_leaks(traffic_out: str) -> list[str]:
+    """Return the LeakSanitizer reports for memory that a QUIC connection allocated for itself.
+
+    Such a report reaches a QUICNetVConnection frame before any frame of the HTTP/3 application, whose own allocations
+    are a separate matter.
+
+    :param traffic_out: The text of traffic.out after Traffic Server exited.
+    """
+
+    leaks = []
+    for report in re.findall(LEAK_REPORT_RE, traffic_out, re.MULTILINE):
+        for function in re.findall(r"#\d+ 0x[0-9a-f]+ in (\S+)", report):
+            if re.match(APPLICATION_FRAME_RE, function):
+                break
+            if function.startswith("QUICNetVConnection::"):
+                leaks.append(report)
+                break
+    return leaks
+
+
 def test_h3_connections_spread_over_net_threads(ats_factory: ATSFactory, services: ServiceFactory) -> None:
     """With the default configuration, HTTP/3 connections are accepted on more than one net thread.
 
@@ -182,12 +225,22 @@ def test_h3_connections_spread_over_net_threads(ats_factory: ATSFactory, service
     assert len(threads) > 1, threads
     assert LISTENERS_STARTED in _ats.traffic_out.read_text(errors="replace")
 
-    # Let each listener's closed-connection collector, which runs every 100 ms, free the first
-    # round's connections before the second round opens new ones.
-    time.sleep(0.5)
+    # Wait until each listener's closed-connection collector has freed the first round's
+    # connections, so that the second round's connections are built in the objects they leave on
+    # the thread freelists. A member that the free does not release then leaks.
+    wait_for_file_lines(_ats.traffic_out, DESTROYED_RE, CONNECTIONS, timeout=30)
     run_connections(services, "client-again", 0, _ats=_ats)
     assert accepting_threads(2 * CONNECTIONS, _ats=_ats) == ALL_NET_THREADS
     assert _ats.is_running
+
+    # Sanitizer reports reach traffic.out as traffic_server exits.
+    check_leaks = leak_sanitizer_active(_ats)
+    _ats.stop()
+    traffic_out = _ats.traffic_out.read_text(errors="replace")
+    assert "ERROR: AddressSanitizer" not in traffic_out
+    if check_leaks:
+        leaks = connection_leaks(traffic_out)
+        assert not leaks, "\n".join(leaks)
 
 
 def test_h3_single_listener_uses_one_thread(ats_factory: ATSFactory, services: ServiceFactory) -> None:
