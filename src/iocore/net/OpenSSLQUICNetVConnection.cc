@@ -49,8 +49,9 @@ namespace
 {
 constexpr ink_hrtime OPENSSL_QUIC_EVENT_INTERVAL = HRTIME_MSECONDS(2);
 
-// How often a closed connection that a transaction still uses checks whether it can be freed. Checking more often frees
-// nothing sooner, because the closed connection collector that destroys the connection afterwards runs every 100 ms.
+// How often a closed connection that a transaction still uses checks whether it can be freed. The free then comes at
+// most one interval after the last transaction ends, the same order as the closed connection collector's 100 ms pass
+// that destroys the connection afterwards, at the cost of one wakeup per interval for each kept connection.
 constexpr ink_hrtime FREE_RETRY_INTERVAL = HRTIME_MSECONDS(100);
 
 // How long a closed connection may be kept for its transactions before it says so in a warning. The connection's own
@@ -207,8 +208,9 @@ QUICNetVConnection::destroy(EThread *t)
   }
 }
 
-// The handler while free_thread() waits for the transactions to finish. The packet write event can still fire once,
-// because the streams of the closed connection keep writing until their HttpSMs are done.
+// The handler while free_thread() waits for the transactions to finish. Every stream write schedules the packet write
+// event again through on_stream_updated(), so it keeps arriving here for as long as the HttpSMs write to the streams of
+// the closed connection, and each time it only checks again whether the connection can be freed.
 int
 QUICNetVConnection::state_free_deferred(int /* event ATS_UNUSED */, Event *e)
 {
@@ -235,8 +237,9 @@ void
 QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
 {
   // A client can close the connection while an HttpSM still uses one of its transactions, for example to fill the
-  // cache from the origin. The HttpSM uses the client connection until it is done, so keep the closed connection, as
-  // HTTP/2 keeps its NetVConnection until its last stream is done, and free it once nothing uses it.
+  // cache from the origin. The HttpSM uses the client connection until it is done, so keep the closed connection, as an
+  // HTTP/2 session whose connection closes keeps its NetVConnection until its last stream is done, and free it once
+  // nothing uses it.
   if (this->_application_map != nullptr && this->_application_map->is_in_use()) {
     ink_hrtime const now = ink_get_hrtime();
     if (!this->handler.is<&QUICNetVConnection::state_free_deferred>()) {

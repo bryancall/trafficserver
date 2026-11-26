@@ -30,8 +30,10 @@ ORIGIN_DELAY_SECONDS = 3
 WAIT_AFTER_CLOSE_SECONDS = ORIGIN_DELAY_SECONDS + 3
 # How long ATS gets to free the closed connection once its transactions are done.
 FREE_TIMEOUT_SECONDS = 30
-# Every case keeps the connection for most of a second or longer, while a hold that ends while an HttpSM still runs
-# lasts one or two of the 100 ms retries.
+# The shortest hold accepted, three of the 100 ms retries, so that a connection freed on its first or second check
+# fails. It does not show that the hold lasted until the last transaction ended. The origin counts and the request
+# after the free show that the HttpSMs went on working after the client left, and an ASAN build reports an HttpSM that
+# uses a freed connection.
 MIN_HOLD_MS = 300
 # The QUIC idle timeout, past which ATS warns that it still keeps a closed connection. Only the get-retried hold, one
 # ORIGIN_DELAY_SECONDS wait for each of its four origin attempts, lasts that long.
@@ -89,11 +91,10 @@ def configure_ats(ats_factory: ATSFactory, origin_port: int) -> ATS:
 
 
 def wait_for_kept_connection_freed(ats: ATS, min_hold_ms: int) -> None:
-    """Make sure ATS kept the closed connection until its transactions were done, then freed it.
+    """Make sure ATS kept the closed connection for at least min_hold_ms, then freed it.
 
     :param ats: The Traffic Server whose debug log records the connection's lifetime.
-    :param min_hold_ms: The shortest hold that covers the time the origin still owed its responses. A free that ends
-        the hold early, while an HttpSM still runs, is shorter.
+    :param min_hold_ms: The shortest hold to accept, which rules out a free on one of the first few checks.
     """
 
     deadline = time.monotonic() + FREE_TIMEOUT_SECONDS

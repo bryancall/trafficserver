@@ -416,8 +416,10 @@ HQTransaction::_signal_event(int event, Event *)
   // can locate the vc_table entry. While a response is being written, the
   // write side belongs to the tunnel, and only the tunnel can drop the client
   // and finish the transfer, for example to fill the cache, so it must hear
-  // the event. Otherwise prefer the read side, because H3 creates a zero-byte
-  // write VIO before HttpSM installs a client write handler.
+  // the event. HTTP/2 makes the same choice only when its connection closes,
+  // in Http2Stream::initiating_close(). Otherwise prefer the read side,
+  // because H3 creates a zero-byte write VIO before HttpSM installs a client
+  // write handler.
   bool const writing = this->_write_vio.cont && this->_write_vio.op != VIO::NONE && this->_write_vio.nbytes > 0;
   if (writing && this->_write_vio.ntodo() > 0) {
     SCOPED_MUTEX_LOCK(lock, this->_write_vio.mutex, this_ethread());

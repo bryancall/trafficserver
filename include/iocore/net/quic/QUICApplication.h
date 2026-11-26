@@ -45,8 +45,9 @@ public:
   /** Whether the application still needs the connection although the connection has closed.
    *
    *  The OpenSSL QUIC connection defers its free while this is true, because an HTTP/3 transaction can outlive its
-   *  client while its HttpSM fills the cache from the origin, and the HttpSM uses the client connection until it is
-   *  done. The quiche connection does not check this.
+   *  client while its HttpSM still works for it: waiting on the origin for a response, sending the origin a request
+   *  body, trying the origin again, or filling the cache. The HttpSM uses the client connection until it is done. The
+   *  quiche connection does not check this.
    */
   virtual bool
   is_in_use() const
