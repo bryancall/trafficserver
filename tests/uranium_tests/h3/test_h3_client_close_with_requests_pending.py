@@ -75,6 +75,9 @@ def configure_ats(ats_factory: ATSFactory, origin_port: int) -> ATS:
             "proxy.config.diags.debug.enabled": 1,
             "proxy.config.diags.debug.tags": "http3|http_ss|quic_net",
             "proxy.config.quic.server.stateless_retry_enabled": 0,
+            # The get-cache-fill client leaves with a few percent of the body, so any higher threshold would abort the
+            # fill instead of finishing it.
+            "proxy.config.http.background_fill_completed_threshold": 0.0,
         }
     )
     ats.remap_config.add_line(f"map / http://127.0.0.1:{origin_port}/")
@@ -141,6 +144,50 @@ def configure_client(services: ServiceFactory, ats: ATS, method: str, request_si
     )
 
 
+def held_lines(origin: ProcessService, event: str) -> int:
+    """Count the origin's log lines for the held requests alone.
+
+    The client's later requests reach the origin too, so a count over every line would pass with one held request
+    fewer than it claims.
+
+    :param origin: The origin that holds its responses.
+    :param event: The event logged after the path, such as "request complete" or "responded".
+    """
+
+    return len(re.findall(rf"^/held/\d+: {re.escape(event)}$", origin.output, re.MULTILINE))
+
+
+def fetch(services: ServiceFactory, ats: ATS, name: str, path: str) -> str:
+    """GET one path on a new connection and return what the client printed about the response.
+
+    :param services: Factory for bespoke support processes.
+    :param ats: Traffic Server the client connects to.
+    :param name: Unique name for this client process.
+    :param path: Request path.
+    """
+
+    client = services.process(
+        name,
+        (
+            sys.executable,
+            TEST_DIRECTORY / "py_h3_client" / "h3_client.py",
+            "--addr",
+            f"127.0.0.1:{ats.https_port}",
+            "--authority",
+            f"held.example.com:{ats.https_port}",
+            "--server-name",
+            "held.example.com",
+            "--scenario",
+            "fetch",
+            "--path",
+            path,
+        ),
+    )
+    result = client.run(timeout=30)
+    assert result.returncode == 0, result.output
+    return result.stdout
+
+
 @pytest.mark.parametrize(
     ("method", "request_size", "close_after", "origin_mode"),
     (
@@ -183,11 +230,23 @@ def test_h3_client_close_with_requests_pending(
     assert f"closed the connection with {STREAMS} requests pending" in result.stdout, result.output
     assert "ok after-close" in result.stdout, result.output
     assert _ats.is_running, _ats.process_output
-    # Every held request must have reached the origin, or the client left with fewer requests pending.
-    assert _origin.output.count("request complete") >= STREAMS, _origin.output
     if origin_mode == "drop":
-        # Each dropped GET must have been sent again after the client left.
-        assert _origin.output.count("request complete") > STREAMS, _origin.output
+        # Each dropped GET must have been sent at least once more after the client left.
+        assert held_lines(_origin, "request complete") >= 2 * STREAMS, _origin.output
+    else:
+        # Every held request must have reached the origin once, or the client left with fewer requests pending.
+        assert held_lines(_origin, "request complete") == STREAMS, _origin.output
     if origin_mode == "stream":
-        assert _origin.output.count("responded") >= STREAMS, _origin.output
+        assert held_lines(_origin, "responded") == STREAMS, _origin.output
     wait_for_kept_connection_freed(_ats, MIN_HOLD_MS)
+
+    # The free must leave ATS able to serve a new connection.
+    assert _ats.is_running, _ats.process_output
+    if origin_mode == "stream":
+        # The tunnel filled the cache after the client left, so the same GET is a cache hit that never reaches the
+        # origin.
+        assert "fetched /held/0: status 200, 1048576 bytes" in fetch(services, _ats, "cache-hit", "/held/0")
+        assert len(re.findall(r"^/held/0: request complete$", _origin.output, re.MULTILINE)) == 1, _origin.output
+    else:
+        assert "fetched /after-free: status 200, 0 bytes" in fetch(services, _ats, "after-free", "/after-free")
+    assert _ats.is_running, _ats.process_output

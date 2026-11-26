@@ -593,6 +593,14 @@ async def run_close_with_requests_pending(
     print(f"ok {after.name}", flush=True)
 
 
+async def run_fetch(host: str, port: int, authority: str, server_name: str, path: str) -> None:
+    """Send one GET on a new connection and print its status and body size, for a test that judges the response."""
+    request_case = RequestCase(path, b"GET", path)
+    async with await connect_h3(host, port, server_name) as client:
+        response = await client.request(authority, request_case)
+    print(f"fetched {path}: status {response.status}, {len(response.body)} bytes", flush=True)
+
+
 async def async_main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--addr", required=True, help="ATS HTTP/3 address in host:port form")
@@ -616,6 +624,7 @@ async def async_main() -> None:
             "send-buffer-shared",
             "send-buffer-reset-share",
             "close-with-requests-pending",
+            "fetch",
         ),
         default="interop",
         help="Which checks to run",
@@ -649,6 +658,7 @@ async def async_main() -> None:
     parser.add_argument(
         "--close-after", type=float, default=0.5, help="Seconds close-with-requests-pending waits before closing the connection"
     )
+    parser.add_argument("--path", default="/", help="Request path for fetch")
     args = parser.parse_args()
 
     host, port_text = args.addr.rsplit(":", 1)
@@ -707,6 +717,9 @@ async def async_main() -> None:
             args.wait,
         )
         print("completed close-with-requests-pending", flush=True)
+        return
+    if args.scenario == "fetch":
+        await run_fetch(host, port, args.authority, args.server_name, args.path)
         return
     if args.scenario == "send-buffer-shared":
         await run_send_buffer_shared(host, port, args.authority, args.server_name, args.streams, args.credit, args.interval)
