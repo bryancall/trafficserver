@@ -54,17 +54,19 @@ constexpr ink_hrtime OPENSSL_QUIC_EVENT_INTERVAL = HRTIME_MSECONDS(2);
 // that destroys the connection afterwards, at the cost of one wakeup per interval for each kept connection.
 constexpr ink_hrtime FREE_RETRY_INTERVAL = HRTIME_MSECONDS(100);
 
-// How long a closed connection may be kept for its transactions before it says so in a warning. The connection's own
-// timeouts stopped when it closed, so only its HttpSMs' origin-side timeouts end the hold. Past the connection's idle
-// timeout, the longest it would have stayed open with nothing from its client, the hold is either a long transfer, such
-// as a slow cache fill, or an HttpSM that never finishes, and nothing but a debug log would show the second.
+// How long a closed connection may be kept for its transactions before it says so in a warning: the configured
+// proxy.config.quic.no_activity_timeout_in, or 30 s when that is 0. The connection's own timeouts stopped when it
+// closed, so only its HttpSMs' origin-side timeouts end the hold. Past the connection's idle timeout, the longest it
+// would have stayed open with nothing from its client, the hold is either a long transfer, such as a slow cache fill,
+// or an HttpSM that never finishes, and nothing but a debug log would show the second.
+constexpr uint32_t FREE_DEFERRED_WARN_DEFAULT_MS = 30000;
+
 ink_hrtime
 free_deferred_warn_after()
 {
   QUICConfig::scoped_config params;
   uint32_t const            idle_timeout_ms = params->no_activity_timeout_in();
-  // A connection without an idle timeout warns after the default one.
-  return HRTIME_MSECONDS(idle_timeout_ms > 0 ? idle_timeout_ms : 30000);
+  return HRTIME_MSECONDS(idle_timeout_ms > 0 ? idle_timeout_ms : FREE_DEFERRED_WARN_DEFAULT_MS);
 }
 
 // The least a stream's share of the connection send limit can fall to, so that a connection
@@ -249,9 +251,16 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
       this->_unschedule_openssl_event();
       SET_HANDLER(&QUICNetVConnection::state_free_deferred);
     } else if (this->_free_deferred_warn_at != 0 && now >= this->_free_deferred_warn_at) {
-      Warning("QUIC connection [%s] closed %" PRId64 " ms ago and is still kept, past its idle timeout, because a transaction "
-              "has not finished",
-              this->cids().data(), ink_hrtime_to_msec(now - this->_free_deferred_at));
+      // The count and the first stream tell a long cache fill, one transaction that keeps sending, from HttpSMs that
+      // never finish.
+      QUICStreamId first_stream_id = 0;
+      size_t const held            = this->_application_map->held_transactions(first_stream_id);
+      SiteThrottledWarning("QUIC connection [%s] closed %" PRId64 " ms ago and is still kept for %zu unfinished transactions, "
+                           "the first on stream %" PRIu64 ", past %" PRId64 " ms (the configured "
+                           "proxy.config.quic.no_activity_timeout_in, or %" PRIu32 " ms when that is 0)",
+                           this->cids().data(), ink_hrtime_to_msec(now - this->_free_deferred_at), held, first_stream_id,
+                           ink_hrtime_to_msec(this->_free_deferred_warn_at - this->_free_deferred_at),
+                           FREE_DEFERRED_WARN_DEFAULT_MS);
       this->_free_deferred_warn_at = 0;
     }
     if (this->_free_retry_event == nullptr) {
@@ -264,7 +273,13 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
     this->_free_retry_event = nullptr;
   }
   if (this->_free_deferred_at != 0) {
-    QUICConDebug("Free the kept connection after %" PRId64 " ms", ink_hrtime_to_msec(ink_get_hrtime() - this->_free_deferred_at));
+    int64_t const kept_ms = ink_hrtime_to_msec(ink_get_hrtime() - this->_free_deferred_at);
+    QUICConDebug("Free the kept connection after %" PRId64 " ms", kept_ms);
+    // A connection that warned it was still kept says when the hold ended, so the warning is not the last word on it.
+    if (this->_free_deferred_warn_at == 0) {
+      SiteThrottledNote("QUIC connection [%s] that was kept after it closed is freed after %" PRId64 " ms", this->cids().data(),
+                        kept_ms);
+    }
     this->_free_deferred_at      = 0;
     this->_free_deferred_warn_at = 0;
   }

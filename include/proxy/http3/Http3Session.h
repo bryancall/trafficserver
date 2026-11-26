@@ -63,6 +63,12 @@ public:
    */
   bool is_held_by_sm() const;
 
+  /** How many of this session's transactions an HttpSM has yet to finish.
+   *
+   *  @param[out] first_stream_id Set to the stream of the first of them, if there is one.
+   */
+  size_t held_transactions(QUICStreamId &first_stream_id) const;
+
 protected:
   void _close_transactions();
 

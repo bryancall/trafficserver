@@ -294,7 +294,7 @@ private:
 
   Event     *_free_retry_event      = nullptr;
   ink_hrtime _free_deferred_at      = 0;
-  ink_hrtime _free_deferred_warn_at = 0; ///< When a kept connection warns that it is still kept, or 0 once it has.
+  ink_hrtime _free_deferred_warn_at = 0; ///< When a kept connection warns, or 0 when it is not kept or has warned.
 #endif
 
   void _propagate_event(int event);

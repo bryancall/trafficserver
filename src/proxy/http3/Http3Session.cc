@@ -73,6 +73,21 @@ HQSession::is_held_by_sm() const
   return false;
 }
 
+size_t
+HQSession::held_transactions(QUICStreamId &first_stream_id) const
+{
+  size_t held = 0;
+  for (HQTransaction const *t = this->_transaction_list.head; t != nullptr; t = static_cast<HQTransaction *>(t->link.next)) {
+    if (t->is_held_by_sm()) {
+      if (held == 0) {
+        first_stream_id = t->get_quic_stream_id();
+      }
+      ++held;
+    }
+  }
+  return held;
+}
+
 void
 HQSession::_close_transactions()
 {

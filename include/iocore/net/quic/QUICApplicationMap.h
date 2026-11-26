@@ -35,6 +35,7 @@ public:
   void             set_default(QUICApplication *app);
   QUICApplication *get(QUICStreamId id);
   bool             is_in_use() const;
+  size_t           held_transactions(QUICStreamId &first_stream_id) const;
   ~QUICApplicationMap() { delete _default_app; }
 
 private:

@@ -156,6 +156,12 @@ Http3App::is_in_use() const
   return this->_ssn->is_held_by_sm();
 }
 
+size_t
+Http3App::held_transactions(QUICStreamId &first_stream_id) const
+{
+  return this->_ssn->held_transactions(first_stream_id);
+}
+
 int
 Http3App::main_event_handler(int event, Event *data)
 {

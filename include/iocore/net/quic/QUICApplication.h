@@ -55,6 +55,16 @@ public:
     return false;
   }
 
+  /** How many transactions an HttpSM still holds, for a log line about a closed connection kept for them.
+   *
+   *  @param[out] first_stream_id Set to the stream of the first held transaction, if there is one.
+   */
+  virtual size_t
+  held_transactions(QUICStreamId & /* first_stream_id ATS_UNUSED */) const
+  {
+    return 0;
+  }
+
 protected:
   QUICConnection *_qc = nullptr;
 

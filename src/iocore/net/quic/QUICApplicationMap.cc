@@ -59,3 +59,24 @@ QUICApplicationMap::is_in_use() const
   }
   return false;
 }
+
+size_t
+QUICApplicationMap::held_transactions(QUICStreamId &first_stream_id) const
+{
+  size_t held = 0;
+  auto   add  = [&](QUICApplication const *app) {
+    QUICStreamId first = 0;
+    size_t const n     = app->held_transactions(first);
+    if (held == 0 && n > 0) {
+      first_stream_id = first;
+    }
+    held += n;
+  };
+  if (this->_default_app != nullptr) {
+    add(this->_default_app);
+  }
+  for (auto const &[id, app] : this->_map) {
+    add(app.get());
+  }
+  return held;
+}

@@ -262,11 +262,26 @@ def test_h3_client_close_with_requests_pending(
         assert held_lines(_origin, "request complete") == STREAMS, _origin.output
         assert held_lines(_origin, "responded") == STREAMS, _origin.output
     wait_for_kept_connection_freed(_ats, MIN_HOLD_MS)
-    # A hold past the idle timeout must say so once, not on every retry, and a shorter one not at all.
+    # A hold past the idle timeout must say so once, not on every retry, and a shorter one not at all. The warning
+    # names what holds the connection, and once the connection is freed a note says how long the hold lasted.
+    diags = _ats.diags_log.read_text(errors="replace")
     warnings = re.findall(
-        r"QUIC connection \[[^\]]*\] closed \d+ ms ago and is still kept", _ats.diags_log.read_text(errors="replace")
+        r"QUIC connection \[[^\]]*\] closed \d+ ms ago and is still kept for (\d+) unfinished transactions, the first on "
+        r"stream (\d+), past (\d+) ms \(the configured proxy\.config\.quic\.no_activity_timeout_in, or 30000 ms when "
+        r"that is 0\)",
+        diags,
     )
-    assert len(warnings) == (1 if origin_mode == "drop" else 0), warnings
+    notes = re.findall(r"QUIC connection \[[^\]]*\] that was kept after it closed is freed after (\d+) ms", diags)
+    if origin_mode == "drop":
+        assert len(warnings) == 1, diags
+        held, first_stream, warn_after_ms = (int(v) for v in warnings[0])
+        assert 1 <= held <= STREAMS, warnings
+        # The held requests are on client-initiated bidirectional streams.
+        assert first_stream % 4 == 0 and first_stream < 4 * STREAMS, warnings
+        assert warn_after_ms == IDLE_TIMEOUT_MS, warnings
+        assert len(notes) == 1 and int(notes[0]) >= IDLE_TIMEOUT_MS, diags
+    else:
+        assert warnings == [] and notes == [], diags
 
     # The free must leave ATS able to serve a new connection.
     assert _ats.is_running, _ats.process_output
