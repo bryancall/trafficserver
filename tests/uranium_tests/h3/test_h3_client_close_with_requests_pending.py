@@ -31,13 +31,16 @@ WAIT_AFTER_CLOSE_SECONDS = ORIGIN_DELAY_SECONDS + 3
 # How long ATS gets to free the closed connection once its transactions are done.
 FREE_TIMEOUT_SECONDS = 30
 # The shortest hold accepted, three of the 100 ms retries, so that a connection freed on its first or second check
-# fails. It does not show that the hold lasted until the last transaction ended. The origin counts and the request
-# after the free show that the HttpSMs went on working after the client left, and an ASAN build reports an HttpSM that
-# uses a freed connection.
+# fails. It does not show that the hold lasted until the last transaction ended. The origin counts, every held request
+# answered or every dropped one sent again, and the request after the free show that the HttpSMs went on working after
+# the client left, and an ASAN build reports an HttpSM that uses a freed connection.
 MIN_HOLD_MS = 300
+# Origin retries after a dropped GET, so that the get-retried case makes one first attempt and this many more.
+CONNECT_RETRIES = 3
 # The QUIC idle timeout, past which ATS warns that it still keeps a closed connection. Only the get-retried hold, one
-# ORIGIN_DELAY_SECONDS wait for each of its four origin attempts, lasts that long.
-IDLE_TIMEOUT_MS = 6000
+# ORIGIN_DELAY_SECONDS wait for each of its 1 + CONNECT_RETRIES origin attempts (about 12 s), lasts that long. The
+# other holds took 0.5 to 2.5 s on a Debug build, far below it.
+IDLE_TIMEOUT_MS = 8000
 
 
 def configure_origin(services: ServiceFactory, port: int, origin_mode: str) -> ProcessService:
@@ -81,8 +84,9 @@ def configure_ats(ats_factory: ATSFactory, origin_port: int) -> ATS:
             "proxy.config.diags.debug.tags": "http3|http_ss|quic_net",
             "proxy.config.quic.server.stateless_retry_enabled": 0,
             "proxy.config.quic.no_activity_timeout_in": IDLE_TIMEOUT_MS,
-            # The get-cache-fill client leaves with a few percent of the body, so any higher threshold would abort the
-            # fill instead of finishing it.
+            "proxy.config.http.connect_attempts_max_retries": CONNECT_RETRIES,
+            # The get-cache-fill client leaves with a few percent of the body, so a threshold above the share it
+            # received would abort the fill instead of finishing it.
             "proxy.config.http.background_fill_completed_threshold": 0.0,
         }
     )
@@ -149,11 +153,24 @@ def configure_client(services: ServiceFactory, ats: ATS, method: str, request_si
     )
 
 
+def held_path_lines(origin: ProcessService, event: str) -> dict[str, int]:
+    """Count the origin's log lines for each held request path.
+
+    :param origin: The origin that holds its responses.
+    :param event: The event logged after the path, such as "request complete".
+    """
+
+    counts = {f"/held/{i}": 0 for i in range(STREAMS)}
+    for path in re.findall(rf"^(/held/\d+): {re.escape(event)}$", origin.output, re.MULTILINE):
+        counts[path] = counts.get(path, 0) + 1
+    return counts
+
+
 def held_lines(origin: ProcessService, event: str) -> int:
     """Count the origin's log lines for the held requests alone.
 
-    The client's later requests reach the origin too, so a count over every line would pass with one held request
-    fewer than it claims.
+    The client's later requests reach the origin too. A count over every line let the get-retried case pass with no
+    retry at all.
 
     :param origin: The origin that holds its responses.
     :param event: The event logged after the path, such as "request complete" or "responded".
@@ -237,11 +254,12 @@ def test_h3_client_close_with_requests_pending(
     assert _ats.is_running, _ats.process_output
     if origin_mode == "drop":
         # Each dropped GET must have been sent at least once more after the client left.
-        assert held_lines(_origin, "request complete") >= 2 * STREAMS, _origin.output
+        attempts = held_path_lines(_origin, "request complete")
+        assert all(n >= 2 for n in attempts.values()), attempts
     else:
-        # Every held request must have reached the origin once, or the client left with fewer requests pending.
+        # Every held request must have reached the origin once, or the client left with fewer requests pending, and
+        # the origin must have answered each of them after the client left.
         assert held_lines(_origin, "request complete") == STREAMS, _origin.output
-    if origin_mode == "stream":
         assert held_lines(_origin, "responded") == STREAMS, _origin.output
     wait_for_kept_connection_freed(_ats, MIN_HOLD_MS)
     # A hold past the idle timeout must say so once, not on every retry, and a shorter one not at all.
