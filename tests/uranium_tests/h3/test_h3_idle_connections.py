@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 import re
 import sys
+import time
 from typing import NamedTuple
 
 import pytest
@@ -60,6 +61,13 @@ WOKEN_EVENTS_EXPECTED_PER_CONNECTION_SECOND = 20
 # datagram waiting to be sent or a due QUIC timer reports almost none while its clients are
 # silent.
 EMPTY_TICKS_ALLOWED_PER_REPORT = 2
+
+# Once a client closes its connection, OpenSSL drains it for three probe timeouts, a few
+# milliseconds on loopback, the connection then closes, and freeing it takes it off its
+# listener. Each listener keeps reporting about every 100 ms, so its count reaches 0 well
+# within this, and a listener that still counts a connection after it has gone is holding a
+# connection that was freed.
+CLOSED_CONNECTIONS_RELEASED_WITHIN_SECONDS = 10
 
 APP_EVENT_RE = re.compile(r"^\[(\w{3} +\d+ \d\d:\d\d:\d\d\.\d{3})\] .*\(v_http3\) ", re.MULTILINE)
 LISTENER_TICKS_RE = re.compile(
@@ -168,6 +176,8 @@ class IdleRun(NamedTuple):
     idle_start: float
     idle_end: float
     traffic_out: str
+    traffic_out_path: Path
+    client_end: float
 
 
 def run_idle_connections(ats_factory: ATSFactory, services: ServiceFactory, records: dict[str, int | str]) -> IdleRun:
@@ -187,6 +197,7 @@ def run_idle_connections(ats_factory: ATSFactory, services: ServiceFactory, reco
     _server.start()
     _ats.start()
     result = _client.run(timeout=120)
+    client_end = time.time()
     assert result.returncode == 0, result.output
     assert f"completed the idle checks on {CONNECTIONS} HTTP/3 connections" in result.stdout
 
@@ -198,12 +209,15 @@ def run_idle_connections(ats_factory: ATSFactory, services: ServiceFactory, reco
     idle_end = reported_value(r"idle end ([0-9.]+)", result.stdout) - IDLE_EDGE_SECONDS
     assert idle_end - idle_start >= IDLE_SECONDS / 2, f"the idle period was cut short: {result.stdout}"
 
-    traffic_out = Path(_ats.traffic_out).read_text(errors="replace")
+    traffic_out_path = Path(_ats.traffic_out)
+    traffic_out = traffic_out_path.read_text(errors="replace")
     stamps = [log_time(stamp, idle_start) for stamp in APP_EVENT_RE.findall(traffic_out)]
     assert stamps, "no HTTP/3 application events were logged, so v_http3 debug output is not reaching traffic.out"
     # The requests before the idle period log plenty, so a window that misses them all is in the wrong place.
     assert min(stamps) < idle_start - IDLE_EDGE_SECONDS, "no v_http3 line falls before the idle period, so the clocks disagree"
-    return IdleRun(sum(1 for t in stamps if idle_start <= t <= idle_end), idle_start, idle_end, traffic_out)
+    return IdleRun(
+        sum(1 for t in stamps if idle_start <= t <= idle_end), idle_start, idle_end, traffic_out, traffic_out_path, client_end
+    )
 
 
 def test_h3_idle_connections_are_not_woken(ats_factory: ATSFactory, services: ServiceFactory) -> None:
@@ -259,7 +273,7 @@ def test_h3_idle_connections_outlast_the_transaction_inactivity_timeout(ats_fact
 
 
 def test_h3_idle_listener_does_not_tick(ats_factory: ATSFactory, services: ServiceFactory) -> None:
-    """While its clients are silent, an OpenSSL QUIC listener ticks OpenSSL almost never.
+    """An OpenSSL QUIC listener almost never ticks while its clients are silent, and lets go of their connections once closed.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
@@ -289,3 +303,20 @@ def test_h3_idle_listener_does_not_tick(ats_factory: ATSFactory, services: Servi
         f"{len(idle)} reports while their clients were silent; expected at most {allowed}. The busiest report, from fd {worst[0]} "
         f"with {worst[3]} connections: {worst[1]} ticks, {worst[2]} reading no datagram"
     )
+
+    # The clients have closed their connections. Wait until each listener that held one reports holding none.
+    held = {fd for fd, _, _, connections in idle}
+    deadline = time.monotonic() + CLOSED_CONNECTIONS_RELEASED_WITHIN_SECONDS
+    while True:
+        latest: dict[int, int] = {}
+        for stamp, fd, _, _, _, connections in LISTENER_TICKS_RE.findall(run.traffic_out_path.read_text(errors="replace")):
+            if int(fd) in held and log_time(stamp, run.client_end) > run.client_end:
+                latest[int(fd)] = int(connections)
+        holding = {fd: latest.get(fd, "no report") for fd in held if latest.get(fd) != 0}
+        if not holding:
+            break
+        assert time.monotonic() < deadline, (
+            f"{CLOSED_CONNECTIONS_RELEASED_WITHIN_SECONDS} seconds after the clients closed their connections, "
+            f"OpenSSL QUIC listeners still count connections, by fd: {holding}"
+        )
+        time.sleep(0.2)
