@@ -860,7 +860,7 @@ QUICPacketHandlerIn::forget_connection(QUICNetVConnection *conn)
   // filed, so the lookup above finds it. Should it ever miss, search the whole map rather than leave it pointing at a
   // freed connection, and say so, since a misfiled connection is woken only by the sweep.
   ip_port_text_buffer peer_text;
-  Warning("OpenSSL QUIC connection %" PRId64 " from %s is not filed under its peer address", conn->id,
+  Warning("OpenSSL QUIC connection %u from %s is not filed under its peer address", conn->id,
           ats_ip_nptop(&peer.sa, peer_text, sizeof(peer_text)));
   ink_assert(!"closed OpenSSL QUIC connection is not filed under its peer address");
   for (auto i = this->_connections.begin(); i != this->_connections.end(); ++i) {
