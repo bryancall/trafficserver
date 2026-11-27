@@ -51,10 +51,11 @@ def configure_server(services: ServiceFactory) -> VerifierServer:
     )
 
 
-def configure_ats(ats_factory: ATSFactory, *, _server: VerifierServer) -> ATS:
+def configure_ats(ats_factory: ATSFactory, records: dict[str, int], *, _server: VerifierServer) -> ATS:
     """Configure HTTP/3 in front of the origin.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
+    :param records: Records to set on top of the defaults.
     :param _server: Test-local server configured by the test.
     """
 
@@ -69,7 +70,7 @@ def configure_ats(ats_factory: ATSFactory, *, _server: VerifierServer) -> ATS:
             "    ssl_key_name: server.key",
         )
     )
-    ats.records.update({"proxy.config.quic.server.stateless_retry_enabled": 0})
+    ats.records.update({"proxy.config.quic.server.stateless_retry_enabled": 0, **records})
     ats.remap_config.add_line(f"map / http://127.0.0.1:{_server.http_port}")
     return ats
 
@@ -98,17 +99,22 @@ def configure_client(services: ServiceFactory, *, _ats: ATS) -> ProcessService:
     )
 
 
-def test_h3_sequential_requests_are_answered_at_once(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+@pytest.mark.parametrize("wake_idle_connections", [0, 1], ids=["datagram-wakes", "woken-connections"])
+def test_h3_sequential_requests_are_answered_at_once(
+    ats_factory: ATSFactory, services: ServiceFactory, wake_idle_connections: int
+) -> None:
     """GETs sent one after another on one HTTP/3 connection are each answered without waiting for a sweep.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
+    :param wake_idle_connections: proxy.config.quic.server.wake_idle_connections, which runs every connection every
+        2 ms in place of the wake-ups for its datagrams.
     """
     if not (ats_factory.has_feature("TS_USE_QUIC") and ats_factory.has_feature("TS_HAS_OPENSSL_QUIC")):
         pytest.skip("ATS was built without the OpenSSL QUIC backend")
 
     _server = configure_server(services)
-    _ats = configure_ats(ats_factory, _server=_server)
+    _ats = configure_ats(ats_factory, {"proxy.config.quic.server.wake_idle_connections": wake_idle_connections}, _server=_server)
     _client = configure_client(services, _ats=_ats)
 
     _server.start()
