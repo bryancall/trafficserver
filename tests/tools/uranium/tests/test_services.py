@@ -349,6 +349,8 @@ def test_ats_reports_its_exit_status(tmp_path: Path) -> None:
     process.return_code = 1
     assert ats.return_code == 1
 
+    # Running again, so that close() stops the fake as it would a live process instead of failing on an exit it did
+    # not expect.
     process.return_code = None
     ats.close()
     assert ats.return_code == 0
