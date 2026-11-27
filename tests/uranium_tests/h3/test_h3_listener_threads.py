@@ -15,6 +15,7 @@
 #  limitations under the License.
 
 import re
+import signal
 import socket
 import sys
 from pathlib import Path
@@ -43,8 +44,16 @@ LISTENER_FAILED_RE = r"failed to .*OpenSSL QUIC"
 DESTROYED_RE = r"\(quic_net\) \[[^]]*\] Destroy connection$"
 # One LeakSanitizer report: its header line and the stack frames under it.
 LEAK_REPORT_RE = r"^(?:Direct|Indirect) leak of [^\n]*\n(?:[ \t]+#\d+[^\n]*\n)*"
+# The function of a symbolized stack frame.
+FRAME_FUNCTION_RE = r"#\d+ 0x[0-9a-f]+ in (\S+)"
 # A frame of the HTTP/3 application, which allocates for itself after the connection hands it the streams.
-APPLICATION_FRAME_RE = r"(?:Http3|Http09|HQ|QUICApplication)"
+APPLICATION_FRAME_RE = r"(?:Http3\w*|Http09\w*|HQ\w*|QUICApplication)::"
+# A frame of the QUIC connection, or of the packet handler that accepts the connection's SSL object for it.
+CONNECTION_FRAME_RE = r"(?:QUICNetVConnection|QUICPacketHandler\w*)::"
+# traffic_server exits 0 after SIGTERM, or 1 when AddressSanitizer reports a leak as it exits.
+EXIT_STATUSES = [0, 1]
+# How long traffic_server gets to exit after SIGTERM. One that is killed instead writes no LeakSanitizer report.
+EXIT_TIMEOUT_SECONDS = 60
 
 
 def configure_origin(services: ServiceFactory) -> OriginServer:
@@ -70,7 +79,7 @@ def configure_ats(ats_factory: ATSFactory, name: str, records: dict[str, int], *
     :param _origin: Test-local origin configured by the test.
     """
 
-    ats = ats_factory.create(name, enable_tls=True, enable_quic=True, enable_cache=False)
+    ats = ats_factory.create(name, enable_tls=True, enable_quic=True, enable_cache=False, return_code=EXIT_STATUSES)
     ats.set_startup_timeout(60)
     ats.add_default_ssl_files()
     ats.ssl_multicert_config.add_lines(
@@ -174,39 +183,26 @@ def accepting_threads(connections: int, *, _ats: ATS) -> set[str]:
     return threads
 
 
-def leak_sanitizer_active(_ats: ATS) -> bool:
-    """Return whether traffic_server reports leaks when it exits.
-
-    LeakSanitizer runs in an AddressSanitizer build on Linux unless the environment turns leak detection off.
-
-    :param _ats: Traffic Server instance, started, so that its environment is known.
-    """
-
-    if not sys.platform.startswith("linux"):
-        return False
-    options = ":".join(_ats.environment.get(name, "") for name in ("ASAN_OPTIONS", "LSAN_OPTIONS"))
-    if re.search(r"(?:^|:)detect_leaks=(?:0|false)(?::|$)", options):
-        return False
-    libraries = _ats.run_shell('ldd "$(command -v traffic_server)"')
-    assert libraries.returncode == 0, libraries.stdout + libraries.stderr
-    return bool(re.search(r"\blib(?:asan|lsan)\.so", libraries.stdout))
-
-
 def connection_leaks(traffic_out: str) -> list[str]:
     """Return the LeakSanitizer reports for memory that a QUIC connection allocated for itself.
 
-    Such a report reaches a QUICNetVConnection frame before any frame of the HTTP/3 application, whose own allocations
-    are a separate matter.
+    Such a report reaches a frame of the connection or its packet handler before any frame of the HTTP/3 application,
+    whose own allocations are a separate matter. A report with no symbolized frame cannot be told apart, so it is
+    returned too.
 
     :param traffic_out: The text of traffic.out after Traffic Server exited.
     """
 
     leaks = []
     for report in re.findall(LEAK_REPORT_RE, traffic_out, re.MULTILINE):
-        for function in re.findall(r"#\d+ 0x[0-9a-f]+ in (\S+)", report):
+        functions = re.findall(FRAME_FUNCTION_RE, report)
+        if not functions:
+            leaks.append(report)
+            continue
+        for function in functions:
             if re.match(APPLICATION_FRAME_RE, function):
                 break
-            if function.startswith("QUICNetVConnection::"):
+            if re.match(CONNECTION_FRAME_RE, function):
                 leaks.append(report)
                 break
     return leaks
@@ -233,14 +229,15 @@ def test_h3_connections_spread_over_net_threads(ats_factory: ATSFactory, service
     assert accepting_threads(2 * CONNECTIONS, _ats=_ats) == ALL_NET_THREADS
     assert _ats.is_running
 
-    # Sanitizer reports reach traffic.out as traffic_server exits.
-    check_leaks = leak_sanitizer_active(_ats)
-    _ats.stop()
+    # LeakSanitizer reports reach traffic.out as traffic_server exits, so it has to exit on SIGTERM: a stop that
+    # escalates to SIGKILL leaves no report to read. A build without LeakSanitizer, or one run with detect_leaks=0,
+    # writes none, and the check below finds nothing.
+    _ats.send_signal(signal.SIGTERM)
+    _ats.wait(timeout=EXIT_TIMEOUT_SECONDS)
     traffic_out = _ats.traffic_out.read_text(errors="replace")
     assert "ERROR: AddressSanitizer" not in traffic_out
-    if check_leaks:
-        leaks = connection_leaks(traffic_out)
-        assert not leaks, "\n".join(leaks)
+    leaks = connection_leaks(traffic_out)
+    assert not leaks, "\n".join(leaks)
 
 
 def test_h3_single_listener_uses_one_thread(ats_factory: ATSFactory, services: ServiceFactory) -> None:
