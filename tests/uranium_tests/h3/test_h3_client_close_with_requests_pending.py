@@ -44,10 +44,11 @@ IDLE_TIMEOUT_MS = 8000
 # Client connections in the get-retried case. Each passes the idle timeout, so each must warn on its own: a warning
 # throttled per call site would show only the first of them.
 DROP_CONNECTIONS = 2
-# How long ATS gets to write the diags.log lines that follow the debug line wait_for_kept_connections_freed() sees.
+# How long the warnings and the note get to reach diags.log once wait_for_kept_connections_freed() has seen the free.
+# The note is logged in the statement after that debug line, the warnings earlier, at the idle timeout.
 DIAGS_TIMEOUT_SECONDS = 10
 WARNING_RE = (
-    r"QUIC connection \[[^\]]*\] closed \d+ ms ago and is still kept for (\d+) unfinished transactions, the first on "
+    r"QUIC connection \[([^\]]*)\] closed \d+ ms ago and is still kept for (\d+) unfinished transactions, the first on "
     r"stream (\d+), past (\d+) ms \(the configured proxy\.config\.quic\.no_activity_timeout_in, or 30000 ms when that "
     r"is 0\)"
 )
@@ -105,8 +106,8 @@ def configure_ats(ats_factory: ATSFactory, origin_port: int) -> ATS:
     return ats
 
 
-def wait_for_kept_connections_freed(ats: ATS, connections: int, min_hold_ms: int) -> None:
-    """Make sure ATS kept each closed connection for at least min_hold_ms, then freed it.
+def wait_for_kept_connections_freed(ats: ATS, connections: int, min_hold_ms: int) -> set[str]:
+    """Make sure ATS kept each closed connection for at least min_hold_ms, then freed it, and return their ids.
 
     :param ats: The Traffic Server whose debug log records the connections' lifetimes.
     :param connections: How many closed connections ATS must keep.
@@ -121,7 +122,7 @@ def wait_for_kept_connections_freed(ats: ATS, connections: int, min_hold_ms: int
         if len(kept) >= connections and all(cid in freed for cid in kept):
             for cid in kept:
                 assert int(freed[cid]) >= min_hold_ms, f"ATS freed the kept connection [{cid}] after {freed[cid]} ms"
-            return
+            return set(kept)
         assert time.monotonic() < deadline, (
             f"ATS never freed the closed connections it kept: {kept}, freed: {freed}"
             if len(kept) >= connections
@@ -303,18 +304,21 @@ def test_h3_client_close_with_requests_pending(
         # the origin must have answered each of them after the client left.
         assert held_lines(_origin, "request complete") == STREAMS, _origin.output
         assert held_lines(_origin, "responded") == STREAMS, _origin.output
-    wait_for_kept_connections_freed(_ats, connections, MIN_HOLD_MS)
+    kept = wait_for_kept_connections_freed(_ats, connections, MIN_HOLD_MS)
     # A hold past the idle timeout must say so once for each connection, not on every retry, and a shorter one not at
     # all. The warning names what holds the connection, and a note says how long a hold that warned lasted.
     if origin_mode == "drop":
         # At the warning, IDLE_TIMEOUT_MS into the hold, every held request is still on one of its origin attempts.
         warnings = wait_for_diags(_ats, WARNING_RE, connections)
         assert len(warnings) == connections, warnings
-        for warning in warnings:
-            held, first_stream, warn_after_ms = (int(v) for v in warning)
+        # One warning per kept connection: two lines from one connection must not pass for one from each.
+        assert {cid for cid, *_ in warnings} == kept, (warnings, kept)
+        for _cid, *values in warnings:
+            held, first_stream, warn_after_ms = (int(v) for v in values)
             assert held == STREAMS, warnings
-            # The held requests are on client-initiated bidirectional streams.
-            assert first_stream % 4 == 0 and first_stream < 4 * STREAMS, warnings
+            # The session lists its transactions in the order their streams opened, and every one is held, so the
+            # first is on the client's first bidirectional stream.
+            assert first_stream == 0, warnings
             assert warn_after_ms == IDLE_TIMEOUT_MS, warnings
         # The note is throttled per call site, so connections freed together may log fewer notes than warnings.
         notes = wait_for_diags(_ats, NOTE_RE, 1)
