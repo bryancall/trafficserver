@@ -56,6 +56,7 @@ if(BUILD_TESTING)
     test/test_Http3Frame.cc
     test/test_Http3FrameDispatcher.cc
     test/test_Http3StreamDataVIOAdaptor.cc
+    test/test_QUICApplicationMap.cc
     Http3ProtocolEnforcer.cc
     Http3FrameDispatcher.cc
     Http3DebugNames.cc
