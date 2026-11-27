@@ -36,7 +36,10 @@ REQUESTS = 150
 # each request waiting for the next sweep, and since each request follows an answer a sweep
 # sent, that wait is nearly the whole interval. One that wakes the connection for its datagram
 # answers in the time the request takes, a few milliseconds even on a debug or ASAN build.
-MEDIAN_REQUEST_MAX_MS = 25
+# The listener wakes the connection from a timed event, and an event thread that leaves what
+# a timed event scheduled to wait out its 10 ms retry sleep adds about 20 ms to each request,
+# so the bound sits between the two.
+MEDIAN_REQUEST_MAX_MS = 12
 
 # A POST whose body arrives in two halves this far apart: the first half arrives with the
 # request's new stream, and the second on a stream the connection already reads, which has
