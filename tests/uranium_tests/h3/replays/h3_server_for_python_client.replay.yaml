@@ -295,3 +295,21 @@ sessions:
 
     server-response:
       <<: *generated_100_response
+
+- transactions:
+  - client-request:
+      <<: *request_base
+      method: GET
+      url: /py-get-delayed
+      headers:
+        fields:
+        - [ X-H3-Python-Client, aioquic ]
+        - [ X-H3-Reused-Header, stable-python-qpack-value ]
+        - [ uuid, py-get-delayed ]
+        - [ X-H3-Test-Case, py-get-delayed ]
+
+    server-response:
+      # Longer than the idle period of test_h3_idle_connections, so that the request is still
+      # waiting for its origin when the period ends.
+      delay: 4s
+      <<: *generated_100_response

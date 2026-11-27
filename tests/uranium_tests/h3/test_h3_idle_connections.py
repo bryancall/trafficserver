@@ -131,11 +131,11 @@ def configure_ats(ats_factory: ATSFactory, records: dict[str, int | str], *, _se
     return ats
 
 
-def configure_client(services: ServiceFactory, finish_post_before_idle: bool, *, _ats: ATS) -> ProcessService:
+def configure_client(services: ServiceFactory, hold: str, *, _ats: ATS) -> ProcessService:
     """Create the aioquic client that holds the connections idle.
 
     :param services: Factory owning support services and their cleanup.
-    :param finish_post_before_idle: Whether the client finishes its POSTs before the idle period.
+    :param hold: What each connection leaves open while idle, one of the client's --hold choices.
     :param _ats: Test-local ats configured by the test.
     """
 
@@ -154,7 +154,8 @@ def configure_client(services: ServiceFactory, finish_post_before_idle: bool, *,
             str(CONNECTIONS),
             "--idle-seconds",
             str(IDLE_SECONDS),
-            *(["--finish-post-before-idle"] if finish_post_before_idle else []),
+            "--hold",
+            hold,
         ),
     )
 
@@ -195,22 +196,21 @@ class IdleRun(NamedTuple):
 
 
 def run_idle_connections(
-    ats_factory: ATSFactory, services: ServiceFactory, records: dict[str, int | str], finish_post_before_idle: bool = False
+    ats_factory: ATSFactory, services: ServiceFactory, records: dict[str, int | str], hold: str = "partial-post"
 ) -> IdleRun:
     """Hold the connections idle and count the HTTP/3 application events ATS logged meanwhile.
 
-    Each connection has an open request stream partway through its body, unless the POST is
-    finished before the idle period. After the idle period each request stream and each
-    connection must still answer at once.
+    By default each connection has an open request stream partway through its body. After the
+    idle period each request stream and each connection must still answer at once.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
     :param records: Records to set on top of the defaults.
-    :param finish_post_before_idle: Whether the client finishes its POSTs before the idle period.
+    :param hold: What each connection leaves open while idle, one of the client's --hold choices.
     """
     _server = configure_server(services)
     _ats = configure_ats(ats_factory, records, _server=_server)
-    _client = configure_client(services, finish_post_before_idle, _ats=_ats)
+    _client = configure_client(services, hold, _ats=_ats)
 
     _server.start()
     _ats.start()
@@ -219,7 +219,8 @@ def run_idle_connections(
     assert result.returncode == 0, result.output
     assert f"completed the idle checks on {CONNECTIONS} HTTP/3 connections" in result.stdout
 
-    for what in (f"POST finished {'before' if finish_post_before_idle else 'after'} idle", "GET after idle"):
+    answers = {"partial-post": ["POST finished after idle"], "finished-post": ["POST finished before idle"]}.get(hold, [])
+    for what in [*answers, "GET after idle"]:
         answer_ms = reported_value(rf"slowest {what}: ([0-9]+) ms", result.stdout)
         assert answer_ms <= ANSWER_AFTER_IDLE_MAX_MS, f"the slowest {what} took {answer_ms:.0f} ms"
 
@@ -242,16 +243,22 @@ def run_idle_connections(
     )
 
 
-def test_h3_idle_connections_are_not_woken(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+# Each request a connection holds open while idle leaves a stream OpenSSL would go on
+# reporting at every poll if ATS asked about it: a partial POST's stream has more to read, a
+# stopped GET's stream has a response queued that it can never send, and a delayed GET's
+# stream has its FIN read. A connection that asks anyway is woken by every sweep.
+@pytest.mark.parametrize("hold", ["partial-post", "stopped-get", "delayed-get"])
+def test_h3_idle_connections_are_not_woken(ats_factory: ATSFactory, services: ServiceFactory, hold: str) -> None:
     """While its clients are silent, ATS delivers almost no events to their HTTP/3 connections.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
+    :param hold: What each connection leaves open while idle, one of the client's --hold choices.
     """
     if not (ats_factory.has_feature("TS_USE_QUIC") and ats_factory.has_feature("TS_HAS_OPENSSL_QUIC")):
         pytest.skip("ATS was built without the OpenSSL QUIC backend")
 
-    run = run_idle_connections(ats_factory, services, {})
+    run = run_idle_connections(ats_factory, services, {}, hold)
     idle_events, seconds = run.idle_events, run.idle_end - run.idle_start
     allowed = IDLE_EVENTS_ALLOWED_PER_CONNECTION * CONNECTIONS
     assert idle_events <= allowed, (
@@ -292,9 +299,7 @@ def test_h3_idle_connections_outlast_the_transaction_inactivity_timeout(ats_fact
         pytest.skip("ATS was built without QUIC")
 
     # The POSTs finish first, so that what stays open is a quiet connection and not a stalled request.
-    run_idle_connections(
-        ats_factory, services, {"proxy.config.http.transaction_no_activity_timeout_in": 1}, finish_post_before_idle=True
-    )
+    run_idle_connections(ats_factory, services, {"proxy.config.http.transaction_no_activity_timeout_in": 1}, hold="finished-post")
 
 
 def test_h3_idle_listener_does_not_tick(ats_factory: ATSFactory, services: ServiceFactory) -> None:
