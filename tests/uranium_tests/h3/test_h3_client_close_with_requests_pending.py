@@ -117,12 +117,13 @@ def wait_for_kept_connections_freed(ats: ATS, connections: int, min_hold_ms: int
     deadline = time.monotonic() + FREE_TIMEOUT_SECONDS
     while True:
         log = ats.traffic_out.read_text(errors="replace")
-        kept = re.findall(r"\[([^\]]*)\] Keep the closed connection", log)
+        # A set, so that two lines from one connection cannot pass for two kept connections.
+        kept = set(re.findall(r"\[([^\]]*)\] Keep the closed connection", log))
         freed = dict(re.findall(r"\[([^\]]*)\] Free the kept connection after (\d+) ms", log))
         if len(kept) >= connections and all(cid in freed for cid in kept):
             for cid in kept:
                 assert int(freed[cid]) >= min_hold_ms, f"ATS freed the kept connection [{cid}] after {freed[cid]} ms"
-            return set(kept)
+            return kept
         assert time.monotonic() < deadline, (
             f"ATS never freed the closed connections it kept: {kept}, freed: {freed}"
             if len(kept) >= connections
@@ -316,8 +317,9 @@ def test_h3_client_close_with_requests_pending(
         for _cid, *values in warnings:
             held, first_stream, warn_after_ms = (int(v) for v in values)
             assert held == STREAMS, warnings
-            # The session lists its transactions in the order their streams opened, and every one is held, so the
-            # first is on the client's first bidirectional stream.
+            # The session lists its transactions in the order ATS first read their streams. That is stream order
+            # here, because the client sends each request on its own stream in the order it opens them, and every
+            # one is held, so the first is on the client's first bidirectional stream.
             assert first_stream == 0, warnings
             assert warn_after_ms == IDLE_TIMEOUT_MS, warnings
         # The note is throttled per call site, so connections freed together may log fewer notes than warnings.
