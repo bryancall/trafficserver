@@ -48,8 +48,9 @@ LEAK_REPORT_RE = r"^(?:Direct|Indirect) leak of [^\n]*\n(?:[ \t]+#\d+[^\n]*\n)*"
 FRAME_FUNCTION_RE = r"#\d+ 0x[0-9a-f]+ in (\S+)"
 # A frame of the HTTP/3 application, which allocates for itself after the connection hands it the streams.
 APPLICATION_FRAME_RE = r"(?:Http3\w*|Http09\w*|HQ\w*|QUICApplication)::"
-# A frame of the QUIC connection, or of the packet handler that accepts the connection's SSL object for it.
-CONNECTION_FRAME_RE = r"(?:QUICNetVConnection|QUICPacketHandler\w*)::"
+# A frame of the QUIC connection, or of the accept loop that takes the connection's SSL object from OpenSSL for it. The
+# rest of the packet handler belongs to the listener, whose own leaks are a separate matter.
+CONNECTION_FRAME_RE = r"(?:QUICNetVConnection::|QUICPacketHandlerIn::_service_listener\b)"
 # traffic_server exits 0 after SIGTERM, or 1 when AddressSanitizer reports a leak as it exits.
 EXIT_STATUSES = [0, 1]
 # How long traffic_server gets to exit after SIGTERM. One that is killed instead writes no LeakSanitizer report.
@@ -186,7 +187,7 @@ def accepting_threads(connections: int, *, _ats: ATS) -> set[str]:
 def connection_leaks(traffic_out: str) -> list[str]:
     """Return the LeakSanitizer reports for memory that a QUIC connection allocated for itself.
 
-    Such a report reaches a frame of the connection or its packet handler before any frame of the HTTP/3 application,
+    Such a report reaches a frame of the connection or its accept loop before any frame of the HTTP/3 application,
     whose own allocations are a separate matter. A report with no symbolized frame cannot be told apart, so it is
     returned too.
 
