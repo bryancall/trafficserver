@@ -62,6 +62,9 @@ constexpr size_t OPENSSL_QUIC_MAX_PEERS_PER_PASS = 1024;
 // listener holding its thread for long.
 constexpr int OPENSSL_QUIC_MAX_DATAGRAMS_PER_PASS = 256;
 
+// A failure that persists repeats on every pass, so a listener logs a Warning for each kind at most this often.
+constexpr ink_hrtime OPENSSL_QUIC_FAILURE_WARNING_INTERVAL = HRTIME_SECONDS(60);
+
 DbgCtl dbg_ctl_openssl_quic{"openssl_quic"};
 
 struct PeerCaptureBioState {
@@ -738,8 +741,10 @@ QUICPacketHandlerIn::_listener_wants_tick()
   struct timeval timeout     = {0, 0};
   int            is_infinite = 0;
   if (SSL_get_event_timeout(this->_listener, &timeout, &is_infinite) != 1) {
+    unsigned long const error = ERR_get_error();
     ERR_clear_error();
     ++this->_timeout_failures_since_report;
+    this->_note_failure(this->_timeout_failure_warning, "SSL_get_event_timeout() failed", ERR_error_string(error, nullptr));
     return true;
   }
   if (!is_infinite && timeout.tv_sec == 0 && timeout.tv_usec == 0) {
@@ -747,8 +752,33 @@ QUICPacketHandlerIn::_listener_wants_tick()
   }
 
   struct pollfd readable = {this->server.sock.get_fd(), POLLIN, 0};
+  int const     ready    = ::poll(&readable, 1, 0);
+  if (ready < 0) {
+    int const error = errno;
+    Dbg(dbg_ctl_openssl_quic, "poll() on listener fd %d failed: %s", this->server.sock.get_fd(), strerror(error));
+    ++this->_socket_poll_failures_since_report;
+    this->_note_failure(this->_socket_poll_failure_warning, "poll() on the socket failed", strerror(error));
+  }
   // A poll() failure, or an error condition on the socket, ticks, so that OpenSSL meets the error itself.
-  return ::poll(&readable, 1, 0) != 0;
+  return ready != 0;
+}
+
+void
+QUICPacketHandlerIn::_note_failure(FailureWarning &warning, char const *what, char const *detail)
+{
+  // Each of these failures sends the listener back to ticking OpenSSL, or to scheduling a connection, on every pass.
+  // The debug report counts them, but a listener can go on failing for as long as it runs, so the first failure of
+  // each kind logs a Warning, and later ones at most one per interval, with how many there were since the last.
+  ++warning.count;
+  ink_hrtime const now = ink_get_hrtime();
+  if (warning.warned_at != 0 && now - warning.warned_at < OPENSSL_QUIC_FAILURE_WARNING_INTERVAL) {
+    return;
+  }
+  Warning("OpenSSL QUIC listener on fd %d: %s (%s), %" PRIu64 " time(s) since the last such warning; the listener does "
+          "more work on every pass while this lasts",
+          this->server.sock.get_fd(), what, detail, warning.count);
+  warning.warned_at = now;
+  warning.count     = 0;
 }
 
 void
@@ -806,6 +836,8 @@ QUICPacketHandlerIn::_wake_connections()
   auto wake = [this](QUICNetVConnection *vc) {
     if (!vc->wake_if_openssl_events_pending()) {
       ++this->_poll_failures_since_report;
+      this->_note_failure(this->_connection_poll_failure_warning, "SSL_poll() on a connection failed",
+                          "see the quic_net debug tag");
     }
   };
 
@@ -839,18 +871,20 @@ QUICPacketHandlerIn::_wake_connections()
   } else if (now - this->_last_tick_report >= OPENSSL_QUIC_SWEEP_INTERVAL) {
     Dbg(dbg_ctl_openssl_quic,
         "listener on fd %d ticked %u times, %u of them reading no datagram, in %" PRId64 " ms with %zu connections; "
-        "checked every connection %u times, stopped %u passes at the datagram cap, failed %u event timeout reads "
-        "and %u connection polls",
+        "checked every connection %u times, stopped %u passes at the datagram cap, failed %u event timeout reads, "
+        "%u socket polls and %u connection polls",
         this->server.sock.get_fd(), this->_ticks_since_report, this->_empty_ticks_since_report,
         ink_hrtime_to_msec(now - this->_last_tick_report), this->_connections.size(), this->_full_checks_since_report,
-        this->_capped_passes_since_report, this->_timeout_failures_since_report, this->_poll_failures_since_report);
-    this->_last_tick_report              = now;
-    this->_ticks_since_report            = 0;
-    this->_empty_ticks_since_report      = 0;
-    this->_full_checks_since_report      = 0;
-    this->_capped_passes_since_report    = 0;
-    this->_timeout_failures_since_report = 0;
-    this->_poll_failures_since_report    = 0;
+        this->_capped_passes_since_report, this->_timeout_failures_since_report, this->_socket_poll_failures_since_report,
+        this->_poll_failures_since_report);
+    this->_last_tick_report                  = now;
+    this->_ticks_since_report                = 0;
+    this->_empty_ticks_since_report          = 0;
+    this->_full_checks_since_report          = 0;
+    this->_capped_passes_since_report        = 0;
+    this->_timeout_failures_since_report     = 0;
+    this->_socket_poll_failures_since_report = 0;
+    this->_poll_failures_since_report        = 0;
   }
 }
 

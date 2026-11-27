@@ -145,15 +145,26 @@ private:
   ink_hrtime _next_sweep = 0;
   /// When the listener last reported its ticks under the openssl_quic debug tag, about every sweep interval, and what
   /// it counted since: ticks of OpenSSL, ticks that read no datagram, passes that checked every connection, passes
-  /// that stopped at the datagram cap, failed SSL_get_event_timeout() calls and failed connection polls. Away from a
-  /// burst of datagrams, a listener checks every connection about once a report, on its sweep, and nothing fails.
-  ink_hrtime _last_tick_report              = 0;
-  uint32_t   _ticks_since_report            = 0;
-  uint32_t   _empty_ticks_since_report      = 0;
-  uint32_t   _full_checks_since_report      = 0;
-  uint32_t   _capped_passes_since_report    = 0;
-  uint32_t   _timeout_failures_since_report = 0;
-  uint32_t   _poll_failures_since_report    = 0;
+  /// that stopped at the datagram cap, failed SSL_get_event_timeout() calls, failed polls of the socket and failed
+  /// connection polls. Away from a burst of datagrams, a listener checks every connection about once a report, on its
+  /// sweep, and nothing fails.
+  ink_hrtime _last_tick_report                  = 0;
+  uint32_t   _ticks_since_report                = 0;
+  uint32_t   _empty_ticks_since_report          = 0;
+  uint32_t   _full_checks_since_report          = 0;
+  uint32_t   _capped_passes_since_report        = 0;
+  uint32_t   _timeout_failures_since_report     = 0;
+  uint32_t   _socket_poll_failures_since_report = 0;
+  uint32_t   _poll_failures_since_report        = 0;
+
+  /// For one kind of failure: how many there were since its last Warning, and when that was logged, or 0 for never.
+  struct FailureWarning {
+    uint64_t   count     = 0;
+    ink_hrtime warned_at = 0;
+  };
+  FailureWarning _timeout_failure_warning;
+  FailureWarning _socket_poll_failure_warning;
+  FailureWarning _connection_poll_failure_warning;
 #elif TS_HAS_QUICHE
   QUICConnectionTable &_ctable;
   quiche_config       &_quiche_config;
@@ -179,6 +190,9 @@ private:
   void _schedule_event();
   /// Schedules each connection that OpenSSL has something for, after the listener has been serviced.
   void _wake_connections();
+  /// Counts a failure of one kind, @a what, and logs a Warning with @a detail unless one for that kind went out within
+  /// the warning interval.
+  void _note_failure(FailureWarning &warning, char const *what, char const *detail);
 #endif
 };
 

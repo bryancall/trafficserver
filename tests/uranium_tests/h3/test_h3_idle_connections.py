@@ -84,7 +84,7 @@ APP_EVENT_RE = re.compile(r"^\[(\w{3} +\d+ \d\d:\d\d:\d\d\.\d{3})\] .*\(v_http3\
 LISTENER_TICKS_RE = re.compile(
     r"^\[(\w{3} +\d+ \d\d:\d\d:\d\d\.\d{3})\] .*\(openssl_quic\) listener on fd (\d+) ticked (\d+) times, "
     r"(\d+) of them reading no datagram, in (\d+) ms with (\d+) connections; checked every connection (\d+) times, "
-    r"stopped (\d+) passes at the datagram cap, failed (\d+) event timeout reads and (\d+) connection polls",
+    r"stopped (\d+) passes at the datagram cap, failed (\d+) event timeout reads, (\d+) socket polls and (\d+) connection polls",
     re.MULTILINE,
 )
 
@@ -343,7 +343,8 @@ def test_h3_idle_listener_does_not_tick(ats_factory: ATSFactory, services: Servi
     counted = {
         "passes stopped at the datagram cap": sum(report[5] for report in idle),
         "failed event timeout reads": sum(report[6] for report in idle),
-        "failed connection polls": sum(report[7] for report in idle),
+        "failed socket polls": sum(report[7] for report in idle),
+        "failed connection polls": sum(report[8] for report in idle),
     }
     assert not any(counted.values()), f"in {len(idle)} reports while the clients were silent, the listeners counted {counted}"
 
