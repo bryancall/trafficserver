@@ -293,7 +293,7 @@ private:
   bool     _openssl_connection_closed() const;
 
   Event     *_free_retry_event      = nullptr;
-  ink_hrtime _free_deferred_at      = 0;
+  ink_hrtime _free_deferred_at      = 0; ///< When the closed connection was first kept, or 0 when it is not kept.
   ink_hrtime _free_deferred_warn_at = 0; ///< When a kept connection warns, or 0 when it is not kept or has warned.
 #endif
 

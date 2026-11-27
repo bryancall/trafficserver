@@ -60,7 +60,8 @@ QUICApplicationMap::held_transactions(QUICStreamId &first_stream_id) const
 {
   size_t held = 0;
   auto   add  = [&](QUICApplication const *app) {
-    QUICStreamId first = 0;
+    // No stream has this id, so an application that holds a transaction but names no stream cannot pass for stream 0.
+    QUICStreamId first = UINT64_MAX;
     size_t const n     = app->held_transactions(first);
     if (held == 0 && n > 0) {
       first_stream_id = first;

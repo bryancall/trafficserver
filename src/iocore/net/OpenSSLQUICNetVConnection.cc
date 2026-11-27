@@ -256,7 +256,8 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
       // below; an HttpSM that never finishes leaves only this warning. It is logged once per kept connection and not
       // throttled per call site, because a throttle would hide a connection whose HttpSM is stuck behind another
       // connection's warning for the whole throttling interval.
-      QUICStreamId first_stream_id = 0;
+      // No stream has this id, so a first stream that is never filled in cannot pass for stream 0.
+      QUICStreamId first_stream_id = UINT64_MAX;
       size_t const held            = this->_application_map->held_transactions(first_stream_id);
       Warning("QUIC connection [%s] closed %" PRId64 " ms ago and is still kept for %zu unfinished transactions, the first on "
               "stream %" PRIu64 ", past %" PRId64 " ms (the configured proxy.config.quic.no_activity_timeout_in, or %" PRIu32

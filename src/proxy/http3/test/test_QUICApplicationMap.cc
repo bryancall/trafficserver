@@ -60,8 +60,8 @@ private:
   QUICStreamId _first_stream_id;
 };
 
-// A stream id no test uses, to show whether held_transactions() set its output.
-constexpr QUICStreamId UNSET = 999;
+// No stream has this id. The callers start the output with it, and it shows whether held_transactions() set it.
+constexpr QUICStreamId UNSET = UINT64_MAX;
 } // namespace
 
 TEST_CASE("QUICApplicationMap counts held transactions over every application", "[quic]")
