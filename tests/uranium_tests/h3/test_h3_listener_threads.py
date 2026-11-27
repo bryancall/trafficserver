@@ -60,6 +60,10 @@ SYMBOLIZER_HINT = (
 )
 # traffic_server exits 0 after SIGTERM, or 1 when AddressSanitizer reports a leak as it exits.
 EXIT_STATUSES = [0, 1]
+# The line LeakSanitizer ends its reports with, which explains an exit status of 1.
+LEAK_SUMMARY_RE = r"^SUMMARY: AddressSanitizer: \d+ byte\(s\) leaked in \d+ allocation\(s\)\.$"
+# LeakSanitizer could not check for leaks, for example because it could not ptrace the process's threads.
+LEAK_CHECK_FAILED = "LeakSanitizer has encountered a fatal error"
 # How long traffic_server gets to exit after SIGTERM. One that is killed instead writes no LeakSanitizer report.
 EXIT_TIMEOUT_SECONDS = 60
 
@@ -247,6 +251,10 @@ def test_h3_connections_spread_over_net_threads(ats_factory: ATSFactory, service
     _ats.send_signal(signal.SIGTERM)
     _ats.wait(timeout=EXIT_TIMEOUT_SECONDS)
     traffic_out = _ats.traffic_out.read_text(errors="replace")
+    assert LEAK_CHECK_FAILED not in traffic_out, "\n".join(line for line in traffic_out.splitlines() if "Sanitizer" in line)
+    # Only a leak report explains an exit status of 1.
+    if _ats.return_code == 1:
+        assert re.search(LEAK_SUMMARY_RE, traffic_out, re.MULTILINE), "traffic_server exited with 1 without a leak summary"
     assert "ERROR: AddressSanitizer" not in traffic_out
     leaks = connection_leaks(traffic_out)
     assert not leaks, "\n".join(leaks)

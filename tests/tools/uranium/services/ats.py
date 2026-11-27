@@ -321,6 +321,12 @@ class ATS:
         return self._process is not None and self._process.return_code is None
 
     @property
+    def return_code(self) -> int | None:
+        """Return Traffic Server's exit status, or None before it starts and while it runs."""
+
+        return None if self._process is None else self._process.return_code
+
+    @property
     def process_output(self) -> str:
         """Return stdout and stderr captured outside ATS's bound traffic.out."""
 

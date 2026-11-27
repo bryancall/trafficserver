@@ -337,6 +337,23 @@ def test_ats_owns_process_lifecycle(tmp_path: Path) -> None:
     assert process.was_stopped
 
 
+def test_ats_reports_its_exit_status(tmp_path: Path) -> None:
+    """Report no exit status before Traffic Server starts or while it runs, and the status it exited with after."""
+
+    ats = ATS(make_context(tmp_path))
+    process = attach_process(ats)
+    assert ats.return_code is None
+
+    ats.start()
+    assert ats.return_code is None
+    process.return_code = 1
+    assert ats.return_code == 1
+
+    process.return_code = None
+    ats.close()
+    assert ats.return_code == 0
+
+
 def make_uds_ats(tmp_path: Path, **process_options: Any) -> ATS:
     """Create an ATS in the curl UDS mode, so start() adds a Unix socket listener."""
 
