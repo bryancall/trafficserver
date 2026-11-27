@@ -110,13 +110,8 @@ public:
    */
   bool wake_if_openssl_events_pending();
 
-  /// Records the peer address the listener filed this connection under, which it finds the connection by when the
-  /// connection is freed.
-  void
-  set_listener_key(IpEndpoint const &key)
-  {
-    this->_listener_key = key;
-  }
+  /// The peer address the listener filed this connection under, which it finds the connection by when the connection
+  /// is freed.
   IpEndpoint const &
   listener_key() const
   {
@@ -334,6 +329,14 @@ private:
   /// Kept between polls so that polling a quiet connection does not allocate.
   std::vector<SSL_POLL_ITEM> _openssl_poll_items;
 
+  // Only the listener sets the key, once, as it files the connection: a key changed after that would no longer find
+  // the connection's entry when the connection is freed.
+  friend class QUICPacketHandlerIn;
+  void
+  _set_listener_key(IpEndpoint const &key)
+  {
+    this->_listener_key = key;
+  }
   IpEndpoint _listener_key;
 #endif
 

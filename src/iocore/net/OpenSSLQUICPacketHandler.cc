@@ -782,7 +782,7 @@ QUICPacketHandlerIn::_accept_connections()
     vc->set_context(NET_VCONNECTION_IN);
     vc->options.ip_proto  = NetVCOptions::USE_UDP;
     vc->options.ip_family = this->server.accept_addr.sa.sa_family;
-    vc->set_listener_key(remote_addr);
+    vc->_set_listener_key(remote_addr);
     this->_connections.emplace(remote_addr, vc);
     this_ethread()->schedule_imm(vc, EVENT_NONE, nullptr);
   }
@@ -870,7 +870,9 @@ QUICPacketHandlerIn::forget_connection(QUICNetVConnection *conn)
       return;
     }
   }
-  ink_assert(!"closed OpenSSL QUIC connection is not filed under its listener key");
+  // A miss would leave an entry on the map for a connection that is gone, which every later sweep would go on checking.
+  // Stopping here, in every build, names the cause where it happens rather than wherever that first shows.
+  ink_release_assert(!"closed OpenSSL QUIC connection is not filed under its listener key");
 }
 
 void
