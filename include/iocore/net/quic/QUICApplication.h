@@ -42,20 +42,12 @@ public:
   virtual void on_stream_open(QUICStream &stream)  = 0;
   virtual void on_stream_close(QUICStream &stream) = 0;
 
-  /** Whether the application still needs the connection although the connection has closed.
+  /** How many transactions an HttpSM still holds, so that the connection is still needed although it has closed.
    *
-   *  The OpenSSL QUIC connection defers its free while this is true, because an HTTP/3 transaction can outlive its
-   *  client while its HttpSM still works for it: waiting on the origin for a response, sending the origin a request
+   *  The OpenSSL QUIC connection defers its free while this is above zero, because an HTTP/3 transaction can outlive
+   *  its client while its HttpSM still works for it: waiting on the origin for a response, sending the origin a request
    *  body, trying the origin again, or filling the cache. The HttpSM uses the client connection until it is done. The
    *  quiche connection does not check this.
-   */
-  virtual bool
-  is_in_use() const
-  {
-    return false;
-  }
-
-  /** How many transactions an HttpSM still holds, for a log line about a closed connection kept for them.
    *
    *  @param[out] first_stream_id Set to the stream of the first held transaction, if there is one.
    */

@@ -53,7 +53,6 @@ public:
   void on_stream_open(QUICStream &stream) override;
   void on_stream_close(QUICStream &stream) override;
 
-  bool   is_in_use() const override;
   size_t held_transactions(QUICStreamId &first_stream_id) const override;
 
   virtual void start();

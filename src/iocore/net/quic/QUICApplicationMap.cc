@@ -46,18 +46,13 @@ QUICApplicationMap::set_default(QUICApplication *app)
   this->_default_app = app;
 }
 
+// Derived from held_transactions(), so that the free of a closed connection and the warning about one that is kept
+// cannot disagree on what holds it.
 bool
 QUICApplicationMap::is_in_use() const
 {
-  if (this->_default_app != nullptr && this->_default_app->is_in_use()) {
-    return true;
-  }
-  for (auto const &[id, app] : this->_map) {
-    if (app->is_in_use()) {
-      return true;
-    }
-  }
-  return false;
+  QUICStreamId first_stream_id = 0;
+  return this->held_transactions(first_stream_id) > 0;
 }
 
 size_t

@@ -62,17 +62,6 @@ HQSession::remove_transaction(HQTransaction *trans)
   return;
 }
 
-bool
-HQSession::is_held_by_sm() const
-{
-  for (HQTransaction const *t = this->_transaction_list.head; t != nullptr; t = static_cast<HQTransaction *>(t->link.next)) {
-    if (t->is_held_by_sm()) {
-      return true;
-    }
-  }
-  return false;
-}
-
 size_t
 HQSession::held_transactions(QUICStreamId &first_stream_id) const
 {

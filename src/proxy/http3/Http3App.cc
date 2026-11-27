@@ -150,12 +150,6 @@ Http3App::on_stream_close(QUICStream &stream)
   }
 }
 
-bool
-Http3App::is_in_use() const
-{
-  return this->_ssn->is_held_by_sm();
-}
-
 size_t
 Http3App::held_transactions(QUICStreamId &first_stream_id) const
 {

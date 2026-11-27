@@ -93,12 +93,6 @@ Http09App::on_stream_close(QUICStream & /* stream ATS_UNUSED */)
 {
 }
 
-bool
-Http09App::is_in_use() const
-{
-  return this->_ssn->is_held_by_sm();
-}
-
 size_t
 Http09App::held_transactions(QUICStreamId &first_stream_id) const
 {
