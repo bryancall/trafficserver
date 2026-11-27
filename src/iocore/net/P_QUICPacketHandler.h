@@ -129,8 +129,11 @@ private:
   SSL   *_listener = nullptr;
   Event *_event    = nullptr;
 
-  /** The connections this listener accepted and has not freed, by peer address, which OpenSSL keeps for the life of a
-   * connection.
+  /** The connections this listener accepted and has not freed, by the peer address of the datagram that opened each.
+   *
+   * OpenSSL sends to that address for the life of a connection, and tells the client not to migrate. It still takes a
+   * datagram for the connection from another address, as after a NAT rebinding, and that address matches no entry
+   * here, so the listener's sweep is then the only thing that wakes the connection.
    *
    * Only this listener's thread touches the map. Its connections are accepted, run and freed on that thread, since
    * they share the listener's OpenSSL reactor.
