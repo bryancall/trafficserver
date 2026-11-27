@@ -111,6 +111,14 @@ class H3ClientProtocol(QuicConnectionProtocol):
         # response had at that moment.
         self.body_bytes_at_completion: dict[int, dict[int, int]] = {}
         self._terminated: asyncio.Future[ConnectionTerminated] = asyncio.get_running_loop().create_future()
+        # When a CONNECTION_CLOSE from the server arrived. aioquic reports ConnectionTerminated
+        # only after its draining period, three probe timeouts later.
+        self.close_received_at: float | None = None
+
+    def datagram_received(self, data: bytes, addr) -> None:
+        super().datagram_received(data, addr)
+        if self.close_received_at is None and self._quic._close_event is not None:
+            self.close_received_at = time.monotonic()
 
     def quic_event_received(self, event: QuicEvent) -> None:
         event_name = type(event).__name__
@@ -368,11 +376,14 @@ async def expect_connection_error(
 ) -> None:
     """Run a malformed action and require ATS to close the QUIC connection."""
     async with await connect_h3(host, port, server_name) as client:
+        sent = time.monotonic()
         action(client)
         terminated = await client.wait_for_termination()
         if terminated.error_code == 0:
             raise AssertionError(f"{name}: expected non-zero H3/QUIC close error")
-        print(f"ok {name} error={terminated.error_code}")
+        if client.close_received_at is None:
+            raise AssertionError(f"{name}: the connection ended without a CONNECTION_CLOSE from the server")
+        print(f"ok {name} error={terminated.error_code} closed in {(client.close_received_at - sent) * 1000:.1f} ms")
 
 
 async def run_edge_cases(host: str, port: int, authority: str, server_name: str) -> None:

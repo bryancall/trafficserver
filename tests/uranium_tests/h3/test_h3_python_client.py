@@ -26,6 +26,13 @@ TEST_DIRECTORY = Path(__file__).parent
 
 H3_PYTHON_CLIENT__replay = "replays/h3_server_for_python_client.replay.yaml"
 
+# A bad frame closes the connection while ATS handles it. The client must see the
+# CONNECTION_CLOSE within a few milliseconds even on a debug or ASAN build; a close that
+# waited for the listener's 100 ms sweep would take several times this long.
+CONNECTION_CLOSE_MAX_MS = 25
+
+CLOSED_RE = re.compile(r"^ok (py-[a-z-]+-rejected) error=[0-9]+ closed in ([0-9.]+) ms$", re.MULTILINE)
+
 
 def configure_server(services: ServiceFactory) -> VerifierServer:
     """Create the normal and edge-case request origin.
@@ -133,3 +140,9 @@ def test_h3_python_client(ats_factory: ATSFactory, services: ServiceFactory) -> 
         r"c_alpn=h3 client_version=http/3 c_method=GET c_url=https://py\.example\.com:[0-9]+/py-get-empty",
         content,
     )
+
+    if ats_factory.has_feature("TS_HAS_OPENSSL_QUIC"):
+        closes = {name: float(ms) for name, ms in CLOSED_RE.findall(result.stdout)}
+        assert len(closes) == 3, f"the client did not report three connection closes:\n{result.stdout}"
+        slow = {name: ms for name, ms in closes.items() if ms > CONNECTION_CLOSE_MAX_MS}
+        assert not slow, f"connections closed for a bad frame took more than {CONNECTION_CLOSE_MAX_MS} ms to close: {slow}"

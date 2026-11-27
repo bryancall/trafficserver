@@ -479,6 +479,9 @@ QUICNetVConnection::close_quic_connection(QUICConnectionErrorUPtr error)
       args.quic_reason     = error->msg;
     }
     SSL_shutdown_ex(this->_ssl, SSL_SHUTDOWN_FLAG_NO_BLOCK, &args, sizeof(args));
+    // SSL_shutdown_ex() sends the CONNECTION_CLOSE itself, but a caller can close outside a pass, and only a pass
+    // sees the connection closed and tears it down. Without one, that waits for the listener's next wake.
+    this->_schedule_openssl_event(false);
   }
 }
 
@@ -487,6 +490,8 @@ QUICNetVConnection::reset_quic_connection()
 {
   if (this->_ssl != nullptr) {
     SSL_shutdown_ex(this->_ssl, SSL_SHUTDOWN_FLAG_RAPID | SSL_SHUTDOWN_FLAG_NO_BLOCK, nullptr, 0);
+    // As in close_quic_connection(), a pass tears the connection down.
+    this->_schedule_openssl_event(false);
   }
 }
 
