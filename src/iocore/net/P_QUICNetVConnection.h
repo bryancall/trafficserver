@@ -118,8 +118,8 @@ public:
     return this->_listener_key;
   }
 
-  /// Set from proxy.config.quic.server.wake_idle_connections at startup. When true, each connection also schedules
-  /// itself every 2 ms, with or without anything from OpenSSL, as a diagnostic.
+  /// Set from proxy.config.quic.server.wake_idle_connections at startup. When true, each connection runs every 2 ms,
+  /// with or without anything from OpenSSL, in place of the datagram wake-ups, as a diagnostic.
   static inline bool wake_idle_connections = false;
 #elif TS_HAS_QUICHE
   void init(QUICVersion version, QUICConnectionId peer_cid, QUICConnectionId original_cid, UDPConnection *, QUICPacketHandler *);

@@ -6310,8 +6310,9 @@ removed in the future without prior notice.
    finished stream still has data OpenSSL has not delivered).
    Each listener also checks all of its connections about every 100
    milliseconds, which notices what QUIC timers do without a datagram, such as
-   closing a connection that has been idle too long. Each check counts as
-   activity on the connection, so |TS|'s own inactivity timeouts, including
+   closing a connection that has been idle too long. Each check that finds no
+   run pending counts as activity on the connection, as each run does, so |TS|'s
+   own inactivity timeouts, including
    :ts:cv:`proxy.config.http.transaction_no_activity_timeout_in` for a request
    whose body has stalled, do not close these connections; the QUIC idle
    timeout does.

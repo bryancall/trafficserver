@@ -36,8 +36,8 @@ IDLE_SECONDS = 3.0
 # just before or after it, since a line can be written a little after its event.
 IDLE_EDGE_SECONDS = 0.25
 # The partial POSTs reach ATS after the client prints its idle start, and a loaded host can
-# take longer than the edge to read them. The window opens after the last v_http3 line in
-# this long after the idle start, so that their lines fall before it. A server that keeps
+# take longer than the edge to read them. The window opens after the last v_http3 line logged
+# within this long of the idle start, so that their lines fall before it. A server that keeps
 # waking the connections logs all through that second, and still has the rest of the idle
 # period to be caught in.
 IDLE_SETTLE_MAX_SECONDS = 1.0
@@ -73,11 +73,11 @@ EMPTY_TICKS_ALLOWED_PER_REPORT = 2
 # A listener that lost track of its peers would check every connection on every 2 ms pass.
 FULL_CHECKS_ALLOWED_PER_REPORT = 2
 
-# Once a client closes its connection, OpenSSL drains it for three probe timeouts, a few
-# milliseconds on loopback, the connection then closes, and freeing it takes it off its
-# listener. Each listener keeps reporting about every 100 ms, so its count reaches 0 well
-# within this, and a listener that still counts a connection after it has gone is holding a
-# connection that was freed.
+# Once a client closes its connection, OpenSSL drains it for three probe timeouts, which
+# include the client's 25 ms maximum ACK delay, so they last on the order of 100 ms even on
+# loopback. The connection then closes, and freeing it takes it off its listener. Each
+# listener keeps reporting about every 100 ms, so its count reaches 0 well within this, and a
+# listener that still counts a connection after it has gone did not let go of it.
 CLOSED_CONNECTIONS_RELEASED_WITHIN_SECONDS = 10
 
 APP_EVENT_RE = re.compile(r"^\[(\w{3} +\d+ \d\d:\d\d:\d\d\.\d{3})\] .*\(v_http3\) ", re.MULTILINE)
@@ -243,9 +243,10 @@ def run_idle_connections(
     )
 
 
-# Each request a connection holds open while idle leaves a stream OpenSSL would go on
-# reporting at every poll if ATS asked about it: a partial POST's stream has more to read, a
-# stopped GET's stream has a response queued that it can never send, and a delayed GET's
+# What each connection holds open while idle. A partial POST's stream has more to read, and
+# ATS does ask OpenSSL about it, which reports nothing until more arrives: it is the baseline.
+# The other two leave a stream OpenSSL would go on reporting at every poll if ATS asked about
+# it: a stopped GET's stream has a response queued that it can never send, and a delayed GET's
 # stream has its FIN read. A connection that asks anyway is woken by every sweep.
 @pytest.mark.parametrize("hold", ["partial-post", "stopped-get", "delayed-get"])
 def test_h3_idle_connections_are_not_woken(ats_factory: ATSFactory, services: ServiceFactory, hold: str) -> None:

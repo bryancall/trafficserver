@@ -30,8 +30,9 @@
 
 /** The peers a listener read datagrams from since it last checked its connections, so that it checks only theirs.
  *
- * The list holds at most a fixed number of entries rather than grow with a burst of datagrams. Once it is full, it
- * says so, and the listener checks every connection instead.
+ * The list holds at most a fixed number of entries rather than grow with a burst of datagrams. It is full once a
+ * datagram came from a peer it had no room for, not merely once it reaches its limit, and the listener then checks
+ * every connection instead.
  */
 class QUICPeerList
 {
