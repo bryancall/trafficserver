@@ -20,7 +20,8 @@
 Each connection first completes a GET, so that every long-lived stream is set up, then
 starts a POST and sends only part of its body. All connections then stay silent for the
 idle period. Afterwards each one finishes its POST and sends another GET, and the slowest
-answer of each kind is reported.
+answer of each kind is reported. With --finish-post-before-idle each POST is finished before
+the idle period instead, so that no request is open while the connections are quiet.
 """
 
 from __future__ import annotations
@@ -92,6 +93,9 @@ async def async_main() -> None:
     parser.add_argument("--server-name", required=True, help="TLS SNI server name")
     parser.add_argument("--connections", type=int, required=True, help="Number of connections to hold idle")
     parser.add_argument("--idle-seconds", type=float, required=True, help="How long every connection stays silent")
+    parser.add_argument(
+        "--finish-post-before-idle", action="store_true", help="Finish each POST before the idle period rather than after"
+    )
     args = parser.parse_args()
 
     host, port_text = args.addr.rsplit(":", 1)
@@ -103,19 +107,23 @@ async def async_main() -> None:
         for client in clients:
             await timed_get(client, args.authority)
         posts = [start_partial_post(client, args.authority) for client in clients]
+        post_seconds = []
+        if args.finish_post_before_idle:
+            post_seconds = [await finish_post(client, stream_id, waiter) for client, (stream_id, waiter) in zip(clients, posts)]
 
         # time.time() so that the test can compare these with the timestamps in traffic.out.
         print(f"idle start {time.time():.3f}", flush=True)
         await asyncio.sleep(args.idle_seconds)
         print(f"idle end {time.time():.3f}", flush=True)
 
-        post_seconds = [await finish_post(client, stream_id, waiter) for client, (stream_id, waiter) in zip(clients, posts)]
+        if not args.finish_post_before_idle:
+            post_seconds = [await finish_post(client, stream_id, waiter) for client, (stream_id, waiter) in zip(clients, posts)]
         get_seconds = [await timed_get(client, args.authority) for client in clients]
     finally:
         for context in reversed(contexts):
             await context.__aexit__(None, None, None)
 
-    print(f"slowest POST finished after idle: {max(post_seconds) * 1000:.0f} ms")
+    print(f"slowest POST finished {'before' if args.finish_post_before_idle else 'after'} idle: {max(post_seconds) * 1000:.0f} ms")
     print(f"slowest GET after idle: {max(get_seconds) * 1000:.0f} ms")
     print(f"completed the idle checks on {args.connections} HTTP/3 connections")
 

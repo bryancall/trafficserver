@@ -33,9 +33,14 @@ H3_PYTHON_CLIENT__replay = "replays/h3_server_for_python_client.replay.yaml"
 CONNECTIONS = 4
 IDLE_SECONDS = 3.0
 # Lines logged within this long of either end of the idle period may belong to the traffic
-# just before or after it: the partial POST reaches ATS after the client prints its idle
-# start, and a line can be written a little after its event.
+# just before or after it, since a line can be written a little after its event.
 IDLE_EDGE_SECONDS = 0.25
+# The partial POSTs reach ATS after the client prints its idle start, and a loaded host can
+# take longer than the edge to read them. The window opens after the last v_http3 line in
+# this long after the idle start, so that their lines fall before it. A server that keeps
+# waking the connections logs all through that second, and still has the rest of the idle
+# period to be caught in.
+IDLE_SETTLE_MAX_SECONDS = 1.0
 
 # Http3App logs every event it handles under the v_http3 tag, and the HTTP/3 frame reader
 # and QPACK header decoder log there too, so the test counts v_http3 lines. A connection
@@ -126,10 +131,11 @@ def configure_ats(ats_factory: ATSFactory, records: dict[str, int | str], *, _se
     return ats
 
 
-def configure_client(services: ServiceFactory, *, _ats: ATS) -> ProcessService:
+def configure_client(services: ServiceFactory, finish_post_before_idle: bool, *, _ats: ATS) -> ProcessService:
     """Create the aioquic client that holds the connections idle.
 
     :param services: Factory owning support services and their cleanup.
+    :param finish_post_before_idle: Whether the client finishes its POSTs before the idle period.
     :param _ats: Test-local ats configured by the test.
     """
 
@@ -148,6 +154,7 @@ def configure_client(services: ServiceFactory, *, _ats: ATS) -> ProcessService:
             str(CONNECTIONS),
             "--idle-seconds",
             str(IDLE_SECONDS),
+            *(["--finish-post-before-idle"] if finish_post_before_idle else []),
         ),
     )
 
@@ -187,19 +194,23 @@ class IdleRun(NamedTuple):
     client_end: float
 
 
-def run_idle_connections(ats_factory: ATSFactory, services: ServiceFactory, records: dict[str, int | str]) -> IdleRun:
+def run_idle_connections(
+    ats_factory: ATSFactory, services: ServiceFactory, records: dict[str, int | str], finish_post_before_idle: bool = False
+) -> IdleRun:
     """Hold the connections idle and count the HTTP/3 application events ATS logged meanwhile.
 
-    Each connection has an open request stream partway through its body. After the idle period
-    each request stream and each connection must still answer at once.
+    Each connection has an open request stream partway through its body, unless the POST is
+    finished before the idle period. After the idle period each request stream and each
+    connection must still answer at once.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
     :param records: Records to set on top of the defaults.
+    :param finish_post_before_idle: Whether the client finishes its POSTs before the idle period.
     """
     _server = configure_server(services)
     _ats = configure_ats(ats_factory, records, _server=_server)
-    _client = configure_client(services, _ats=_ats)
+    _client = configure_client(services, finish_post_before_idle, _ats=_ats)
 
     _server.start()
     _ats.start()
@@ -208,20 +219,24 @@ def run_idle_connections(ats_factory: ATSFactory, services: ServiceFactory, reco
     assert result.returncode == 0, result.output
     assert f"completed the idle checks on {CONNECTIONS} HTTP/3 connections" in result.stdout
 
-    for what in ("POST finished after idle", "GET after idle"):
+    for what in (f"POST finished {'before' if finish_post_before_idle else 'after'} idle", "GET after idle"):
         answer_ms = reported_value(rf"slowest {what}: ([0-9]+) ms", result.stdout)
         assert answer_ms <= ANSWER_AFTER_IDLE_MAX_MS, f"the slowest {what} took {answer_ms:.0f} ms"
 
-    idle_start = reported_value(r"idle start ([0-9.]+)", result.stdout) + IDLE_EDGE_SECONDS
+    client_idle_start = reported_value(r"idle start ([0-9.]+)", result.stdout)
     idle_end = reported_value(r"idle end ([0-9.]+)", result.stdout) - IDLE_EDGE_SECONDS
-    assert idle_end - idle_start >= IDLE_SECONDS / 2, f"the idle period was cut short: {result.stdout}"
 
     traffic_out_path = Path(_ats.traffic_out)
     traffic_out = traffic_out_path.read_text(errors="replace")
-    stamps = [log_time(stamp, idle_start) for stamp in APP_EVENT_RE.findall(traffic_out)]
+    stamps = [log_time(stamp, client_idle_start) for stamp in APP_EVENT_RE.findall(traffic_out)]
     assert stamps, "no HTTP/3 application events were logged, so v_http3 debug output is not reaching traffic.out"
     # The requests before the idle period log plenty, so a window that misses them all is in the wrong place.
-    assert min(stamps) < idle_start - IDLE_EDGE_SECONDS, "no v_http3 line falls before the idle period, so the clocks disagree"
+    assert min(stamps) < client_idle_start, "no v_http3 line falls before the idle period, so the clocks disagree"
+
+    # traffic.out stamps to the millisecond, so the window opens a millisecond after the last settling line.
+    settling = [t for t in stamps if client_idle_start <= t <= client_idle_start + IDLE_SETTLE_MAX_SECONDS]
+    idle_start = max([client_idle_start + IDLE_EDGE_SECONDS] + [t + 0.001 for t in settling])
+    assert idle_end - idle_start >= IDLE_SECONDS / 2, f"the idle period was cut short: {result.stdout}"
     return IdleRun(
         sum(1 for t in stamps if idle_start <= t <= idle_end), idle_start, idle_end, traffic_out, traffic_out_path, client_end
     )
@@ -276,7 +291,10 @@ def test_h3_idle_connections_outlast_the_transaction_inactivity_timeout(ats_fact
     if not ats_factory.has_feature("TS_USE_QUIC"):
         pytest.skip("ATS was built without QUIC")
 
-    run_idle_connections(ats_factory, services, {"proxy.config.http.transaction_no_activity_timeout_in": 1})
+    # The POSTs finish first, so that what stays open is a quiet connection and not a stalled request.
+    run_idle_connections(
+        ats_factory, services, {"proxy.config.http.transaction_no_activity_timeout_in": 1}, finish_post_before_idle=True
+    )
 
 
 def test_h3_idle_listener_does_not_tick(ats_factory: ATSFactory, services: ServiceFactory) -> None:
