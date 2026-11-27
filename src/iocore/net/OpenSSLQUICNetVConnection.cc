@@ -214,8 +214,8 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
   this->_openssl_streams.clear();
   this->_openssl_draining_streams.clear();
   this->_openssl_write_closed_streams.clear();
-  // The allocator reuses this object without running its destructor, so the buffer is released here, which
-  // clearing alone would not do.
+  // The allocator frees this object without its destructor and constructs the next one over it, so the buffer is
+  // released here, which clearing alone would not do.
   std::vector<SSL_POLL_ITEM>().swap(this->_openssl_poll_items);
 
   if (this->_ssl != nullptr) {
@@ -906,7 +906,9 @@ QUICNetVConnection::wake_if_openssl_events_pending()
 
   // OpenSSL answers the client's ACKs and PINGs and enforces the QUIC idle timeout, so ATS sees nothing while a client
   // keeps a quiet connection alive. Counting each check as activity leaves the QUIC idle timeout alone to decide when
-  // such a connection closes, rather than the inactivity timeout a transaction set on it.
+  // such a connection closes. It also means that ATS's inactivity timeout never fires on a connection its listener
+  // holds, even one a transaction set for a request whose body has stalled: that request too waits for the QUIC idle
+  // timeout.
   this->netActivity();
 
   bool poll_failed = false;

@@ -6310,11 +6310,19 @@ removed in the future without prior notice.
    finished stream still has data OpenSSL has not delivered).
    Each listener also checks all of its connections about every 100
    milliseconds, which notices what QUIC timers do without a datagram, such as
-   closing a connection that has been idle too long. When this is ``1``, every
-   connection also runs every 2 milliseconds whether or not it has work. That
-   costs CPU on every open connection, idle or not, and is meant only for
-   ruling the event-driven wake-ups in or out when diagnosing a stalled
-   connection. quiche ignores this setting.
+   closing a connection that has been idle too long. Each check counts as
+   activity on the connection, so |TS|'s own inactivity timeouts, including
+   :ts:cv:`proxy.config.http.transaction_no_activity_timeout_in` for a request
+   whose body has stalled, do not close these connections; the QUIC idle
+   timeout does.
+
+   When this is ``1``, every connection runs every 2 milliseconds whether or
+   not it has work, in place of the runs a datagram would trigger, so a
+   datagram can wait up to 2 milliseconds for its connection to run. The
+   application's writes still run a connection at once. The timer costs CPU on
+   every open connection, idle or not, and is meant only for ruling the
+   event-driven wake-ups in or out when diagnosing a stalled connection.
+   quiche ignores this setting.
 
 .. ts:cv:: CONFIG proxy.config.quic.server.token_key.filename STRING NULL
    :reloadable:

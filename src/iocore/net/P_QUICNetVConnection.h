@@ -92,10 +92,14 @@ public:
    * or a finished stream's SSL object is still held, which a pass frees once OpenSSL has delivered its data.
    *
    * The listener that accepted this connection calls this on its own thread after servicing its OpenSSL listener,
-   * which is what reads this connection's datagrams and runs its QUIC timers. Each call also counts as activity for
-   * the connection's inactivity timeout. Apart from this, a connection runs when its own streams' writers schedule
-   * it, again at once when a pass stops short of what OpenSSL would take, or every 2 ms when wake_idle_connections
-   * is set.
+   * which is what reads this connection's datagrams and runs its QUIC timers. Each check that finds no pass pending
+   * counts as activity for the connection's inactivity timeout, as each pass does, and the listener's sweep checks
+   * every connection every 100 ms, so ATS's inactivity timeout never closes the connection; the QUIC idle timeout
+   * does. Apart from this, a connection runs when its own streams' writers schedule it, or again at once when a pass
+   * stops short of what OpenSSL would take.
+   *
+   * When wake_idle_connections is set, the connection instead runs every 2 ms. That timer keeps a pass pending, so
+   * this check does nothing and a datagram waits up to 2 ms for the connection to run; a write still runs it at once.
    *
    * Call it only on this connection's thread. It must not run a pass, free this connection or tick OpenSSL: the
    * listener calls it for one connection after another while it walks its map of them, a pass can free a connection

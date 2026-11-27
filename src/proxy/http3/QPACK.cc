@@ -1259,8 +1259,8 @@ QPACK::_on_write_ready(VIO *vio)
     return EVENT_DONE;
   }
 
-  // Reenabling tells the QUIC connection that this stream has data to send. Without it the data waits for
-  // whatever next runs the connection, which for a quiet connection may be never.
+  // Reenabling tells the QUIC connection that this stream has data to send. Without it the data waits for the
+  // connection's next pass, which for a quiet connection is the listener's sweep, up to 100 ms later.
   if (written > 0) {
     vio->reenable();
   }

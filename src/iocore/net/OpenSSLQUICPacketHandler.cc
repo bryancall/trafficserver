@@ -47,9 +47,9 @@ namespace
 constexpr ink_hrtime OPENSSL_QUIC_EVENT_INTERVAL = HRTIME_MSECONDS(2);
 
 // Apart from the application's own writes, which schedule a connection directly, a datagram is what gives a
-// connection something to do, so a listener checks only the connections it read datagrams for. QUIC timers can change a connection
-// with no datagram, by closing it on idle or ending its drain, and every connection is checked this often so that those are
-// noticed.
+// connection something to do, so a listener checks only the connections it read datagrams for. QUIC timers can change
+// a connection with no datagram, by closing it on idle or ending its drain, and every connection is checked this often
+// so that those are noticed.
 constexpr ink_hrtime OPENSSL_QUIC_SWEEP_INTERVAL = HRTIME_MSECONDS(100);
 
 // The most peers the capture BIO remembers between listener passes, counting a run of datagrams from one peer once.

@@ -374,8 +374,8 @@ Http3App::_handle_uni_stream_on_write_ready(int /* event */, VIO *vio)
       uint8_t buf[] = {static_cast<uint8_t>(it->second)};
       vio->get_writer()->write(buf, sizeof(uint8_t));
       this->_is_control_stream_initialized = true;
-      // Reenabling tells the QUIC connection that this stream has data to send. Without it the data waits for
-      // whatever next runs the connection, which for a quiet connection may be never.
+      // Reenabling tells the QUIC connection that this stream has data to send. Without it the data waits for the
+      // connection's next pass, which for a quiet connection is the listener's sweep, up to 100 ms later.
       vio->reenable();
     } else {
       size_t nwritten = 0;
