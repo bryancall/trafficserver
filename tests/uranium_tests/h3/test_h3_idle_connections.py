@@ -62,6 +62,12 @@ WOKEN_EVENTS_EXPECTED_PER_CONNECTION_SECOND = 20
 # silent.
 EMPTY_TICKS_ALLOWED_PER_REPORT = 2
 
+# A listener checks every connection on its 100 ms sweep, and on any pass whose list of the
+# peers it read datagrams from filled up. Its reports come about every 100 ms on their own
+# schedule, so a quiet report covers one sweep, or two when the two schedules drift apart.
+# A listener that lost track of its peers would check every connection on every 2 ms pass.
+FULL_CHECKS_ALLOWED_PER_REPORT = 2
+
 # Once a client closes its connection, OpenSSL drains it for three probe timeouts, a few
 # milliseconds on loopback, the connection then closes, and freeing it takes it off its
 # listener. Each listener keeps reporting about every 100 ms, so its count reaches 0 well
@@ -72,7 +78,8 @@ CLOSED_CONNECTIONS_RELEASED_WITHIN_SECONDS = 10
 APP_EVENT_RE = re.compile(r"^\[(\w{3} +\d+ \d\d:\d\d:\d\d\.\d{3})\] .*\(v_http3\) ", re.MULTILINE)
 LISTENER_TICKS_RE = re.compile(
     r"^\[(\w{3} +\d+ \d\d:\d\d:\d\d\.\d{3})\] .*\(openssl_quic\) listener on fd (\d+) ticked (\d+) times, "
-    r"(\d+) of them reading no datagram, in (\d+) ms with (\d+) connections",
+    r"(\d+) of them reading no datagram, in (\d+) ms with (\d+) connections; checked every connection (\d+) times, "
+    r"stopped (\d+) passes at the datagram cap, failed (\d+) event timeout reads and (\d+) connection polls",
     re.MULTILINE,
 )
 
@@ -287,15 +294,15 @@ def test_h3_idle_listener_does_not_tick(ats_factory: ATSFactory, services: Servi
     assert reports, "no listener reported its ticks, so openssl_quic debug output is not reaching traffic.out"
     # A report covers the milliseconds before it was written, so count only those that lie wholly inside the idle period.
     idle = []
-    for stamp, fd, ticks, empty, ms, connections in reports:
+    for stamp, fd, ticks, empty, ms, connections, *rest in reports:
         written = log_time(stamp, run.idle_start)
         if run.idle_start <= written - int(ms) / 1000 and written <= run.idle_end:
-            idle.append((int(fd), int(ticks), int(empty), int(connections)))
+            idle.append((int(fd), int(ticks), int(empty), int(connections), *map(int, rest)))
     # Listeners with no connections do not show what a connection costs, and would dilute the average.
     idle = [report for report in idle if report[3] > 0]
     assert idle, f"no listener holding a connection reported its ticks within the idle period; {len(reports)} reports in all"
 
-    empty_ticks = sum(empty for _, _, empty, _ in idle)
+    empty_ticks = sum(report[2] for report in idle)
     allowed = EMPTY_TICKS_ALLOWED_PER_REPORT * len(idle)
     worst = max(idle, key=lambda report: report[2])
     assert empty_ticks <= allowed, (
@@ -304,12 +311,25 @@ def test_h3_idle_listener_does_not_tick(ats_factory: ATSFactory, services: Servi
         f"with {worst[3]} connections: {worst[1]} ticks, {worst[2]} reading no datagram"
     )
 
+    busiest = max(idle, key=lambda report: report[4])
+    assert busiest[4] <= FULL_CHECKS_ALLOWED_PER_REPORT, (
+        f"an OpenSSL QUIC listener on fd {busiest[0]} checked every one of its {busiest[3]} connections {busiest[4]} times "
+        f"in one report while its clients were silent; expected at most {FULL_CHECKS_ALLOWED_PER_REPORT}"
+    )
+    # Nothing arrives while the clients are silent, so no pass reaches the datagram cap, and no OpenSSL call should fail.
+    counted = {
+        "passes stopped at the datagram cap": sum(report[5] for report in idle),
+        "failed event timeout reads": sum(report[6] for report in idle),
+        "failed connection polls": sum(report[7] for report in idle),
+    }
+    assert not any(counted.values()), f"in {len(idle)} reports while the clients were silent, the listeners counted {counted}"
+
     # The clients have closed their connections. Wait until each listener that held one reports holding none.
-    held = {fd for fd, _, _, connections in idle}
+    held = {report[0] for report in idle}
     deadline = time.monotonic() + CLOSED_CONNECTIONS_RELEASED_WITHIN_SECONDS
     while True:
         latest: dict[int, int] = {}
-        for stamp, fd, _, _, _, connections in LISTENER_TICKS_RE.findall(run.traffic_out_path.read_text(errors="replace")):
+        for stamp, fd, _, _, _, connections, *_ in LISTENER_TICKS_RE.findall(run.traffic_out_path.read_text(errors="replace")):
             if int(fd) in held and log_time(stamp, run.client_end) > run.client_end:
                 latest[int(fd)] = int(connections)
         holding = {fd: latest.get(fd, "no report") for fd in held if latest.get(fd) != 0}

@@ -710,7 +710,8 @@ QUICPacketHandlerIn::_service_listener()
 {
   if (this->_listener_wants_tick()) {
     auto *capture = peer_capture_state(SSL_get_rbio(this->_listener));
-    for (int tick = 0; tick < OPENSSL_QUIC_MAX_DATAGRAMS_PER_PASS; ++tick) {
+    int   tick    = 0;
+    for (; tick < OPENSSL_QUIC_MAX_DATAGRAMS_PER_PASS; ++tick) {
       uint64_t const read_before = capture != nullptr ? capture->datagrams_read : 0;
       SSL_handle_events(this->_listener);
       ++this->_ticks_since_report;
@@ -719,6 +720,9 @@ QUICPacketHandlerIn::_service_listener()
         ++this->_empty_ticks_since_report;
         break;
       }
+    }
+    if (tick == OPENSSL_QUIC_MAX_DATAGRAMS_PER_PASS) {
+      ++this->_capped_passes_since_report;
     }
   } else {
     // A connection's own SSL calls tick the reactor it shares with the listener, which can read a new client's first
@@ -744,6 +748,7 @@ QUICPacketHandlerIn::_listener_wants_tick()
   int            is_infinite = 0;
   if (SSL_get_event_timeout(this->_listener, &timeout, &is_infinite) != 1) {
     ERR_clear_error();
+    ++this->_timeout_failures_since_report;
     return true;
   }
   if (!is_infinite && timeout.tv_sec == 0 && timeout.tv_usec == 0) {
@@ -808,16 +813,23 @@ QUICPacketHandlerIn::_wake_connections()
     capture->peers_read_full = false;
   }
 
+  auto wake = [this](QUICNetVConnection *vc) {
+    if (!vc->wake_if_openssl_events_pending()) {
+      ++this->_poll_failures_since_report;
+    }
+  };
+
   if (check_all) {
+    ++this->_full_checks_since_report;
     for (auto const &[peer, vc] : this->_connections) {
-      vc->wake_if_openssl_events_pending();
+      wake(vc);
     }
     this->_next_sweep = now + OPENSSL_QUIC_SWEEP_INTERVAL;
   } else {
     for (IpEndpoint const &peer : this->_peers_to_check) {
       auto [it, end] = this->_connections.equal_range(peer);
       for (; it != end; ++it) {
-        it->second->wake_if_openssl_events_pending();
+        wake(it->second);
       }
     }
     // A connection whose peer address could not be read is filed under the unspecified address, which no datagram
@@ -826,7 +838,7 @@ QUICPacketHandlerIn::_wake_connections()
     unknown.setToAnyAddr(this->server.accept_addr.sa.sa_family);
     auto [it, end] = this->_connections.equal_range(unknown);
     for (; it != end; ++it) {
-      it->second->wake_if_openssl_events_pending();
+      wake(it->second);
     }
   }
 
@@ -839,12 +851,19 @@ QUICPacketHandlerIn::_wake_connections()
     this->_last_tick_report = now;
   } else if (now - this->_last_tick_report >= OPENSSL_QUIC_SWEEP_INTERVAL) {
     Dbg(dbg_ctl_openssl_quic,
-        "listener on fd %d ticked %u times, %u of them reading no datagram, in %" PRId64 " ms with %zu connections",
+        "listener on fd %d ticked %u times, %u of them reading no datagram, in %" PRId64 " ms with %zu connections; "
+        "checked every connection %u times, stopped %u passes at the datagram cap, failed %u event timeout reads "
+        "and %u connection polls",
         this->server.sock.get_fd(), this->_ticks_since_report, this->_empty_ticks_since_report,
-        ink_hrtime_to_msec(now - this->_last_tick_report), this->_connections.size());
-    this->_last_tick_report         = now;
-    this->_ticks_since_report       = 0;
-    this->_empty_ticks_since_report = 0;
+        ink_hrtime_to_msec(now - this->_last_tick_report), this->_connections.size(), this->_full_checks_since_report,
+        this->_capped_passes_since_report, this->_timeout_failures_since_report, this->_poll_failures_since_report);
+    this->_last_tick_report              = now;
+    this->_ticks_since_report            = 0;
+    this->_empty_ticks_since_report      = 0;
+    this->_full_checks_since_report      = 0;
+    this->_capped_passes_since_report    = 0;
+    this->_timeout_failures_since_report = 0;
+    this->_poll_failures_since_report    = 0;
   }
 }
 

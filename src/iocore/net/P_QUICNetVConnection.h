@@ -100,8 +100,11 @@ public:
    * Call it only on this connection's thread. It must not run a pass, free this connection or tick OpenSSL: the
    * listener calls it for one connection after another while it walks its map of them, a pass can free a connection
    * and so remove it from that map, and a tick services every connection on the listener.
+   *
+   * @return false if SSL_poll() failed, so that OpenSSL could not say whether anything is pending. The connection is
+   * then scheduled anyway, and the pass meets the failure itself.
    */
-  void wake_if_openssl_events_pending();
+  bool wake_if_openssl_events_pending();
 
   /// Records the peer address the listener filed this connection under, which it finds the connection by when the
   /// connection is freed.
@@ -322,7 +325,7 @@ private:
   void     _schedule_openssl_event(bool delay = true);
   void     _unschedule_openssl_event();
   bool     _openssl_connection_closed() const;
-  bool     _openssl_events_pending();
+  bool     _openssl_events_pending(bool &poll_failed);
 
   /// Kept between polls so that polling a quiet connection does not allocate.
   std::vector<SSL_POLL_ITEM> _openssl_poll_items;

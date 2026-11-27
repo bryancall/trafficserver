@@ -893,7 +893,7 @@ QUICNetVConnection::_schedule_openssl_event(bool delay)
   }
 }
 
-void
+bool
 QUICNetVConnection::wake_if_openssl_events_pending()
 {
   ink_assert(this->thread == this_ethread());
@@ -901,7 +901,7 @@ QUICNetVConnection::wake_if_openssl_events_pending()
   // Until acceptEvent() has run, an event would reach acceptEvent() rather than a state handler, and acceptEvent()
   // schedules the first pass itself.
   if (this->_ssl == nullptr || this->_stream_manager == nullptr || this->closed == 1 || this->_packet_write_ready != nullptr) {
-    return;
+    return true;
   }
 
   // OpenSSL answers the client's ACKs and PINGs and enforces the QUIC idle timeout, so ATS sees nothing while a client
@@ -909,13 +909,15 @@ QUICNetVConnection::wake_if_openssl_events_pending()
   // such a connection closes, rather than the inactivity timeout a transaction set on it.
   this->netActivity();
 
-  if (this->_openssl_events_pending()) {
+  bool poll_failed = false;
+  if (this->_openssl_events_pending(poll_failed)) {
     this->_schedule_openssl_event(false);
   }
+  return !poll_failed;
 }
 
 bool
-QUICNetVConnection::_openssl_events_pending()
+QUICNetVConnection::_openssl_events_pending(bool &poll_failed)
 {
   if (!this->_handshake_completed) {
     return SSL_is_init_finished(this->_ssl) || this->_openssl_connection_closed();
@@ -958,6 +960,7 @@ QUICNetVConnection::_openssl_events_pending()
     // off the queue so that the pass's own SSL calls do not report it as theirs.
     QUICConDebug("SSL_poll failed: %s", ERR_error_string(ERR_get_error(), nullptr));
     ERR_clear_error();
+    poll_failed = true;
     return true;
   }
 

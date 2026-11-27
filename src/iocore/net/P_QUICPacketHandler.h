@@ -143,11 +143,17 @@ private:
   std::vector<IpEndpoint> _peers_to_check;
   /// When _wake_connections() next checks every connection rather than only those it read datagrams for.
   ink_hrtime _next_sweep = 0;
-  /// When the listener last reported its ticks under the openssl_quic debug tag, about every sweep interval, and how
-  /// many times it has ticked OpenSSL since, and how many of those ticks read no datagram.
-  ink_hrtime _last_tick_report         = 0;
-  uint32_t   _ticks_since_report       = 0;
-  uint32_t   _empty_ticks_since_report = 0;
+  /// When the listener last reported its ticks under the openssl_quic debug tag, about every sweep interval, and what
+  /// it counted since: ticks of OpenSSL, ticks that read no datagram, passes that checked every connection, passes
+  /// that stopped at the datagram cap, failed SSL_get_event_timeout() calls and failed connection polls. Away from a
+  /// burst of datagrams, a listener checks every connection about once a report, on its sweep, and nothing fails.
+  ink_hrtime _last_tick_report              = 0;
+  uint32_t   _ticks_since_report            = 0;
+  uint32_t   _empty_ticks_since_report      = 0;
+  uint32_t   _full_checks_since_report      = 0;
+  uint32_t   _capped_passes_since_report    = 0;
+  uint32_t   _timeout_failures_since_report = 0;
+  uint32_t   _poll_failures_since_report    = 0;
 #elif TS_HAS_QUICHE
   QUICConnectionTable &_ctable;
   quiche_config       &_quiche_config;
