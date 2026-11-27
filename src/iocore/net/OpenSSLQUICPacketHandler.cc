@@ -786,6 +786,7 @@ QUICPacketHandlerIn::_accept_connections()
     vc->set_context(NET_VCONNECTION_IN);
     vc->options.ip_proto  = NetVCOptions::USE_UDP;
     vc->options.ip_family = this->server.accept_addr.sa.sa_family;
+    vc->set_listener_key(remote_addr);
     this->_connections.emplace(remote_addr, vc);
     this_ethread()->schedule_imm(vc, EVENT_NONE, nullptr);
   }
@@ -854,28 +855,16 @@ QUICPacketHandlerIn::forget_connection(QUICNetVConnection *conn)
   // map.
   ink_assert(this->getThreadAffinity() == this_ethread());
 
-  IpEndpoint const &peer = conn->get_remote_endpoint();
-  auto [it, end]         = this->_connections.equal_range(peer);
+  // The connection carries the very key _accept_connections() filed it under, and only this function takes it off the
+  // map, so the lookup cannot miss: every key is an IPv4 or IPv6 address, which PeerEqual matches with itself.
+  auto [it, end] = this->_connections.equal_range(conn->listener_key());
   for (; it != end; ++it) {
     if (it->second == conn) {
       this->_connections.erase(it);
       return;
     }
   }
-
-  // free_thread() calls this before clear() forgets the peer address, which is set once before the connection is
-  // filed, so the lookup above finds it. Should it ever miss, search the whole map rather than leave it pointing at a
-  // freed connection, and say so, since a misfiled connection is woken only by the sweep.
-  ip_port_text_buffer peer_text;
-  Warning("OpenSSL QUIC connection %u from %s is not filed under its peer address", conn->id,
-          ats_ip_nptop(&peer.sa, peer_text, sizeof(peer_text)));
-  ink_assert(!"closed OpenSSL QUIC connection is not filed under its peer address");
-  for (auto i = this->_connections.begin(); i != this->_connections.end(); ++i) {
-    if (i->second == conn) {
-      this->_connections.erase(i);
-      return;
-    }
-  }
+  ink_assert(!"closed OpenSSL QUIC connection is not filed under its listener key");
 }
 
 void

@@ -52,7 +52,8 @@ public:
                    struct timespec *send_at_hint = nullptr);
   void close_connection(QUICNetVConnection *conn);
 
-  /// Stops tracking @a conn, which is being freed. The handler holds no pointer to it once this returns.
+  /// Takes @a conn, which is being freed, out of the connections the handler wakes. close_connection() still queues it
+  /// for the handler's closed-connection collector afterwards.
   virtual void
   forget_connection(QUICNetVConnection * /* conn ATS_UNUSED */)
   {

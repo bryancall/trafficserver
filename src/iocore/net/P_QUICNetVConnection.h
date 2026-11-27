@@ -103,6 +103,19 @@ public:
    */
   void wake_if_openssl_events_pending();
 
+  /// Records the peer address the listener filed this connection under, which it finds the connection by when the
+  /// connection is freed.
+  void
+  set_listener_key(IpEndpoint const &key)
+  {
+    this->_listener_key = key;
+  }
+  IpEndpoint const &
+  listener_key() const
+  {
+    return this->_listener_key;
+  }
+
   /// Set from proxy.config.quic.server.wake_idle_connections at startup. When true, each connection also schedules
   /// itself every 2 ms, with or without anything from OpenSSL, as a diagnostic.
   static inline bool wake_idle_connections = false;
@@ -313,6 +326,8 @@ private:
 
   /// Kept between polls so that polling a quiet connection does not allocate.
   std::vector<SSL_POLL_ITEM> _openssl_poll_items;
+
+  IpEndpoint _listener_key;
 #endif
 
   void _propagate_event(int event);
