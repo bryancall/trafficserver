@@ -43,9 +43,12 @@ namespace
 constexpr ink_hrtime FOLLOW_UP_DELAY_MAX = HRTIME_MSECONDS(5);
 constexpr int        FOLLOW_UP_TRIALS    = 20;
 
-constexpr ink_hrtime REARM_INTERVAL    = HRTIME_MSECONDS(1);
-constexpr int        REARM_COUNT       = 50;
-constexpr ink_hrtime REARM_ELAPSED_MAX = HRTIME_MSECONDS(250);
+// The timer queue checks its nearest bucket every 2.5 ms, so a timer re-armed for 1 ms fires about that often. One
+// the loop leaves in the local queue while the thread sleeps fires only when the 10 ms sleep ends. The bound on the
+// median interval sits between the two, and the median ignores the odd firing a loaded host delays.
+constexpr ink_hrtime REARM_INTERVAL            = HRTIME_MSECONDS(1);
+constexpr int        REARM_COUNT               = 50;
+constexpr ink_hrtime REARM_MEDIAN_INTERVAL_MAX = HRTIME_MSECONDS(6);
 
 /** Sleeps for as long as the event loop asks unless another thread signals, as a net thread's poll does.
 
@@ -162,14 +165,16 @@ class RearmingTimer : public Continuation
 public:
   explicit RearmingTimer(ProxyMutex *m) : Continuation(m) { SET_HANDLER(&RearmingTimer::on_event); }
 
-  int        fired = 0;
-  AtomicFlag done;
+  /// Read only once done is set, after the last firing.
+  std::vector<ink_hrtime> fired_at;
+  AtomicFlag              done;
 
 private:
   int
   on_event(int /* event ATS_UNUSED */, Event * /* e ATS_UNUSED */)
   {
-    if (++this->fired < REARM_COUNT) {
+    this->fired_at.push_back(ink_get_hrtime());
+    if (static_cast<int>(this->fired_at.size()) < REARM_COUNT) {
       this_ethread()->schedule_in(this, REARM_INTERVAL);
     } else {
       this->done.set();
@@ -199,17 +204,23 @@ TEST_CASE("An immediate event scheduled by a timed event runs before the thread 
   CHECK(median < FOLLOW_UP_DELAY_MAX);
 }
 
-TEST_CASE("A timer re-armed by its own event fires at its own interval", "[iocore][eventsystem]")
+TEST_CASE("A timer re-armed by its own event fires without waiting out the thread's sleep", "[iocore][eventsystem]")
 {
   EThread *thread = test_thread();
 
-  RearmingTimer    timer{new_ProxyMutex()};
-  ink_hrtime const start = ink_get_hrtime();
+  RearmingTimer timer{new_ProxyMutex()};
+  timer.fired_at.reserve(REARM_COUNT);
   thread->schedule_in(&timer, REARM_INTERVAL);
   REQUIRE(timer.done.wait_until_set());
-  ink_hrtime const elapsed = ink_get_hrtime() - start;
+  REQUIRE(timer.fired_at.size() == static_cast<size_t>(REARM_COUNT));
 
-  INFO(REARM_COUNT << " firings " << ink_hrtime_to_msec(REARM_INTERVAL) << " ms apart took " << ink_hrtime_to_msec(elapsed)
-                   << " ms");
-  CHECK(elapsed < REARM_ELAPSED_MAX);
+  std::vector<ink_hrtime> intervals;
+  for (size_t i = 1; i < timer.fired_at.size(); ++i) {
+    intervals.push_back(timer.fired_at[i] - timer.fired_at[i - 1]);
+  }
+  std::sort(intervals.begin(), intervals.end());
+  ink_hrtime const median = intervals[intervals.size() / 2];
+  INFO("timer re-armed for " << ink_hrtime_to_msec(REARM_INTERVAL) << " ms: median interval " << ink_hrtime_to_usec(median)
+                             << " us, longest " << ink_hrtime_to_usec(intervals.back()) << " us");
+  CHECK(median < REARM_MEDIAN_INTERVAL_MAX);
 }
