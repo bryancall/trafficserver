@@ -23,6 +23,8 @@ import argparse
 import asyncio
 import contextlib
 import ssl
+import statistics
+import time
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -333,6 +335,21 @@ async def run_requests(host: str, port: int, authority: str, server_name: str, r
             print(f"ok {request_case.name}")
 
 
+async def run_timed_requests(host: str, port: int, authority: str, server_name: str, request_case: RequestCase, count: int) -> None:
+    """Send ``count`` copies of one request on one HTTP/3 connection, one after another, and report how long each took."""
+    started = time.monotonic()
+    async with await connect_h3(host, port, server_name) as client:
+        # aioquic hands over the connection once its handshake is done.
+        print(f"handshake: {(time.monotonic() - started) * 1000:.1f} ms", flush=True)
+        durations = []
+        for _ in range(count):
+            request_started = time.monotonic()
+            verify_response(request_case, await client.request(authority, request_case))
+            durations.append(time.monotonic() - request_started)
+    print(f"request times: {', '.join(f'{d * 1000:.1f}' for d in durations)} ms")
+    print(f"median request: {statistics.median(durations) * 1000:.1f} ms")
+
+
 async def run_concurrent_requests(host: str, port: int, authority: str, server_name: str, request_cases: list[RequestCase]) -> None:
     """Run request cases concurrently on one HTTP/3 connection."""
     async with await connect_h3(host, port, server_name) as client:
@@ -607,7 +624,7 @@ async def async_main() -> None:
 
     if args.sequential_requests > 0:
         small_get = RequestCase("py-get-small", b"GET", "/py-get-small", response_size=100)
-        await run_requests(host, port, args.authority, args.server_name, [small_get] * args.sequential_requests)
+        await run_timed_requests(host, port, args.authority, args.server_name, small_get, args.sequential_requests)
         print(f"completed {args.sequential_requests} sequential HTTP/3 requests")
         return
     if args.scenario == "send-buffer-windows":

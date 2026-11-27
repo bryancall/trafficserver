@@ -144,8 +144,9 @@ def run_concurrent_streams(ats_factory: ATSFactory, services: ServiceFactory, re
     :param services: Factory owning support services and their cleanup.
     :param records: Records to set on top of the defaults.
     """
-    if not ats_factory.has_feature("TS_USE_QUIC"):
-        pytest.skip("ATS was built without QUIC")
+    # The bounds are measured against the OpenSSL QUIC backend's event loop.
+    if not (ats_factory.has_feature("TS_USE_QUIC") and ats_factory.has_feature("TS_HAS_OPENSSL_QUIC")):
+        pytest.skip("ATS was built without the OpenSSL QUIC backend")
     if not h2load_supports_http3():
         pytest.skip("h2load with HTTP/3 support is required")
 
