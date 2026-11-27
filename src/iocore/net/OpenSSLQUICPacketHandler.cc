@@ -70,7 +70,8 @@ struct PeerCaptureBioState {
 
   /// Where the datagrams read since the listener last checked its connections came from.
   std::vector<IpEndpoint> peers_read;
-  bool                    peers_read_overflowed{false};
+  /// Set when a datagram arrives once peers_read is at its limit, so that the next pass checks every connection.
+  bool peers_read_full{false};
 
   /// How many datagrams have been read, which tells the listener whether a tick read one.
   uint64_t datagrams_read{0};
@@ -154,7 +155,7 @@ update_last_peer(PeerCaptureBioState &state, BIO_MSG const &msg)
         state.peers_read.push_back(peer);
       }
     } else {
-      state.peers_read_overflowed = true;
+      state.peers_read_full = true;
     }
   }
 }
@@ -798,7 +799,7 @@ QUICPacketHandlerIn::_wake_connections()
   auto            *capture = peer_capture_state(SSL_get_rbio(this->_listener));
   ink_hrtime const now     = ink_get_hrtime();
 
-  if (capture == nullptr || capture->peers_read_overflowed || now >= this->_next_sweep) {
+  if (capture == nullptr || capture->peers_read_full || now >= this->_next_sweep) {
     for (auto const &[peer, vc] : this->_connections) {
       vc->wake_if_openssl_events_pending();
     }
@@ -822,10 +823,10 @@ QUICPacketHandlerIn::_wake_connections()
 
   if (capture != nullptr) {
     capture->peers_read.clear();
-    capture->peers_read_overflowed = false;
+    capture->peers_read_full = false;
   }
 
-  // The report keeps its own schedule, since a pass that checks every connection because the peer list overflowed
+  // The report keeps its own schedule, since a pass that checks every connection because the peer list filled
   // also puts off the sweep.
   if (this->_last_tick_report == 0) {
     this->_last_tick_report = now;
