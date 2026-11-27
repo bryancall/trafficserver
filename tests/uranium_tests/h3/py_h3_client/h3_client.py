@@ -35,6 +35,7 @@ from aioquic.h3.connection import H3Connection, H3_ALPN, FrameType, StreamType, 
 from aioquic.h3.events import DataReceived, HeadersReceived
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.events import ConnectionTerminated, QuicEvent, StreamDataReceived
+from aioquic.quic.logger import QuicLoggerTrace
 
 LARGE_BODY_SIZE = 300000
 SEND_BUFFER_BODY_SIZE = 1048576
@@ -111,14 +112,6 @@ class H3ClientProtocol(QuicConnectionProtocol):
         # response had at that moment.
         self.body_bytes_at_completion: dict[int, dict[int, int]] = {}
         self._terminated: asyncio.Future[ConnectionTerminated] = asyncio.get_running_loop().create_future()
-        # When a CONNECTION_CLOSE from the server arrived. aioquic reports ConnectionTerminated
-        # only after its draining period, three probe timeouts later.
-        self.close_received_at: float | None = None
-
-    def datagram_received(self, data: bytes, addr) -> None:
-        super().datagram_received(data, addr)
-        if self.close_received_at is None and self._quic._close_event is not None:
-            self.close_received_at = time.monotonic()
 
     def quic_event_received(self, event: QuicEvent) -> None:
         event_name = type(event).__name__
@@ -306,14 +299,57 @@ def quic_configuration(server_name: str, max_data: int | None = None, max_stream
     return configuration
 
 
-async def connect_h3(host: str, port: int, server_name: str, max_data: int | None = None, max_stream_data: int | None = None):
+class PacketArrivals(QuicLoggerTrace):
+    """A qlog trace that keeps when each packet arrived and what frames it held, and nothing else."""
+
+    def __init__(self, *, is_client: bool, odcid: bytes) -> None:
+        super().__init__(is_client=is_client, odcid=odcid)
+        self.packets: list[tuple[float, list[dict]]] = []
+
+    def log_event(self, *, category: str, event: str, data: dict) -> None:
+        # aioquic logs a packet before it reads the frames, and adds them to this same list as it does.
+        if event == "packet_received":
+            self.packets.append((time.monotonic(), data["frames"]))
+
+    def first_arrival(self, frame_type: str) -> float | None:
+        """When the first packet holding a frame of this qlog type arrived, or None if none did."""
+        for arrived, frames in self.packets:
+            if any(frame.get("frame_type") == frame_type for frame in frames):
+                return arrived
+        return None
+
+
+class PacketArrivalLogger:
+    """Takes the place of aioquic's QuicLogger so that a connection's packets are timed as they arrive.
+
+    aioquic raises ConnectionTerminated only once its draining period is over, three probe
+    timeouts after the CONNECTION_CLOSE arrives, so the event cannot tell when the server closed.
+    """
+
+    def __init__(self) -> None:
+        self.traces: list[PacketArrivals] = []
+
+    def start_trace(self, is_client: bool, odcid: bytes) -> PacketArrivals:
+        trace = PacketArrivals(is_client=is_client, odcid=odcid)
+        self.traces.append(trace)
+        return trace
+
+    def end_trace(self, trace: QuicLoggerTrace) -> None:
+        pass
+
+
+async def connect_h3(
+    host: str,
+    port: int,
+    server_name: str,
+    max_data: int | None = None,
+    max_stream_data: int | None = None,
+    quic_logger: PacketArrivalLogger | None = None,
+):
     """Open an HTTP/3 connection using the test protocol."""
-    return connect(
-        host,
-        port,
-        configuration=quic_configuration(server_name, max_data=max_data, max_stream_data=max_stream_data),
-        create_protocol=H3ClientProtocol,
-    )
+    configuration = quic_configuration(server_name, max_data=max_data, max_stream_data=max_stream_data)
+    configuration.quic_logger = quic_logger
+    return connect(host, port, configuration=configuration, create_protocol=H3ClientProtocol)
 
 
 def verify_response(request_case: RequestCase, response: ResponseState) -> None:
@@ -375,15 +411,17 @@ async def expect_connection_error(
     action: Callable[[H3ClientProtocol], None],
 ) -> None:
     """Run a malformed action and require ATS to close the QUIC connection."""
-    async with await connect_h3(host, port, server_name) as client:
+    packets = PacketArrivalLogger()
+    async with await connect_h3(host, port, server_name, quic_logger=packets) as client:
         sent = time.monotonic()
         action(client)
         terminated = await client.wait_for_termination()
         if terminated.error_code == 0:
             raise AssertionError(f"{name}: expected non-zero H3/QUIC close error")
-        if client.close_received_at is None:
+        closed = packets.traces[0].first_arrival("connection_close")
+        if closed is None:
             raise AssertionError(f"{name}: the connection ended without a CONNECTION_CLOSE from the server")
-        print(f"ok {name} error={terminated.error_code} closed in {(client.close_received_at - sent) * 1000:.1f} ms")
+        print(f"ok {name} error={terminated.error_code} closed in {(closed - sent) * 1000:.1f} ms")
 
 
 async def run_edge_cases(host: str, port: int, authority: str, server_name: str) -> None:
