@@ -24,6 +24,7 @@
 #include "P_QUICPacketHandler.h"
 #include "P_QUICNetProcessor.h"
 #include "P_QUICNetVConnection.h"
+#include "P_QUICPeerList.h"
 #include "P_SSLCertLookup.h"
 #include "P_UnixNet.h"
 #include "iocore/net/QUICMultiCertConfigLoader.h"
@@ -69,9 +70,7 @@ struct PeerCaptureBioState {
   bool       have_last_peer{false};
 
   /// Where the datagrams read since the listener last checked its connections came from.
-  std::vector<IpEndpoint> peers_read;
-  /// Set when a datagram arrives once peers_read is at its limit, so that the next pass checks every connection.
-  bool peers_read_full{false};
+  QUICPeerList peers_read{OPENSSL_QUIC_MAX_PEERS_PER_PASS};
 
   /// How many datagrams have been read, which tells the listener whether a tick read one.
   uint64_t datagrams_read{0};
@@ -148,15 +147,7 @@ update_last_peer(PeerCaptureBioState &state, BIO_MSG const &msg)
     state.last_peer      = peer;
     state.have_last_peer = true;
     active_peer_capture  = &state;
-
-    if (state.peers_read.size() < OPENSSL_QUIC_MAX_PEERS_PER_PASS) {
-      // Datagrams from one peer tend to arrive together, and one entry covers the run.
-      if (state.peers_read.empty() || !ats_ip_addr_port_eq(&state.peers_read.back().sa, &peer.sa)) {
-        state.peers_read.push_back(peer);
-      }
-    } else {
-      state.peers_read_full = true;
-    }
+    state.peers_read.record(peer);
   }
 }
 
@@ -805,12 +796,11 @@ QUICPacketHandlerIn::_wake_connections()
   auto            *capture = peer_capture_state(SSL_get_rbio(this->_listener));
   ink_hrtime const now     = ink_get_hrtime();
 
-  bool const check_all = capture == nullptr || capture->peers_read_full || now >= this->_next_sweep;
+  bool const check_all = capture == nullptr || capture->peers_read.full() || now >= this->_next_sweep;
   // Take the peer list before calling into any connection, so that a datagram read meanwhile goes on the next pass's
   // list rather than onto the one being walked.
   if (capture != nullptr) {
-    this->_peers_to_check.swap(capture->peers_read);
-    capture->peers_read_full = false;
+    capture->peers_read.take(this->_peers_to_check);
   }
 
   auto wake = [this](QUICNetVConnection *vc) {
