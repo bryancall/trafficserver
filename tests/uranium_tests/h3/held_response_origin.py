@@ -63,6 +63,22 @@ def content_length(head: bytes) -> int:
     return 0
 
 
+def proxy_closed(connection: socket.socket) -> bool:
+    """Return whether the proxy has closed its side of the connection.
+
+    A send to a socket whose peer has closed still succeeds, so a held response is only known to reach a waiting proxy
+    if the connection is still open when it is sent.
+
+    :param connection: The accepted connection, whose request has been read in full.
+    """
+    try:
+        return connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+
+
 def serve(connection: socket.socket, delay: float, no_response: bool, partial_body: bool) -> None:
     """Read one request, hold the response if the path asks for it, then answer.
 
@@ -93,6 +109,9 @@ def serve(connection: socket.socket, delay: float, no_response: bool, partial_bo
                 )
                 print(f"{path}: sent part of the body", flush=True)
                 time.sleep(delay)
+                if proxy_closed(connection):
+                    print(f"{path}: proxy closed during the response body", flush=True)
+                    return
                 connection.sendall(body[65536:])
                 print(f"{path}: responded", flush=True)
             except OSError:
@@ -103,6 +122,9 @@ def serve(connection: socket.socket, delay: float, no_response: bool, partial_bo
             if no_response:
                 print(f"{path}: closed without a response", flush=True)
                 return
+        if proxy_closed(connection):
+            print(f"{path}: proxy closed before the response", flush=True)
+            return
         try:
             connection.sendall(RESPONSE)
             print(f"{path}: responded", flush=True)
