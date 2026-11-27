@@ -112,6 +112,8 @@ class H3ClientProtocol(QuicConnectionProtocol):
         # response had at that moment.
         self.body_bytes_at_completion: dict[int, dict[int, int]] = {}
         self._terminated: asyncio.Future[ConnectionTerminated] = asyncio.get_running_loop().create_future()
+        # When the last request sent its last byte, which is when its answer can start.
+        self.request_sent_at = 0.0
 
     def quic_event_received(self, event: QuicEvent) -> None:
         event_name = type(event).__name__
@@ -150,7 +152,11 @@ class H3ClientProtocol(QuicConnectionProtocol):
         if waiter is not None and not waiter.done():
             waiter.set_result(self._responses[stream_id])
 
-    async def request(self, authority: str, request_case: RequestCase) -> ResponseState:
+    async def request(self, authority: str, request_case: RequestCase, body_pause: float = 0.0) -> ResponseState:
+        """Send a request and wait for its response.
+
+        :param body_pause: If above 0, send the first half of the body, wait this many seconds, then send the rest.
+        """
         stream_id = self._quic.get_next_available_stream_id()
         waiter: asyncio.Future[ResponseState] = asyncio.get_running_loop().create_future()
         self._waiters[stream_id] = waiter
@@ -176,9 +182,16 @@ class H3ClientProtocol(QuicConnectionProtocol):
 
         request_body = generated_body(request_case.request_size)
         self._http.send_headers(stream_id, headers, end_stream=not request_body)
+        if request_body and body_pause > 0:
+            half = len(request_body) // 2
+            self._http.send_data(stream_id, request_body[:half], end_stream=False)
+            self.transmit()
+            await asyncio.sleep(body_pause)
+            request_body = request_body[half:]
         if request_body:
             self._http.send_data(stream_id, request_body, end_stream=True)
         self.transmit()
+        self.request_sent_at = time.monotonic()
 
         try:
             return await asyncio.wait_for(waiter, timeout=30)
@@ -379,17 +392,21 @@ async def run_requests(host: str, port: int, authority: str, server_name: str, r
             print(f"ok {request_case.name}")
 
 
-async def run_timed_requests(host: str, port: int, authority: str, server_name: str, request_case: RequestCase, count: int) -> None:
-    """Send ``count`` copies of one request on one HTTP/3 connection, one after another, and report how long each took."""
+async def run_timed_requests(
+    host: str, port: int, authority: str, server_name: str, request_case: RequestCase, count: int, body_pause: float = 0.0
+) -> None:
+    """Send ``count`` copies of one request on one HTTP/3 connection, one after another, and report how long each took.
+
+    Each is timed from its last byte sent to its whole answer, which leaves out a pause in the middle of its body.
+    """
     started = time.monotonic()
     async with await connect_h3(host, port, server_name) as client:
         # aioquic hands over the connection once its handshake is done.
         print(f"handshake: {(time.monotonic() - started) * 1000:.1f} ms", flush=True)
         durations = []
         for _ in range(count):
-            request_started = time.monotonic()
-            verify_response(request_case, await client.request(authority, request_case))
-            durations.append(time.monotonic() - request_started)
+            verify_response(request_case, await client.request(authority, request_case, body_pause))
+            durations.append(time.monotonic() - client.request_sent_at)
     print(f"request times: {', '.join(f'{d * 1000:.1f}' for d in durations)} ms")
     print(f"median request: {statistics.median(durations) * 1000:.1f} ms")
 
@@ -634,6 +651,12 @@ async def async_main() -> None:
         help="Only send this many small GETs, one after another, on one connection",
     )
     parser.add_argument(
+        "--split-body-pause",
+        type=float,
+        default=0.0,
+        help="With --sequential-requests, send small POSTs instead, each body in two halves this many seconds apart",
+    )
+    parser.add_argument(
         "--scenario",
         choices=(
             "interop",
@@ -672,8 +695,13 @@ async def async_main() -> None:
     port = int(port_text)
 
     if args.sequential_requests > 0:
-        small_get = RequestCase("py-get-small", b"GET", "/py-get-small", response_size=100)
-        await run_timed_requests(host, port, args.authority, args.server_name, small_get, args.sequential_requests)
+        if args.split_body_pause > 0:
+            request_case = RequestCase("py-post-small", b"POST", "/py-post-small", request_size=100, response_size=100)
+        else:
+            request_case = RequestCase("py-get-small", b"GET", "/py-get-small", response_size=100)
+        await run_timed_requests(
+            host, port, args.authority, args.server_name, request_case, args.sequential_requests, args.split_body_pause
+        )
         print(f"completed {args.sequential_requests} sequential HTTP/3 requests")
         return
     if args.scenario == "send-buffer-windows":

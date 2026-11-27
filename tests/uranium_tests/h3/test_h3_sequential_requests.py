@@ -27,14 +27,21 @@ TEST_DIRECTORY = Path(__file__).parent
 
 H3_PYTHON_CLIENT__replay = "replays/h3_server_for_python_client.replay.yaml"
 
-REQUESTS = 20
+# More requests than the 100 streams a client may open at first, so that the connection must
+# give the client more stream credit as its requests finish.
+REQUESTS = 150
 
-# Each GET waits for the one before it, so a datagram is all that tells the connection there
-# is a new request. A listener that wakes a connection only on its 100 ms sweep leaves each
-# request waiting for the next sweep, and since each request follows an answer a sweep sent,
-# that wait is nearly the whole interval. One that wakes the connection for its datagram
+# Each request waits for the one before it, so a datagram is all that tells the connection
+# there is a new request. A listener that wakes a connection only on its 100 ms sweep leaves
+# each request waiting for the next sweep, and since each request follows an answer a sweep
+# sent, that wait is nearly the whole interval. One that wakes the connection for its datagram
 # answers in the time the request takes, a few milliseconds even on a debug or ASAN build.
 MEDIAN_REQUEST_MAX_MS = 25
+
+# A POST whose body arrives in two halves this far apart: the first half arrives with the
+# request's new stream, and the second on a stream the connection already reads, which has
+# to wake the connection on its own. Each POST is timed from its second half.
+SPLIT_BODY_PAUSE_SECONDS = 0.02
 
 MEDIAN_RE = re.compile(r"^median request: ([0-9.]+) ms$", re.MULTILINE)
 TIMES_RE = re.compile(r"^request times: (.*) ms$", re.MULTILINE)
@@ -75,13 +82,15 @@ def configure_ats(ats_factory: ATSFactory, records: dict[str, int], *, _server: 
     return ats
 
 
-def configure_client(services: ServiceFactory, *, _ats: ATS) -> ProcessService:
-    """Create the aioquic client that sends the GETs one after another and times them.
+def configure_client(services: ServiceFactory, request: str, *, _ats: ATS) -> ProcessService:
+    """Create the aioquic client that sends the requests one after another and times them.
 
     :param services: Factory owning support services and their cleanup.
+    :param request: "get" for small GETs, or "split-post" for small POSTs that pause in the middle of their bodies.
     :param _ats: Test-local ats configured by the test.
     """
 
+    split = ("--split-body-pause", str(SPLIT_BODY_PAUSE_SECONDS)) if request == "split-post" else ()
     return services.process(
         "client",
         (
@@ -95,27 +104,30 @@ def configure_client(services: ServiceFactory, *, _ats: ATS) -> ProcessService:
             "py.example.com",
             "--sequential-requests",
             str(REQUESTS),
+            *split,
         ),
     )
 
 
+@pytest.mark.parametrize("request_kind", ["get", "split-post"])
 @pytest.mark.parametrize("wake_idle_connections", [0, 1], ids=["datagram-wakes", "woken-connections"])
 def test_h3_sequential_requests_are_answered_at_once(
-    ats_factory: ATSFactory, services: ServiceFactory, wake_idle_connections: int
+    ats_factory: ATSFactory, services: ServiceFactory, wake_idle_connections: int, request_kind: str
 ) -> None:
-    """GETs sent one after another on one HTTP/3 connection are each answered without waiting for a sweep.
+    """Requests sent one after another on one HTTP/3 connection are each answered without waiting for a sweep.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
     :param wake_idle_connections: proxy.config.quic.server.wake_idle_connections, which runs every connection every
         2 ms in place of the wake-ups for its datagrams.
+    :param request_kind: "get" or "split-post", as configure_client() takes it.
     """
     if not (ats_factory.has_feature("TS_USE_QUIC") and ats_factory.has_feature("TS_HAS_OPENSSL_QUIC")):
         pytest.skip("ATS was built without the OpenSSL QUIC backend")
 
     _server = configure_server(services)
     _ats = configure_ats(ats_factory, {"proxy.config.quic.server.wake_idle_connections": wake_idle_connections}, _server=_server)
-    _client = configure_client(services, _ats=_ats)
+    _client = configure_client(services, request_kind, _ats=_ats)
 
     _server.start()
     _ats.start()
@@ -128,6 +140,6 @@ def test_h3_sequential_requests_are_answered_at_once(
     assert median is not None and times is not None, f"the client did not report its request times:\n{result.stdout}"
     median_ms = float(median.group(1))
     assert median_ms <= MEDIAN_REQUEST_MAX_MS, (
-        f"the median of {REQUESTS} sequential GETs took {median_ms:.1f} ms, more than {MEDIAN_REQUEST_MAX_MS} ms; "
+        f"the median of {REQUESTS} sequential requests ({request_kind}) took {median_ms:.1f} ms, more than {MEDIAN_REQUEST_MAX_MS} ms; "
         f"each took {times.group(1)} ms"
     )
