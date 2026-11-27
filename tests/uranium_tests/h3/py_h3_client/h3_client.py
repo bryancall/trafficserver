@@ -566,19 +566,23 @@ async def run_close_with_requests_pending(
     request_size: int,
     close_after: float,
     wait: float,
+    first_index: int,
 ) -> None:
     """Close the connection while the requests still wait on the origin, then make sure ATS still serves.
 
     The origin holds /held responses, so each request is still in progress when the client closes the
     whole QUIC connection. After ``wait`` seconds, long enough for the origin to finish with the held
     requests, a request on a new connection must still succeed.
+
+    ``first_index`` numbers the held paths, so that clients run together ask for paths of their own and
+    one client's requests do not wait on another's in the cache.
     """
     async with await connect_h3(host, port, server_name) as client:
         pending = [
             asyncio.ensure_future(
                 client.request(authority, RequestCase(f"held-{index}", method, f"/held/{index}", request_size=request_size))
             )
-            for index in range(streams)
+            for index in range(first_index, first_index + streams)
         ]
         await asyncio.sleep(close_after)
         client.close()
@@ -658,6 +662,7 @@ async def async_main() -> None:
     parser.add_argument(
         "--close-after", type=float, default=0.5, help="Seconds close-with-requests-pending waits before closing the connection"
     )
+    parser.add_argument("--first-index", type=int, default=0, help="Number of the first held path for close-with-requests-pending")
     parser.add_argument("--path", default="/", help="Request path for fetch")
     args = parser.parse_args()
 
@@ -715,6 +720,7 @@ async def async_main() -> None:
             args.request_size,
             args.close_after,
             args.wait,
+            args.first_index,
         )
         print("completed close-with-requests-pending", flush=True)
         return

@@ -41,6 +41,17 @@ CONNECT_RETRIES = 3
 # ORIGIN_DELAY_SECONDS wait for each of its 1 + CONNECT_RETRIES origin attempts (about 12 s), lasts that long. The
 # other holds took 0.5 to 2.5 s on a Debug build, far below it.
 IDLE_TIMEOUT_MS = 8000
+# Client connections in the get-retried case. Each passes the idle timeout, so each must warn on its own: a warning
+# throttled per call site would show only the first of them.
+DROP_CONNECTIONS = 2
+# How long ATS gets to write the diags.log lines that follow the debug line wait_for_kept_connections_freed() sees.
+DIAGS_TIMEOUT_SECONDS = 10
+WARNING_RE = (
+    r"QUIC connection \[[^\]]*\] closed \d+ ms ago and is still kept for (\d+) unfinished transactions, the first on "
+    r"stream (\d+), past (\d+) ms \(the configured proxy\.config\.quic\.no_activity_timeout_in, or 30000 ms when that "
+    r"is 0\)"
+)
+NOTE_RE = r"QUIC connection \[[^\]]*\] that was kept after it closed is freed after (\d+) ms"
 
 
 def configure_origin(services: ServiceFactory, port: int, origin_mode: str) -> ProcessService:
@@ -94,32 +105,56 @@ def configure_ats(ats_factory: ATSFactory, origin_port: int) -> ATS:
     return ats
 
 
-def wait_for_kept_connection_freed(ats: ATS, min_hold_ms: int) -> None:
-    """Make sure ATS kept the closed connection for at least min_hold_ms, then freed it.
+def wait_for_kept_connections_freed(ats: ATS, connections: int, min_hold_ms: int) -> None:
+    """Make sure ATS kept each closed connection for at least min_hold_ms, then freed it.
 
-    :param ats: The Traffic Server whose debug log records the connection's lifetime.
+    :param ats: The Traffic Server whose debug log records the connections' lifetimes.
+    :param connections: How many closed connections ATS must keep.
     :param min_hold_ms: The shortest hold to accept, which rules out a free on one of the first few checks.
     """
 
     deadline = time.monotonic() + FREE_TIMEOUT_SECONDS
     while True:
         log = ats.traffic_out.read_text(errors="replace")
-        kept = re.search(r"\[([^\]]*)\] Keep the closed connection", log)
-        if kept is not None:
-            freed = re.search(re.escape(f"[{kept.group(1)}]") + r" Free the kept connection after (\d+) ms", log[kept.end() :])
-            if freed is not None:
-                assert int(freed.group(1)) >= min_hold_ms, f"ATS freed the kept connection after {freed.group(1)} ms"
-                return
+        kept = re.findall(r"\[([^\]]*)\] Keep the closed connection", log)
+        freed = dict(re.findall(r"\[([^\]]*)\] Free the kept connection after (\d+) ms", log))
+        if len(kept) >= connections and all(cid in freed for cid in kept):
+            for cid in kept:
+                assert int(freed[cid]) >= min_hold_ms, f"ATS freed the kept connection [{cid}] after {freed[cid]} ms"
+            return
         assert time.monotonic() < deadline, (
-            "ATS never freed the closed connection" if kept else "ATS did not keep the closed connection for its transactions"
+            f"ATS never freed the closed connections it kept: {kept}, freed: {freed}"
+            if len(kept) >= connections
+            else f"ATS kept {len(kept)} of {connections} closed connections for their transactions"
         )
         time.sleep(0.5)
 
 
-def configure_client(services: ServiceFactory, ats: ATS, method: str, request_size: int, close_after: float) -> ProcessService:
+def wait_for_diags(ats: ATS, expression: str, count: int) -> list:
+    """Wait until diags.log has at least count lines matching expression, and return every match.
+
+    :param ats: The Traffic Server whose diags.log to read.
+    :param expression: Regular expression for the line, with groups for the values to return.
+    :param count: The fewest matches to wait for.
+    """
+
+    deadline = time.monotonic() + DIAGS_TIMEOUT_SECONDS
+    while True:
+        diags = ats.diags_log.read_text(errors="replace")
+        matches = re.findall(expression, diags)
+        if len(matches) >= count:
+            return matches
+        assert time.monotonic() < deadline, f"Expected {count} matches for {expression!r} in diags.log:\n{diags}"
+        time.sleep(0.2)
+
+
+def configure_client(
+    services: ServiceFactory, index: int, ats: ATS, method: str, request_size: int, close_after: float
+) -> ProcessService:
     """Create the aioquic client that closes its connection with requests pending.
 
     :param services: Factory for bespoke support processes.
+    :param index: Which of the test's clients this is. Each holds STREAMS paths of its own.
     :param ats: Traffic Server the client connects to.
     :param method: Request method for the held requests.
     :param request_size: Request body size for the held requests.
@@ -127,7 +162,7 @@ def configure_client(services: ServiceFactory, ats: ATS, method: str, request_si
     """
 
     return services.process(
-        "client",
+        f"client-{index}",
         (
             sys.executable,
             TEST_DIRECTORY / "py_h3_client" / "h3_client.py",
@@ -149,18 +184,21 @@ def configure_client(services: ServiceFactory, ats: ATS, method: str, request_si
             str(close_after),
             "--wait",
             str(WAIT_AFTER_CLOSE_SECONDS),
+            "--first-index",
+            str(index * STREAMS),
         ),
     )
 
 
-def held_path_lines(origin: ProcessService, event: str) -> dict[str, int]:
+def held_path_lines(origin: ProcessService, event: str, paths: int) -> dict[str, int]:
     """Count the origin's log lines for each held request path.
 
     :param origin: The origin that holds its responses.
     :param event: The event logged after the path, such as "request complete".
+    :param paths: How many held paths the clients asked for, from /held/0 on.
     """
 
-    counts = {f"/held/{i}": 0 for i in range(STREAMS)}
+    counts = {f"/held/{i}": 0 for i in range(paths)}
     for path in re.findall(rf"^(/held/\d+): {re.escape(event)}$", origin.output, re.MULTILINE):
         counts[path] = counts.get(path, 0) + 1
     return counts
@@ -169,8 +207,8 @@ def held_path_lines(origin: ProcessService, event: str) -> dict[str, int]:
 def held_lines(origin: ProcessService, event: str) -> int:
     """Count the origin's log lines for the held requests alone.
 
-    The client's later requests reach the origin too. A count over every line let the get-retried case pass with no
-    retry at all.
+    The client's later requests reach the origin too, so a count over every line would pass with held requests
+    missing.
 
     :param origin: The origin that holds its responses.
     :param event: The event logged after the path, such as "request complete" or "responded".
@@ -243,45 +281,44 @@ def test_h3_client_close_with_requests_pending(
     origin_port = services.allocate_port()
     _origin = configure_origin(services, origin_port, origin_mode)
     _ats = configure_ats(ats_factory, origin_port)
-    _client = configure_client(services, _ats, method, request_size, close_after)
+    connections = DROP_CONNECTIONS if origin_mode == "drop" else 1
+    _clients = [configure_client(services, i, _ats, method, request_size, close_after) for i in range(connections)]
 
     _origin.start()
     _ats.start()
-    result = _client.run(timeout=WAIT_AFTER_CLOSE_SECONDS + 60)
-    assert result.returncode == 0, result.output
-    assert f"closed the connection with {STREAMS} requests pending" in result.stdout, result.output
-    assert "ok after-close" in result.stdout, result.output
+    for client in _clients:
+        client.start()
+    for client in _clients:
+        result = client.wait(timeout=WAIT_AFTER_CLOSE_SECONDS + 60)
+        assert result.returncode == 0, result.output
+        assert f"closed the connection with {STREAMS} requests pending" in result.stdout, result.output
+        assert "ok after-close" in result.stdout, result.output
     assert _ats.is_running, _ats.process_output
     if origin_mode == "drop":
-        # Each dropped GET must have been sent at least once more after the client left.
-        attempts = held_path_lines(_origin, "request complete")
+        # Each dropped GET must have been sent at least once more after its client left.
+        attempts = held_path_lines(_origin, "request complete", connections * STREAMS)
         assert all(n >= 2 for n in attempts.values()), attempts
     else:
         # Every held request must have reached the origin once, or the client left with fewer requests pending, and
         # the origin must have answered each of them after the client left.
         assert held_lines(_origin, "request complete") == STREAMS, _origin.output
         assert held_lines(_origin, "responded") == STREAMS, _origin.output
-    wait_for_kept_connection_freed(_ats, MIN_HOLD_MS)
-    # A hold past the idle timeout must say so once, not on every retry, and a shorter one not at all. The warning
-    # names what holds the connection, and once the connection is freed a note says how long the hold lasted.
-    diags = _ats.diags_log.read_text(errors="replace")
-    warnings = re.findall(
-        r"QUIC connection \[[^\]]*\] closed \d+ ms ago and is still kept for (\d+) unfinished transactions, the first on "
-        r"stream (\d+), past (\d+) ms \(the configured proxy\.config\.quic\.no_activity_timeout_in, or 30000 ms when "
-        r"that is 0\)",
-        diags,
-    )
-    notes = re.findall(r"QUIC connection \[[^\]]*\] that was kept after it closed is freed after (\d+) ms", diags)
+    wait_for_kept_connections_freed(_ats, connections, MIN_HOLD_MS)
+    # A hold past the idle timeout must say so once for each connection, not on every retry, and a shorter one not at
+    # all. The warning names what holds the connection, and a note says how long a hold that warned lasted.
     if origin_mode == "drop":
-        assert len(warnings) == 1, diags
-        held, first_stream, warn_after_ms = (int(v) for v in warnings[0])
-        assert 1 <= held <= STREAMS, warnings
-        # The held requests are on client-initiated bidirectional streams.
-        assert first_stream % 4 == 0 and first_stream < 4 * STREAMS, warnings
-        assert warn_after_ms == IDLE_TIMEOUT_MS, warnings
-        assert len(notes) == 1 and int(notes[0]) >= IDLE_TIMEOUT_MS, diags
-    else:
-        assert warnings == [] and notes == [], diags
+        # At the warning, IDLE_TIMEOUT_MS into the hold, every held request is still on one of its origin attempts.
+        warnings = wait_for_diags(_ats, WARNING_RE, connections)
+        assert len(warnings) == connections, warnings
+        for warning in warnings:
+            held, first_stream, warn_after_ms = (int(v) for v in warning)
+            assert held == STREAMS, warnings
+            # The held requests are on client-initiated bidirectional streams.
+            assert first_stream % 4 == 0 and first_stream < 4 * STREAMS, warnings
+            assert warn_after_ms == IDLE_TIMEOUT_MS, warnings
+        # The note is throttled per call site, so connections freed together may log fewer notes than warnings.
+        notes = wait_for_diags(_ats, NOTE_RE, 1)
+        assert len(notes) <= connections and all(int(ms) >= IDLE_TIMEOUT_MS for ms in notes), notes
 
     # The free must leave ATS able to serve a new connection.
     assert _ats.is_running, _ats.process_output
@@ -293,3 +330,7 @@ def test_h3_client_close_with_requests_pending(
     else:
         assert "fetched /after-free: status 200, 0 bytes" in fetch(services, _ats, "after-free", "/after-free")
     assert _ats.is_running, _ats.process_output
+    if origin_mode != "drop":
+        # Read last, well after the free, so that a line logged just after it would be here.
+        diags = _ats.diags_log.read_text(errors="replace")
+        assert re.findall(WARNING_RE, diags) == [] and re.findall(NOTE_RE, diags) == [], diags

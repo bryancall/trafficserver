@@ -252,16 +252,17 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
       this->_unschedule_openssl_event();
       SET_HANDLER(&QUICNetVConnection::state_free_deferred);
     } else if (this->_free_deferred_warn_at != 0 && now >= this->_free_deferred_warn_at) {
-      // The count and the first stream tell a long cache fill, one transaction that keeps sending, from HttpSMs that
-      // never finish.
+      // The count and the first stream say which transactions to look for. A hold that ends can be followed by the note
+      // below; an HttpSM that never finishes leaves only this warning. It is logged once per kept connection and not
+      // throttled per call site, because a throttle would hide a connection whose HttpSM is stuck behind another
+      // connection's warning for the whole throttling interval.
       QUICStreamId first_stream_id = 0;
       size_t const held            = this->_application_map->held_transactions(first_stream_id);
-      SiteThrottledWarning("QUIC connection [%s] closed %" PRId64 " ms ago and is still kept for %zu unfinished transactions, "
-                           "the first on stream %" PRIu64 ", past %" PRId64 " ms (the configured "
-                           "proxy.config.quic.no_activity_timeout_in, or %" PRIu32 " ms when that is 0)",
-                           this->cids().data(), ink_hrtime_to_msec(now - this->_free_deferred_at), held, first_stream_id,
-                           ink_hrtime_to_msec(this->_free_deferred_warn_at - this->_free_deferred_at),
-                           FREE_DEFERRED_WARN_DEFAULT_MS);
+      Warning("QUIC connection [%s] closed %" PRId64 " ms ago and is still kept for %zu unfinished transactions, the first on "
+              "stream %" PRIu64 ", past %" PRId64 " ms (the configured proxy.config.quic.no_activity_timeout_in, or %" PRIu32
+              " ms when that is 0)",
+              this->cids().data(), ink_hrtime_to_msec(now - this->_free_deferred_at), held, first_stream_id,
+              ink_hrtime_to_msec(this->_free_deferred_warn_at - this->_free_deferred_at), FREE_DEFERRED_WARN_DEFAULT_MS);
       this->_free_deferred_warn_at = 0;
     }
     if (this->_free_retry_event == nullptr) {
@@ -276,7 +277,8 @@ QUICNetVConnection::free_thread(EThread * /* t ATS_UNUSED */)
   if (this->_free_deferred_at != 0) {
     int64_t const kept_ms = ink_hrtime_to_msec(ink_get_hrtime() - this->_free_deferred_at);
     QUICConDebug("Free the kept connection after %" PRId64 " ms", kept_ms);
-    // A connection that warned it was still kept says when the hold ended, so the warning is not the last word on it.
+    // A connection that warned it was still kept notes how long the hold lasted. The note is throttled per call site,
+    // so while many kept connections are freed, some warnings have no note to go with them.
     if (this->_free_deferred_warn_at == 0) {
       SiteThrottledNote("QUIC connection [%s] that was kept after it closed is freed after %" PRId64 " ms", this->cids().data(),
                         kept_ms);
