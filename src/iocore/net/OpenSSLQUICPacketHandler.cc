@@ -774,9 +774,14 @@ QUICPacketHandlerIn::_note_failure(FailureWarning &warning, char const *what, ch
   if (warning.warned_at != 0 && now - warning.warned_at < OPENSSL_QUIC_FAILURE_WARNING_INTERVAL) {
     return;
   }
-  Warning("OpenSSL QUIC listener on fd %d: %s (%s), %" PRIu64 " time(s) since the last such warning; the listener does "
-          "more work on every pass while this lasts",
-          this->server.sock.get_fd(), what, detail, warning.count);
+  if (warning.warned_at == 0) {
+    Warning("OpenSSL QUIC listener on fd %d: %s (%s); the listener does more work on every pass while this lasts",
+            this->server.sock.get_fd(), what, detail);
+  } else {
+    Warning("OpenSSL QUIC listener on fd %d: %s (%s), %" PRIu64 " time(s) since the last such warning; the listener "
+            "does more work on every pass while this lasts",
+            this->server.sock.get_fd(), what, detail, warning.count);
+  }
   warning.warned_at = now;
   warning.count     = 0;
 }

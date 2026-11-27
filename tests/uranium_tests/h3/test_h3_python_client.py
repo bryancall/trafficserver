@@ -27,7 +27,8 @@ TEST_DIRECTORY = Path(__file__).parent
 H3_PYTHON_CLIENT__replay = "replays/h3_server_for_python_client.replay.yaml"
 
 # A bad frame closes the connection while ATS handles it, and SSL_shutdown_ex() sends the
-# CONNECTION_CLOSE as part of that call. This guards against a close that waits for the
+# CONNECTION_CLOSE as soon as no stream has data left to flush, which for these requests is
+# during that call. This guards against a close that waits for the
 # listener's 100 ms sweep before anything reaches the client. It does not time the pass that
 # tears the connection down afterwards, which the client cannot see.
 CONNECTION_CLOSE_MAX_MS = 25
