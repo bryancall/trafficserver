@@ -102,3 +102,21 @@ TEST_CASE("Taking the list empties it and clears full", "[quic]")
   list.record(peer(1000));
   CHECK(ports(list.peers()) == std::vector<int>{1000});
 }
+
+TEST_CASE("Taking the list into one that still holds peers keeps only the new ones", "[quic]")
+{
+  // The two vectors trade buffers, so whatever the caller left in its own goes into the live list unless take()
+  // clears it first. A leftover peer would be checked again, and could leave a full list with no room to record.
+  QUICPeerList list(2);
+  list.record(peer(1000));
+
+  std::vector<IpEndpoint> taken{peer(2000), peer(2001)};
+  list.take(taken);
+  CHECK(ports(taken) == std::vector<int>{1000});
+  CHECK(list.peers().empty());
+
+  list.record(peer(1001));
+  list.record(peer(1002));
+  CHECK(ports(list.peers()) == std::vector<int>{1001, 1002});
+  CHECK_FALSE(list.full());
+}

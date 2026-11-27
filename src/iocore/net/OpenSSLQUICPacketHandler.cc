@@ -832,9 +832,6 @@ QUICPacketHandlerIn::_wake_connections()
     }
   }
 
-  // Cleared rather than freed, so that the two lists trade buffers from pass to pass without allocating.
-  this->_peers_to_check.clear();
-
   // The report keeps its own schedule, since a pass that checks every connection because the peer list filled
   // also puts off the sweep.
   if (this->_last_tick_report == 0) {

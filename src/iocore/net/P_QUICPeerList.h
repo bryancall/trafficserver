@@ -67,19 +67,21 @@ public:
     return this->_peers;
   }
 
-  /** Hands the recorded peers to @a out and starts a new, empty list that is not full.
+  /** Hands the recorded peers to @a out, in place of what it held, and starts a new, empty list that is not full.
    *
-   * @a out must be empty. The two vectors trade buffers, so that taking the list from pass to pass does not allocate.
+   * The two vectors trade buffers, so that taking the list from pass to pass does not allocate. @a out is cleared
+   * first, since what it held would otherwise become the new list.
    */
   void
   take(std::vector<IpEndpoint> &out)
   {
+    out.clear();
     out.swap(this->_peers);
     this->_full = false;
   }
 
 private:
-  size_t                  _limit;
+  size_t const            _limit;
   std::vector<IpEndpoint> _peers;
   bool                    _full = false;
 };
