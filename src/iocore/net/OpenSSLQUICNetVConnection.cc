@@ -478,9 +478,9 @@ QUICNetVConnection::close_quic_connection(QUICConnectionErrorUPtr error)
       args.quic_error_code = error->code;
       args.quic_reason     = error->msg;
     }
-    SSL_shutdown_ex(this->_ssl, SSL_SHUTDOWN_FLAG_NO_BLOCK, &args, sizeof(args));
-    // SSL_shutdown_ex() sends the CONNECTION_CLOSE itself, but a caller can close outside a pass, and only a pass
-    // sees the connection closed and tears it down. Without one, that waits for the listener's next wake.
+    this->_log_openssl_shutdown(SSL_shutdown_ex(this->_ssl, SSL_SHUTDOWN_FLAG_NO_BLOCK, &args, sizeof(args)));
+    // SSL_shutdown_ex() sends the CONNECTION_CLOSE itself, but a caller can close outside a pass, and only a pass can
+    // tear the connection down, once it sees it closed. Without one, that waits for the listener's next wake.
     this->_schedule_openssl_event(false);
   }
 }
@@ -489,9 +489,23 @@ void
 QUICNetVConnection::reset_quic_connection()
 {
   if (this->_ssl != nullptr) {
-    SSL_shutdown_ex(this->_ssl, SSL_SHUTDOWN_FLAG_RAPID | SSL_SHUTDOWN_FLAG_NO_BLOCK, nullptr, 0);
-    // As in close_quic_connection(), a pass tears the connection down.
+    this->_log_openssl_shutdown(SSL_shutdown_ex(this->_ssl, SSL_SHUTDOWN_FLAG_RAPID | SSL_SHUTDOWN_FLAG_NO_BLOCK, nullptr, 0));
+    // As in close_quic_connection(), only a pass can tear the connection down.
     this->_schedule_openssl_event(false);
+  }
+}
+
+void
+QUICNetVConnection::_log_openssl_shutdown(int result)
+{
+  // SSL_shutdown_ex() returns 1 only once the connection is terminated. 0, the usual result for a call that does not
+  // block, means OpenSSL has begun the close and has the rest still to do; below 0, the call failed. Either way the
+  // close is not finished when the call returns, and these lines say which of the two a slow teardown met.
+  if (result < 0) {
+    QUICConDebug("SSL_shutdown_ex failed (%d): %s", result, ERR_error_string(ERR_get_error(), nullptr));
+    ERR_clear_error();
+  } else if (result == 0) {
+    QUICConDebug("SSL_shutdown_ex returned 0: OpenSSL has begun the close and not finished it");
   }
 }
 

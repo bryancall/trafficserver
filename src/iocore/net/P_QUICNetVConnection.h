@@ -325,6 +325,7 @@ private:
   void     _unschedule_openssl_event();
   bool     _openssl_connection_closed() const;
   bool     _openssl_events_pending(bool &poll_failed);
+  void     _log_openssl_shutdown(int result);
 
   /// Kept between polls so that polling a quiet connection does not allocate.
   std::vector<SSL_POLL_ITEM> _openssl_poll_items;
