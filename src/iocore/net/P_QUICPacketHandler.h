@@ -34,6 +34,7 @@
 #include <functional>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 #elif TS_HAS_QUICHE
 #include <quiche.h>
 #endif
@@ -134,6 +135,8 @@ private:
    * they share the listener's OpenSSL reactor.
    */
   std::unordered_multimap<IpEndpoint, QUICNetVConnection *, PeerHash, PeerEqual> _connections;
+  /// The peers whose connections the current _wake_connections() pass checks, taken from the capture BIO's list.
+  std::vector<IpEndpoint> _peers_to_check;
   /// When _wake_connections() next checks every connection rather than only those it read datagrams for.
   ink_hrtime _next_sweep = 0;
   /// When the listener last reported its ticks under the openssl_quic debug tag, about every sweep interval, and how

@@ -799,13 +799,21 @@ QUICPacketHandlerIn::_wake_connections()
   auto            *capture = peer_capture_state(SSL_get_rbio(this->_listener));
   ink_hrtime const now     = ink_get_hrtime();
 
-  if (capture == nullptr || capture->peers_read_full || now >= this->_next_sweep) {
+  bool const check_all = capture == nullptr || capture->peers_read_full || now >= this->_next_sweep;
+  // Take the peer list before calling into any connection, so that a datagram read meanwhile goes on the next pass's
+  // list rather than onto the one being walked.
+  if (capture != nullptr) {
+    this->_peers_to_check.swap(capture->peers_read);
+    capture->peers_read_full = false;
+  }
+
+  if (check_all) {
     for (auto const &[peer, vc] : this->_connections) {
       vc->wake_if_openssl_events_pending();
     }
     this->_next_sweep = now + OPENSSL_QUIC_SWEEP_INTERVAL;
   } else {
-    for (IpEndpoint const &peer : capture->peers_read) {
+    for (IpEndpoint const &peer : this->_peers_to_check) {
       auto [it, end] = this->_connections.equal_range(peer);
       for (; it != end; ++it) {
         it->second->wake_if_openssl_events_pending();
@@ -821,10 +829,8 @@ QUICPacketHandlerIn::_wake_connections()
     }
   }
 
-  if (capture != nullptr) {
-    capture->peers_read.clear();
-    capture->peers_read_full = false;
-  }
+  // Cleared rather than freed, so that the two lists trade buffers from pass to pass without allocating.
+  this->_peers_to_check.clear();
 
   // The report keeps its own schedule, since a pass that checks every connection because the peer list filled
   // also puts off the sweep.

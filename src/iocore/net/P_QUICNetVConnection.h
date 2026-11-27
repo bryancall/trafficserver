@@ -96,6 +96,10 @@ public:
    * the connection's inactivity timeout. Apart from this, a connection runs when its own streams' writers schedule
    * it, again at once when a pass stops short of what OpenSSL would take, or every 2 ms when wake_idle_connections
    * is set.
+   *
+   * Call it only on this connection's thread. It must not run a pass, free this connection or tick OpenSSL: the
+   * listener calls it for one connection after another while it walks its map of them, a pass can free a connection
+   * and so remove it from that map, and a tick services every connection on the listener.
    */
   void wake_if_openssl_events_pending();
 

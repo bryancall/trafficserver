@@ -891,6 +891,8 @@ QUICNetVConnection::_schedule_openssl_event(bool delay)
 void
 QUICNetVConnection::wake_if_openssl_events_pending()
 {
+  ink_assert(this->thread == this_ethread());
+
   // Until acceptEvent() has run, an event would reach acceptEvent() rather than a state handler, and acceptEvent()
   // schedules the first pass itself.
   if (this->_ssl == nullptr || this->_stream_manager == nullptr || this->closed == 1 || this->_packet_write_ready != nullptr) {
