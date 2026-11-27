@@ -44,13 +44,20 @@ LISTENER_FAILED_RE = r"failed to .*OpenSSL QUIC"
 DESTROYED_RE = r"\(quic_net\) \[[^]]*\] Destroy connection$"
 # One LeakSanitizer report: its header line and the stack frames under it.
 LEAK_REPORT_RE = r"^(?:Direct|Indirect) leak of [^\n]*\n(?:[ \t]+#\d+[^\n]*\n)*"
-# The function of a symbolized stack frame.
-FRAME_FUNCTION_RE = r"#\d+ 0x[0-9a-f]+ in (\S+)"
+# One stack frame, with its function when the frame is symbolized.
+FRAME_RE = r"^[ \t]+#\d+ 0x[0-9a-f]+(?: in (\S+))?"
 # A frame of the HTTP/3 application, which allocates for itself after the connection hands it the streams.
 APPLICATION_FRAME_RE = r"(?:Http3\w*|Http09\w*|HQ\w*|QUICApplication)::"
-# A frame of the QUIC connection, or of the accept loop that takes the connection's SSL object from OpenSSL for it. The
-# rest of the packet handler belongs to the listener, whose own leaks are a separate matter.
-CONNECTION_FRAME_RE = r"(?:QUICNetVConnection::|QUICPacketHandlerIn::_service_listener\b)"
+# A frame of the QUIC connection. The SSL object it takes from SSL_accept_connection() is not covered: the listener
+# keeps the connection's channel on a list until that object is freed, and the channel points back to it, so
+# LeakSanitizer finds it reachable and does not report it. Frames of the accept loop are not counted either, because the
+# loop also drives the listener with SSL_handle_events(), whose leaks would then be taken for the connection's.
+CONNECTION_FRAME_RE = r"QUICNetVConnection::"
+# What to check when a frame without a function stops the classification.
+SYMBOLIZER_HINT = (
+    "A frame without a function name hides whether the connection allocated this. Check that llvm-symbolizer is on "
+    "PATH or that ASAN_SYMBOLIZER_PATH names it."
+)
 # traffic_server exits 0 after SIGTERM, or 1 when AddressSanitizer reports a leak as it exits.
 EXIT_STATUSES = [0, 1]
 # How long traffic_server gets to exit after SIGTERM. One that is killed instead writes no LeakSanitizer report.
@@ -185,22 +192,26 @@ def accepting_threads(connections: int, *, _ats: ATS) -> set[str]:
 
 
 def connection_leaks(traffic_out: str) -> list[str]:
-    """Return the LeakSanitizer reports for memory that a QUIC connection allocated for itself.
+    """Return the LeakSanitizer reports that may be for memory a QUIC connection allocated for itself.
 
-    Such a report reaches a frame of the connection or its accept loop before any frame of the HTTP/3 application,
-    whose own allocations are a separate matter. A report with no symbolized frame cannot be told apart, so it is
-    returned too.
+    Walking from the allocation, such a report reaches a frame of the connection before any frame of the HTTP/3
+    application, whose own allocations are a separate matter. A report whose walk meets a frame without a function
+    first cannot be told apart, so it is returned too, with a note on the symbolizer, as is a report with no frames. A
+    symbolized stack with neither belongs to the listener or the rest of the process and is left out.
 
     :param traffic_out: The text of traffic.out after Traffic Server exited.
     """
 
     leaks = []
     for report in re.findall(LEAK_REPORT_RE, traffic_out, re.MULTILINE):
-        functions = re.findall(FRAME_FUNCTION_RE, report)
+        functions = re.findall(FRAME_RE, report, re.MULTILINE)
         if not functions:
             leaks.append(report)
             continue
         for function in functions:
+            if not function:
+                leaks.append(f"{report}{SYMBOLIZER_HINT}\n")
+                break
             if re.match(APPLICATION_FRAME_RE, function):
                 break
             if re.match(CONNECTION_FRAME_RE, function):
