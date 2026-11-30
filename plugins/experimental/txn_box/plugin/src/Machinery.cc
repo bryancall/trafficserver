@@ -1768,7 +1768,9 @@ protected:
     {
       if (_field.is_valid()) {
         for (auto nf = _field.next_dup(); nf.is_valid();) {
+          auto next = nf.next_dup(); // destroy() unlinks @a nf from its duplicates, so read the next one first.
           nf.destroy();
+          nf = std::move(next);
         }
       }
     }

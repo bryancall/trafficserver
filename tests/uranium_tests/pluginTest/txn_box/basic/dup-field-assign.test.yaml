@@ -1,0 +1,203 @@
+meta:
+  version: "1.0"
+
+  txn_box:
+    global:
+    - when: ua-req
+      do:
+        with: ua-req-path
+        select:
+        - match: "string"
+          do:
+          - ua-req-field<X-Foo>: "bar"
+        - match: "nil"
+          do:
+          - ua-req-field<X-Foo>: NULL
+        - match: "tuple"
+          do:
+          - ua-req-field<X-Foo>: [ "a", "b" ]
+
+    - when: proxy-req
+      do:
+        with: ua-req-path
+        select:
+        - match: "proxy-req"
+          do:
+          - proxy-req-field<X-Foo>: "bar"
+
+    - when: proxy-rsp
+      do:
+        with: ua-req-path
+        select:
+        - match: "proxy-rsp"
+          do:
+          - proxy-rsp-field<X-Foo>: "bar"
+
+  blocks:
+  - base-req: &base-req
+      version: "1.1"
+      method: "GET"
+
+  - base-rsp: &base-rsp
+      status: 200
+      reason: "OK"
+      headers:
+        fields:
+        - [ Content-Type, html/plaintext ]
+        - [ Content-Length, 96 ]
+
+sessions:
+- protocol: # plain text sessions
+    stack: http
+  transactions:
+  # A string assignment replaces the first field and removes both duplicates after it,
+  # leaving the unrelated field between them alone.
+  - all: { headers: { fields: [[ uuid, string-three ]]}}
+    client-request:
+      <<: *base-req
+      url: "/string"
+      headers:
+        fields:
+        - [ Host, one.ex ]
+        - [ X-Foo, "1" ]
+        - [ X-Bar, "keep" ]
+        - [ X-Foo, "2" ]
+        - [ X-Foo, "3" ]
+    proxy-request:
+      headers:
+        fields:
+        - [ X-Foo, { value: "bar", as: equal } ]
+        - [ X-Bar, { value: "keep", as: equal } ]
+    server-response:
+      <<: *base-rsp
+    proxy-response:
+      status: 200
+
+  # The first field already holds the value, so only the duplicate is removed.
+  - all: { headers: { fields: [[ uuid, string-same ]]}}
+    client-request:
+      <<: *base-req
+      url: "/string"
+      headers:
+        fields:
+        - [ Host, one.ex ]
+        - [ X-Foo, "bar" ]
+        - [ X-Foo, "2" ]
+    proxy-request:
+      headers:
+        fields:
+        - [ X-Foo, { value: "bar", as: equal } ]
+    server-response:
+      <<: *base-rsp
+    proxy-response:
+      status: 200
+
+  # NULL removes the field and every duplicate.
+  - all: { headers: { fields: [[ uuid, nil-three ]]}}
+    client-request:
+      <<: *base-req
+      url: "/nil"
+      headers:
+        fields:
+        - [ Host, one.ex ]
+        - [ X-Foo, "1" ]
+        - [ X-Foo, "2" ]
+        - [ X-Foo, "3" ]
+    proxy-request:
+      headers:
+        fields:
+        - [ X-Foo, { as: absent } ]
+    server-response:
+      <<: *base-rsp
+    proxy-response:
+      status: 200
+
+  # A tuple keeps the fields that match its elements and removes the two left over.
+  - all: { headers: { fields: [[ uuid, tuple-four ]]}}
+    client-request:
+      <<: *base-req
+      url: "/tuple"
+      headers:
+        fields:
+        - [ Host, one.ex ]
+        - [ X-Foo, "a" ]
+        - [ X-Foo, "b" ]
+        - [ X-Foo, "c" ]
+        - [ X-Foo, "d" ]
+    proxy-request:
+      headers:
+        fields:
+        - [ X-Foo, { value: [ "a", "b" ], as: equal } ]
+    server-response:
+      <<: *base-rsp
+    proxy-response:
+      status: 200
+
+  # Assigning a proxy request field removes its duplicates the same way.
+  - all: { headers: { fields: [[ uuid, proxy-req ]]}}
+    client-request:
+      <<: *base-req
+      url: "/proxy-req"
+      headers:
+        fields:
+        - [ Host, one.ex ]
+        - [ X-Foo, "1" ]
+        - [ X-Foo, "2" ]
+    proxy-request:
+      headers:
+        fields:
+        - [ X-Foo, { value: "bar", as: equal } ]
+    server-response:
+      <<: *base-rsp
+    proxy-response:
+      status: 200
+
+  # So does a response header the origin sent twice.
+  - all: { headers: { fields: [[ uuid, proxy-rsp ]]}}
+    client-request:
+      <<: *base-req
+      url: "/proxy-rsp"
+      headers:
+        fields:
+        - [ Host, one.ex ]
+    proxy-request:
+      headers:
+        fields:
+        - [ X-Foo, { as: absent } ]
+    server-response:
+      status: 200
+      reason: "OK"
+      headers:
+        fields:
+        - [ Content-Type, html/plaintext ]
+        - [ Content-Length, 96 ]
+        - [ X-Foo, "1" ]
+        - [ X-Foo, "2" ]
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ X-Foo, { value: "bar", as: equal } ]
+
+
+urtest:
+  description: Verify txn_box removes every duplicate when it assigns a field
+  requires:
+    plugins:
+    - txn_box.so
+  server:
+    name: txn-box-dup-field-assign-origin
+  client:
+    name: txn-box-dup-field-assign-client
+  ats:
+    name: txn-box-dup-field-assign-ts
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: txn_box
+    copy_to_config_dir:
+    - dup-field-assign.test.yaml
+    remap_config:
+    - map / http://127.0.0.1:{SERVER_HTTP_PORT}
+    plugin_config:
+    - txn_box.so
+    - txn_box.so --key meta.txn_box.global {CONFIG_DIR}/dup-field-assign.test.yaml
