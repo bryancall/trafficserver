@@ -53,12 +53,18 @@ def retired(ats: ATS) -> int:
 
 
 def start_origin(
-    ats_factory: ATSFactory, services: ServiceFactory, *origin_args: str, spreads: float = 3.0, remap_spreads: float | None = None
+    ats_factory: ATSFactory,
+    services: ServiceFactory,
+    *origin_args: str,
+    spreads: float = 3.0,
+    remap_spreads: float | None = None,
+    floor_ms: int = 200,
 ) -> tuple[ATS, ProcessService, Path]:
     """Start ATS, judging origin sessions by their response times, in front of the test origin.
 
     :param spreads: The global proxy.config.http2.slow_session_spreads_out.
     :param remap_spreads: If set, the remap rule overrides it with this value through conf_remap.
+    :param floor_ms: proxy.config.http2.slow_session_floor_out.
     """
     port = services.allocate_port()
     remap_options = ""
@@ -71,7 +77,7 @@ def start_origin(
         remap_options=remap_options,
         **{
             "proxy.config.http2.slow_session_spreads_out": spreads,
-            "proxy.config.http2.slow_session_floor_out": 200,
+            "proxy.config.http2.slow_session_floor_out": floor_ms,
             "proxy.config.http2.slow_session_samples_out": 3,
             # Long enough that a stream timing out (the older retirement) never decides a test.
             "proxy.config.http.transaction_no_activity_timeout_out": 8,
@@ -290,5 +296,72 @@ def test_h2_origin_session_retired_when_remap_turns_check_on(ats_factory: ATSFac
     output = late_then_after(ats, origin)
     assert re.search(r"^conn 2 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
     assert retired(ats) == 1
+
+    finish(services, ats, origin, stop)
+
+
+def test_h2_origin_session_kept_when_fast_responses_come_while_streams_wait(
+    ats_factory: ATSFactory, services: ServiceFactory
+) -> None:
+    """Keep an origin session whose streams wait long while it keeps answering other requests fast.
+
+    That is an origin holding some requests open on purpose, such as long polls, not a sick
+    connection, which answers nothing quickly. Three streams the origin never answers have waited
+    past the limit, but a fast response came after they were sent, so the session takes more
+    streams. The 1 s floor leaves time to send the fast request before they pass the limit.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    """
+    ats, origin, stop = start_origin(ats_factory, services, floor_ms=1000)
+    warm_up(ats, origin)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        stalled = [pool.submit(get, ats.http_port, f"/stall-{i}") for i in range(3)]
+        for i in range(3):
+            origin.wait_for_output(rf"^conn 1 request stream=\d+ path=/stall-{i}$")
+        assert get(ats.http_port, "/ok-0") == 200
+        time.sleep(1.5)
+
+        assert get(ats.http_port, "/ok-trigger") == 200
+        assert get(ats.http_port, "/ok-after") == 200
+        output = origin.wait_for_output(r"^conn \d+ request stream=\d+ path=/ok-after$")
+        assert re.search(r"^conn 1 request stream=\d+ path=/ok-trigger$", output, re.MULTILINE), output
+        assert re.search(r"^conn 1 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
+        assert retired(ats) == 0
+
+        assert [future.result() for future in stalled] == [504, 504, 504]
+    assert retired(ats) == 0
+
+    finish(services, ats, origin, stop)
+
+
+def test_h2_origin_session_kept_when_a_fast_response_comes_among_slow_ones(
+    ats_factory: ATSFactory, services: ServiceFactory
+) -> None:
+    """Keep an origin session whose last responses were slow if a fast one came while they waited.
+
+    Three 1.5 s responses average over the 1 s limit, but a request sent after them was answered
+    fast before they were, so the session was not sick while they waited.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    """
+    ats, origin, stop = start_origin(ats_factory, services, "--late-delay", "1.5", floor_ms=1000)
+    warm_up(ats, origin)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        late = [pool.submit(get, ats.http_port, f"/late-{i}") for i in range(3)]
+        for i in range(3):
+            origin.wait_for_output(rf"^conn 1 request stream=\d+ path=/late-{i}$")
+        assert get(ats.http_port, "/ok-mid") == 200
+        assert [future.result() for future in late] == [200, 200, 200]
+    origin.wait_for_output(r"^conn 1 answered stream=\d+ path=/late-\d$", count=3)
+    assert retired(ats) == 0
+
+    assert get(ats.http_port, "/ok-after") == 200
+    output = origin.wait_for_output(r"^conn \d+ request stream=\d+ path=/ok-after$")
+    assert re.search(r"^conn 1 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
+    assert retired(ats) == 0
 
     finish(services, ats, origin, stop)

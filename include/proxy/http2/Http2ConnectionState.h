@@ -529,8 +529,12 @@ private:
 
   /// Outbound only: the most recent response times on this session, in log seconds, as a ring.
   std::array<float, 8> _recent_response_times{};
-  uint8_t              _recent_response_count = 0;
-  uint8_t              _recent_response_next  = 0;
+  /// Outbound only: when each of those requests went out, in the same ring positions.
+  std::array<ink_hrtime, 8> _recent_request_sent_at{};
+  /// Outbound only: when this session last received a response header within its limit.
+  ink_hrtime _last_fast_response_at = 0;
+  uint8_t    _recent_response_count = 0;
+  uint8_t    _recent_response_next  = 0;
 
   /// Outbound only: what this session's responses normally take, learned from its own streams.
   Http2OriginLatency _latency;

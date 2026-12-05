@@ -3095,16 +3095,21 @@ Http2ConnectionState::note_outbound_response(ink_hrtime elapsed)
     return;
   }
   // Clamp at 1 ms so a response that beats the clock's resolution has a finite log.
-  double const log_seconds = std::log(std::max<double>(elapsed, HRTIME_MSECOND) / HRTIME_SECOND);
-  double       threshold;
-  bool const   judged = this->_slow_session_threshold(threshold);
+  double const     log_seconds = std::log(std::max<double>(elapsed, HRTIME_MSECOND) / HRTIME_SECOND);
+  double           threshold;
+  bool const       judged = this->_slow_session_threshold(threshold);
+  ink_hrtime const now    = ink_get_hrtime();
   // A response over the limit is not learned from. Otherwise a session that turns slow teaches its
   // own normal to be slow, and can outrun the check before enough slow responses arrive to trip it.
   if (!judged || log_seconds <= threshold) {
     this->_latency.add(log_seconds);
   }
+  if (judged && log_seconds <= threshold) {
+    this->_last_fast_response_at = now;
+  }
 
-  this->_recent_response_times[this->_recent_response_next] = static_cast<float>(log_seconds);
+  this->_recent_response_times[this->_recent_response_next]  = static_cast<float>(log_seconds);
+  this->_recent_request_sent_at[this->_recent_response_next] = now - elapsed;
   this->_recent_response_next  = (this->_recent_response_next + 1) % this->_recent_response_times.size();
   this->_recent_response_count = std::min<uint8_t>(this->_recent_response_count + 1, this->_recent_response_times.size());
 
@@ -3113,14 +3118,23 @@ Http2ConnectionState::note_outbound_response(ink_hrtime elapsed)
     return;
   }
   // The mean of the last few, in log seconds, so one slow response among fast ones is not enough.
-  double sum = 0;
+  double     sum           = 0;
+  ink_hrtime first_sent_at = now;
   for (uint32_t i = 1; i <= samples; ++i) {
     size_t const pos =
       (this->_recent_response_next + this->_recent_response_times.size() - i) % this->_recent_response_times.size();
-    sum += this->_recent_response_times[pos];
+    sum           += this->_recent_response_times[pos];
+    first_sent_at  = std::min(first_sent_at, this->_recent_request_sent_at[pos]);
   }
   double const mean = sum / samples;
-  if (mean > threshold) {
+  if (mean > threshold && this->_last_fast_response_at >= first_sent_at) {
+    // A response came within the limit while these were out, so the session can still answer fast:
+    // the origin chose to take long on these, as it does for long polls. A sick connection answers
+    // nothing quickly.
+    Http2ConDebug(session,
+                  "Last %u responses averaged %.3f s, over this session's limit of %.3f s, but a faster one came meanwhile",
+                  samples, std::exp(mean), std::exp(threshold));
+  } else if (mean > threshold) {
     Http2ConDebug(session, "Last %u responses averaged %.3f s, over this session's limit of %.3f s", samples, std::exp(mean),
                   std::exp(threshold));
     this->_retire_slow_session("its responses are far slower than its normal");
@@ -3140,9 +3154,10 @@ Http2ConnectionState::_check_waiting_streams()
   uint32_t         waiting = 0;
   for (Http2Stream *s = stream_list.head; s; s = static_cast<Http2Stream *>(s->link.next)) {
     // Only a stream whose whole request went out and that the origin has neither answered nor
-    // reset is waiting on the origin.
+    // reset is waiting on the origin. One sent before the session's last fast response does not
+    // count: the session answered quickly since, so that stream is one the origin is holding.
     if (s->get_state() == Http2StreamState::HTTP2_STREAM_STATE_HALF_CLOSED_LOCAL && s->request_sent_at() != 0 &&
-        !s->received_header() && now - s->request_sent_at() > limit) {
+        s->request_sent_at() > this->_last_fast_response_at && !s->received_header() && now - s->request_sent_at() > limit) {
       if (++waiting >= samples) {
         Http2ConDebug(session, "%u streams have waited over this session's limit of %.3f s", waiting, std::exp(threshold));
         this->_retire_slow_session("several of its streams have waited far longer than its normal");
