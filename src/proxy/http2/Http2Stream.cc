@@ -326,7 +326,7 @@ Http2Stream::send_headers(Http2ConnectionState &cstate)
     this->_http_sm_id       = this->_sm->sm_id;
     this->_received_header  = true;
     if (first_header && this->is_outbound_connection() && this->_request_sent_at != 0) {
-      cstate.note_outbound_response(ink_get_hrtime() - this->_request_sent_at);
+      cstate.note_outbound_response(*this);
     }
   }
 
@@ -1389,4 +1389,14 @@ HTTPVersion
 Http2Stream::get_version(HTTPHdr & /* hdr ATS_UNUSED */) const
 {
   return HTTP_2_0;
+}
+
+void
+Http2Stream::note_request_sent()
+{
+  if (this->_request_sent_at == 0) {
+    this->_request_sent_at = ink_get_hrtime();
+    // Read now, while the transaction that sends the request is attached.
+    this->_slow_session_spreads = this->_sm ? this->_sm->t_state.txn_conf->slow_session_spreads_out : 0;
+  }
 }

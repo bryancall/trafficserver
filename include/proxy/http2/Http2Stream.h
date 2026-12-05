@@ -188,6 +188,17 @@ public:
   {
     return _request_sent_at;
   }
+
+  /** Outbound only: how many spreads above its session's normal this stream's response may sit.
+   *
+   * Taken from the transaction when the request went out, so a remap rule can turn the check off,
+   * or on, for its own requests. 0 or less, NaN and infinity leave this stream out of the check.
+   */
+  float
+  slow_session_spreads() const
+  {
+    return _slow_session_spreads;
+  }
   /// Whether the final response header (or, inbound, the request header) has been handed to the SM.
   bool
   received_header() const
@@ -285,9 +296,11 @@ private:
   bool _received_header = false;
   /// Outbound only: when the whole request went out, for the session's response time check. Timing
   /// from the end of the request keeps a slow upload from counting against the origin.
-  ink_hrtime _request_sent_at        = 0;
-  bool       _expect_send_trailer    = false;
-  bool       _expect_receive_trailer = false;
+  ink_hrtime _request_sent_at = 0;
+  /// Outbound only: proxy.config.http2.slow_session_spreads_out as this stream's transaction saw it.
+  float _slow_session_spreads   = 0;
+  bool  _expect_send_trailer    = false;
+  bool  _expect_receive_trailer = false;
 
   bool has_body = false;
 
@@ -373,14 +386,6 @@ inline void
 Http2Stream::mark_milestone(Http2StreamMilestone type)
 {
   this->_milestones.mark(type);
-}
-
-inline void
-Http2Stream::note_request_sent()
-{
-  if (this->_request_sent_at == 0) {
-    this->_request_sent_at = ink_get_hrtime();
-  }
 }
 
 inline bool

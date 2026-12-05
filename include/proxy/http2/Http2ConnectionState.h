@@ -201,25 +201,12 @@ public:
   /** Outbound only: an origin stream received its final response header.
    *
    * Teaches this session's latency model and retires the session when its recent responses sit far
-   * above its own normal. Does nothing while this session's spreads (set_slow_session_spreads) are 0.
+   * above its own normal. A stream whose spreads (Http2Stream::slow_session_spreads) are 0 or less
+   * is left out: not learned from, not judged and not counted.
    *
-   * @param[in] elapsed Time from sending the request header to receiving the response header.
+   * @param[in] stream The stream, whose whole request went out and whose response header just came.
    */
-  void note_outbound_response(ink_hrtime elapsed);
-
-  /** Outbound only: how many spreads above its normal this session's responses may sit.
-   *
-   * Taken from proxy.config.http2.slow_session_spreads_out as the transaction that opened the
-   * session sees it, so a remap rule can turn the check off, or on, for its origin. 0, a negative
-   * value, NaN and infinity turn it off.
-   *
-   * @param[in] spreads The value to judge this session by.
-   */
-  void
-  set_slow_session_spreads(float spreads)
-  {
-    _slow_session_spreads = spreads;
-  }
+  void note_outbound_response(Http2Stream const &stream);
 
   bool is_state_closed() const;
   bool is_recursing() const;
@@ -527,22 +514,22 @@ private:
 
   uint32_t _header_field_max_size = 32768;
 
+  /// Outbound only: the most responses the slow session check averages (slow_session_samples_out's range).
+  static constexpr size_t SLOW_SESSION_MAX_SAMPLES = 8;
   /// Outbound only: the most recent response times on this session, in log seconds, as a ring.
-  std::array<float, 8> _recent_response_times{};
+  std::array<float, SLOW_SESSION_MAX_SAMPLES> _recent_response_times{};
   /// Outbound only: when each of those requests went out, in the same ring positions.
-  std::array<ink_hrtime, 8> _recent_request_sent_at{};
-  /// Outbound only: when this session last received a response header within its limit.
+  std::array<ink_hrtime, SLOW_SESSION_MAX_SAMPLES> _recent_request_sent_at{};
+  /// Outbound only: when this session last received a response header it learned from, that is
+  /// one within its limit or one during the warm-up.
   ink_hrtime _last_fast_response_at = 0;
   uint8_t    _recent_response_count = 0;
   uint8_t    _recent_response_next  = 0;
 
   /// Outbound only: what this session's responses normally take, learned from its own streams.
   Http2OriginLatency _latency;
-  /// Outbound only: see set_slow_session_spreads().
-  float _slow_session_spreads = 0;
 
-  bool _slow_session_enabled() const;
-  bool _slow_session_threshold(double &threshold);
+  bool _slow_session_threshold(float spreads, double &threshold) const;
   void _check_waiting_streams();
   void _retire_slow_session(const char *reason);
 };

@@ -58,23 +58,33 @@ def start_origin(
     *origin_args: str,
     spreads: float = 3.0,
     remap_spreads: float | None = None,
+    poll_spreads: float | None = None,
     floor_ms: int = 200,
 ) -> tuple[ATS, ProcessService, Path]:
     """Start ATS, judging origin sessions by their response times, in front of the test origin.
 
     :param spreads: The global proxy.config.http2.slow_session_spreads_out.
     :param remap_spreads: If set, the remap rule overrides it with this value through conf_remap.
+    :param poll_spreads: If set, a second rule maps /poll/ to the origin's slow /late-poll/ paths,
+        on the same sessions as the first, and sets this value through conf_remap.
     :param floor_ms: proxy.config.http2.slow_session_floor_out.
     """
     port = services.allocate_port()
     remap_options = ""
     if remap_spreads is not None:
         remap_options = f"@plugin=conf_remap.so @pparam=proxy.config.http2.slow_session_spreads_out={remap_spreads}"
+    remap_lines: tuple[str, ...] = ()
+    if poll_spreads is not None:
+        remap_lines = (
+            f"map /poll/ https://127.0.0.1:{port}/late-poll/ "
+            f"@plugin=conf_remap.so @pparam=proxy.config.http2.slow_session_spreads_out={poll_spreads}",
+        )
     ats = configure_h2_origin(
         ats_factory,
         port,
         disable_log_checks=True,
         remap_options=remap_options,
+        remap_lines=remap_lines,
         **{
             "proxy.config.http2.slow_session_spreads_out": spreads,
             "proxy.config.http2.slow_session_floor_out": floor_ms,
@@ -99,7 +109,7 @@ def start_origin(
         ],
         ready_port=port,
     )
-    if remap_spreads is not None and not ats.plugin_exists("conf_remap.so"):
+    if (remap_spreads is not None or poll_spreads is not None) and not ats.plugin_exists("conf_remap.so"):
         pytest.skip("conf_remap.so is required")
     origin.start()
     ats.start()
@@ -113,6 +123,11 @@ def warm_up(ats: ATS, origin: ProcessService, conn: int = 1) -> None:
     output = origin.wait_for_output(rf"^conn {conn} request stream=\d+ path=/ok-warm-{WARMUP - 1}$")
     assert not re.search(r"^conn 2 ", output, re.MULTILINE), output
     assert retired(ats) == 0
+
+
+def debug_log(ats: ATS) -> str:
+    """Return what ATS has logged so far, debug lines included, wherever they went."""
+    return "".join(log.read_text(errors="replace") for log in (ats.traffic_out, ats.diags_log) if log.exists())
 
 
 def finish(services: ServiceFactory, ats: ATS, origin: ProcessService, stop: Path) -> None:
@@ -308,12 +323,12 @@ def test_h2_origin_session_kept_when_fast_responses_come_while_streams_wait(
     That is an origin holding some requests open on purpose, such as long polls, not a sick
     connection, which answers nothing quickly. Three streams the origin never answers have waited
     past the limit, but a fast response came after they were sent, so the session takes more
-    streams. The 1 s floor leaves time to send the fast request before they pass the limit.
+    streams. The 2 s floor leaves time to send the fast request before they pass the limit.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Runs the origin.
     """
-    ats, origin, stop = start_origin(ats_factory, services, floor_ms=1000)
+    ats, origin, stop = start_origin(ats_factory, services, floor_ms=2000)
     warm_up(ats, origin)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -321,7 +336,7 @@ def test_h2_origin_session_kept_when_fast_responses_come_while_streams_wait(
         for i in range(3):
             origin.wait_for_output(rf"^conn 1 request stream=\d+ path=/stall-{i}$")
         assert get(ats.http_port, "/ok-0") == 200
-        time.sleep(1.5)
+        time.sleep(2.5)
 
         assert get(ats.http_port, "/ok-trigger") == 200
         assert get(ats.http_port, "/ok-after") == 200
@@ -341,13 +356,14 @@ def test_h2_origin_session_kept_when_a_fast_response_comes_among_slow_ones(
 ) -> None:
     """Keep an origin session whose last responses were slow if a fast one came while they waited.
 
-    Three 1.5 s responses average over the 1 s limit, but a request sent after them was answered
-    fast before they were, so the session was not sick while they waited.
+    Three 3 s responses average over the 2 s limit, but a request sent after them was answered
+    fast before they were, so the session was not sick while they waited. The debug log shows the
+    check saw them over the limit, so the test is not passing on a wide limit.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Runs the origin.
     """
-    ats, origin, stop = start_origin(ats_factory, services, "--late-delay", "1.5", floor_ms=1000)
+    ats, origin, stop = start_origin(ats_factory, services, "--late-delay", "3.0", floor_ms=2000)
     warm_up(ats, origin)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -361,6 +377,96 @@ def test_h2_origin_session_kept_when_a_fast_response_comes_among_slow_ones(
 
     assert get(ats.http_port, "/ok-after") == 200
     output = origin.wait_for_output(r"^conn \d+ request stream=\d+ path=/ok-after$")
+    assert re.search(r"^conn 1 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
+    assert retired(ats) == 0
+    assert "but a faster one came meanwhile" in debug_log(ats)
+
+    finish(services, ats, origin, stop)
+
+
+def test_h2_origin_session_kept_when_long_polls_went_out_during_warm_up(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Keep an origin session whose long polls went out before it had learned its normal.
+
+    Three streams the origin never answers go out first, and the session then answers 20 requests
+    fast while they wait. Those 20 are its warm-up, and they show the session can answer, so the
+    waiting streams do not count against it once it judges.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    """
+    ats, origin, stop = start_origin(ats_factory, services)
+
+    # One request first, so the stalled streams share the pooled session instead of each opening one.
+    assert get(ats.http_port, "/ok-first") == 200
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        stalled = [pool.submit(get, ats.http_port, f"/stall-{i}") for i in range(3)]
+        for i in range(3):
+            origin.wait_for_output(rf"^conn 1 request stream=\d+ path=/stall-{i}$")
+        # With /ok-first, exactly the warm-up: the next request is the first the session judges.
+        for i in range(WARMUP - 1):
+            assert get(ats.http_port, f"/ok-warm-{i}") == 200
+        # Past the 200 ms floor.
+        time.sleep(0.5)
+
+        assert get(ats.http_port, "/ok-trigger") == 200
+        assert get(ats.http_port, "/ok-after") == 200
+        output = origin.wait_for_output(r"^conn \d+ request stream=\d+ path=/ok-after$")
+        assert not re.search(r"^conn 2 ", output, re.MULTILINE), output
+        assert retired(ats) == 0
+
+        assert [future.result() for future in stalled] == [504, 504, 504]
+    assert retired(ats) == 0
+
+    finish(services, ats, origin, stop)
+
+
+def test_h2_origin_session_kept_when_another_rule_turns_check_off(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Keep an origin session whose slow requests come through a rule that turns the check off.
+
+    The check is on globally. The catch-all rule opens the session and warms it up, then a /poll/
+    rule that sets proxy.config.http2.slow_session_spreads_out to 0 sends three slow requests on
+    the same session. Each request is judged by its own rule, whichever rule opened the session,
+    so they are left out and the session is kept.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    """
+    ats, origin, stop = start_origin(ats_factory, services, "--late-delay", "1.5", poll_spreads=0)
+    warm_up(ats, origin)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        late = [pool.submit(get, ats.http_port, f"/poll/{i}") for i in range(3)]
+        assert [future.result() for future in late] == [200, 200, 200]
+    output = origin.wait_for_output(r"^conn 1 answered stream=\d+ path=/late-poll/\d$", count=3)
+    assert len(re.findall(r"^conn 1 request stream=\d+ path=/late-poll/\d$", output, re.MULTILINE)) == 3, output
+    assert get(ats.http_port, "/ok-after") == 200
+    output = origin.wait_for_output(r"^conn \d+ request stream=\d+ path=/ok-after$")
+    assert re.search(r"^conn 1 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
+    assert retired(ats) == 0
+
+    finish(services, ats, origin, stop)
+
+
+def test_h2_origin_session_kept_when_check_is_turned_off_on_reload(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Stop the check on a session already open when the global value is set to 0 and reloaded.
+
+    The session is warmed up with the check on, then the value is set to 0. The three slow
+    requests that follow go out after the change, so they are left out and the session is kept.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    """
+    ats, origin, stop = start_origin(ats_factory, services, "--late-delay", "1.5")
+    warm_up(ats, origin)
+
+    record = "proxy.config.http2.slow_session_spreads_out"
+    for arguments in (("config", "set", record, "0"), ("config", "reload")):
+        result = ats.traffic_ctl(*arguments)
+        assert result.returncode == 0, result.output
+    # HttpConfig applies a change one second after it, on a scheduled event.
+    time.sleep(3)
+
+    output = late_then_after(ats, origin)
     assert re.search(r"^conn 1 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
     assert retired(ats) == 0
 

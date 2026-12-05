@@ -6155,22 +6155,24 @@ HTTP/2 Configuration
 
    Retires an outbound HTTP/2 session whose responses turn far slower than
    that session's own normal, so new requests go to another connection
-   instead of queuing behind a sick one. ``0`` turns the check off.
+   instead of queuing behind a sick one. ``0`` or less turns the check off.
 
    Each session learns its usual time from sending the whole request to
    receiving the response header, as a median and a spread measured in log
    seconds, from its first 20 responses and then from every later response
    that was not already over its limit, so a session that turns slow cannot
-   teach itself that slow is normal.
-   Sessions share nothing, so the check takes no lock. A session is retired
-   when the average of its last
+   teach itself that slow is normal. Sessions share nothing, so the check
+   takes no lock.
+
+   A session is retired when the average of its last
    :ts:cv:`proxy.config.http2.slow_session_samples_out` response times, or as
    many of its streams still waiting for a response, sit more than this many
    spreads above the median, and above
    :ts:cv:`proxy.config.http2.slow_session_floor_out`, and the session has
-   answered nothing within that limit since those requests went out. A session
-   that keeps answering some requests fast while others wait is one whose
-   origin holds those on purpose, such as long polls, and is kept. The spread is at least
+   learned from no response since those requests went out. So a session is
+   kept while any of its responses still come within the limit, as when an
+   origin holds some requests open on purpose, such as long polls, and also
+   when it is slow only for some of its requests. The spread is at least
    0.25, so with ``3`` a session must be at least about twice its normal. An
    origin that is slow on every connection is slow by each session's normal
    too, so its sessions are kept. A session that is slow from its first
@@ -6181,14 +6183,13 @@ HTTP/2 Configuration
    and it closes once it has none, without sending a GOAWAY.
    :ts:stat:`proxy.process.http2.slow_sessions_retired_out` counts them.
 
-   A session takes this value from the transaction that opened it, so a
-   remap rule can set it with :doc:`../plugins/conf_remap.en` for its
-   origin. Set it to ``0`` for an origin that holds a large share of its
-   requests open on purpose, such as a long-poll service: few of that
-   session's responses are fast, so the check above cannot tell it from a
-   sick one, and it would be retired over and over. A change to the global
-   value, or to a rule,
-   applies to sessions opened after it.
+   Each request takes this value from its own transaction when it goes out,
+   so a remap rule can set it with :doc:`../plugins/conf_remap.en` for its
+   requests, whichever rule opened the session they share. A request whose
+   value is ``0`` or less is left out of the check: it is not learned from,
+   not judged and not counted as waiting. Set it to ``0`` on the rules for
+   requests an origin holds open on purpose, such as long polls. A change
+   applies to requests sent after it, on sessions already open too.
 
 .. ts:cv:: CONFIG proxy.config.http2.slow_session_floor_out INT 500
    :reloadable:

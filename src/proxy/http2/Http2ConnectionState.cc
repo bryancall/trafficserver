@@ -3067,49 +3067,50 @@ Http2ConnectionState::drain_outbound_session(const char *reason)
   this->session->set_half_close_local_flag(true);
 }
 
-bool
-Http2ConnectionState::_slow_session_enabled() const
+namespace
 {
-  // A NaN or infinite value turns the check off rather than retiring everything.
-  return this->session->is_outbound() && std::isfinite(this->_slow_session_spreads) && this->_slow_session_spreads > 0;
+/// Whether a stream with these spreads takes part in the slow session check. A NaN or infinite
+/// value leaves it out rather than retiring everything.
+bool
+slow_session_checked(float spreads)
+{
+  return std::isfinite(spreads) && spreads > 0;
 }
+} // end anonymous namespace
 
 bool
-Http2ConnectionState::_slow_session_threshold(double &threshold)
+Http2ConnectionState::_slow_session_threshold(float spreads, double &threshold) const
 {
-  if (!this->_slow_session_enabled()) {
-    return false;
-  }
-  if (!this->_latency.ready()) {
+  if (!this->session->is_outbound() || !slow_session_checked(spreads) || !this->_latency.ready()) {
     return false;
   }
   double const floor = Http2::slow_session_floor_out > 0 ? std::log(Http2::slow_session_floor_out / 1000.0) : -HUGE_VAL;
-  threshold          = this->_latency.threshold(this->_slow_session_spreads, floor);
+  threshold          = this->_latency.threshold(spreads, floor);
   return true;
 }
 
 void
-Http2ConnectionState::note_outbound_response(ink_hrtime elapsed)
+Http2ConnectionState::note_outbound_response(Http2Stream const &stream)
 {
-  if (!this->_slow_session_enabled()) {
+  if (!this->session->is_outbound() || !slow_session_checked(stream.slow_session_spreads())) {
     return;
   }
+  ink_hrtime const now     = ink_get_hrtime();
+  ink_hrtime const sent_at = stream.request_sent_at();
   // Clamp at 1 ms so a response that beats the clock's resolution has a finite log.
-  double const     log_seconds = std::log(std::max<double>(elapsed, HRTIME_MSECOND) / HRTIME_SECOND);
-  double           threshold;
-  bool const       judged = this->_slow_session_threshold(threshold);
-  ink_hrtime const now    = ink_get_hrtime();
+  double const log_seconds = std::log(std::max<double>(now - sent_at, HRTIME_MSECOND) / HRTIME_SECOND);
+  double       threshold;
+  bool const   judged = this->_slow_session_threshold(stream.slow_session_spreads(), threshold);
   // A response over the limit is not learned from. Otherwise a session that turns slow teaches its
   // own normal to be slow, and can outrun the check before enough slow responses arrive to trip it.
+  // One it learns from also shows the session can answer: the guards below rely on that.
   if (!judged || log_seconds <= threshold) {
     this->_latency.add(log_seconds);
-  }
-  if (judged && log_seconds <= threshold) {
     this->_last_fast_response_at = now;
   }
 
   this->_recent_response_times[this->_recent_response_next]  = static_cast<float>(log_seconds);
-  this->_recent_request_sent_at[this->_recent_response_next] = now - elapsed;
+  this->_recent_request_sent_at[this->_recent_response_next] = sent_at;
   this->_recent_response_next  = (this->_recent_response_next + 1) % this->_recent_response_times.size();
   this->_recent_response_count = std::min<uint8_t>(this->_recent_response_count + 1, this->_recent_response_times.size());
 
@@ -3128,9 +3129,9 @@ Http2ConnectionState::note_outbound_response(ink_hrtime elapsed)
   }
   double const mean = sum / samples;
   if (mean > threshold && this->_last_fast_response_at >= first_sent_at) {
-    // A response came within the limit while these were out, so the session can still answer fast:
-    // the origin chose to take long on these, as it does for long polls. A sick connection answers
-    // nothing quickly.
+    // The session learned from a response that came while these were out, so it can still answer:
+    // the origin is taking long on these alone, as it does for long polls. This also keeps a session
+    // whose origin is slow only for some requests.
     Http2ConDebug(session,
                   "Last %u responses averaged %.3f s, over this session's limit of %.3f s, but a faster one came meanwhile",
                   samples, std::exp(mean), std::exp(threshold));
@@ -3144,22 +3145,28 @@ Http2ConnectionState::note_outbound_response(ink_hrtime elapsed)
 void
 Http2ConnectionState::_check_waiting_streams()
 {
-  double threshold;
-  if (this->session->get_half_close_local_flag() || !this->_slow_session_threshold(threshold)) {
+  if (!this->session->is_outbound() || this->session->get_half_close_local_flag() || !this->_latency.ready()) {
     return;
   }
   uint32_t const   samples = std::clamp<uint32_t>(Http2::slow_session_samples_out, 1, this->_recent_response_times.size());
   ink_hrtime const now     = ink_get_hrtime();
-  ink_hrtime const limit   = static_cast<ink_hrtime>(std::exp(threshold) * HRTIME_SECOND);
   uint32_t         waiting = 0;
   for (Http2Stream *s = stream_list.head; s; s = static_cast<Http2Stream *>(s->link.next)) {
     // Only a stream whose whole request went out and that the origin has neither answered nor
     // reset is waiting on the origin. One sent before the session's last fast response does not
-    // count: the session answered quickly since, so that stream is one the origin is holding.
-    if (s->get_state() == Http2StreamState::HTTP2_STREAM_STATE_HALF_CLOSED_LOCAL && s->request_sent_at() != 0 &&
-        s->request_sent_at() > this->_last_fast_response_at && !s->received_header() && now - s->request_sent_at() > limit) {
+    // count: the session answered quickly since, so it can still answer, and the origin is taking
+    // long on that stream alone, as it does for a long poll.
+    if (s->get_state() != Http2StreamState::HTTP2_STREAM_STATE_HALF_CLOSED_LOCAL || s->request_sent_at() == 0 ||
+        s->request_sent_at() <= this->_last_fast_response_at || s->received_header()) {
+      continue;
+    }
+    double threshold;
+    if (!this->_slow_session_threshold(s->slow_session_spreads(), threshold)) {
+      continue;
+    }
+    if (now - s->request_sent_at() > static_cast<ink_hrtime>(std::exp(threshold) * HRTIME_SECOND)) {
       if (++waiting >= samples) {
-        Http2ConDebug(session, "%u streams have waited over this session's limit of %.3f s", waiting, std::exp(threshold));
+        Http2ConDebug(session, "%u streams have waited over this session's limit, the last %.3f s", waiting, std::exp(threshold));
         this->_retire_slow_session("several of its streams have waited far longer than its normal");
         return;
       }
