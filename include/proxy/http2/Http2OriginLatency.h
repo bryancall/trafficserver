@@ -30,10 +30,11 @@
  *
  * Response times go in as the natural log of seconds, so the spread is a ratio: an origin that
  * answers in 20 ms and one that answers in 2 s are judged by how far a response sits from their own
- * normal, not by a fixed number of milliseconds. The first WARMUP_SAMPLES responses are kept and
- * sorted to seed the median and 90th percentile. After that each response nudges both estimates by
- * a small step (a streaming quantile estimate), so the model follows an origin whose speed drifts
- * but keeps no history.
+ * normal, not by a fixed number of milliseconds. The first WARMUP_SAMPLES responses are kept to
+ * seed the median and 90th percentile: the median is their middle value, and the 90th percentile is
+ * set from their median absolute deviation, so a few slow outliers among them do not widen it.
+ * After that each response nudges both estimates by a small step (a streaming quantile estimate),
+ * so the model follows an origin whose speed drifts but keeps no history.
  *
  * Each session keeps its own model and only its own thread touches it, so there is no lock, no
  * atomic and no state shared between sessions. A session is judged against how it answered before,
@@ -48,6 +49,8 @@ public:
   static constexpr double STEP = 0.01;
   /// The distance from the median to the 90th percentile of a normal distribution, in standard deviations.
   static constexpr double Z90 = 1.2816;
+  /// The median absolute deviation of a normal distribution times this is its standard deviation.
+  static constexpr double MAD_TO_SIGMA = 1.4826;
   /** The smallest spread, in log seconds.
    *
    * An origin that always answers in the same time has almost no spread, and ordinary jitter would

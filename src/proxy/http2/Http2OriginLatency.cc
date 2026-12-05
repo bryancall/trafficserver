@@ -24,6 +24,7 @@
 #include "proxy/http2/Http2OriginLatency.h"
 
 #include <algorithm>
+#include <cmath>
 
 void
 Http2OriginLatency::add(double log_seconds)
@@ -34,7 +35,14 @@ Http2OriginLatency::add(double log_seconds)
       std::array<float, WARMUP_SAMPLES> sorted = _warmup;
       std::sort(sorted.begin(), sorted.end());
       _q50 = sorted[WARMUP_SAMPLES / 2];
-      _q90 = sorted[(WARMUP_SAMPLES * 9) / 10];
+      // Seed the 90th percentile from the median absolute deviation rather than the 19th of 20
+      // samples: two slow responses among the first 20 would otherwise set a limit many times the
+      // usual one, and the session could then turn slow without ever crossing it.
+      for (float &sample : sorted) {
+        sample = std::abs(sample - static_cast<float>(_q50));
+      }
+      std::sort(sorted.begin(), sorted.end());
+      _q90 = _q50 + Z90 * MAD_TO_SIGMA * sorted[WARMUP_SAMPLES / 2];
     }
     return;
   }

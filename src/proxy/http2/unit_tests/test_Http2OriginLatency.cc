@@ -46,13 +46,69 @@ TEST_CASE("Http2OriginLatency warms up before judging", "[http2][origin_latency]
 TEST_CASE("Http2OriginLatency seeds its quantiles from the warm-up", "[http2][origin_latency]")
 {
   Http2OriginLatency model;
-  // 1 ms to 20 ms, out of order: the median is the 11th smallest, the 90th percentile the 19th.
+  // 1 ms to 20 ms, out of order: the median is the 11th smallest, and the 90th percentile sits
+  // Z90 * MAD_TO_SIGMA median absolute deviations above it, about 26 ms.
   for (uint32_t i = 0; i < Http2OriginLatency::WARMUP_SAMPLES; ++i) {
     uint32_t const ms = (i * 7) % Http2OriginLatency::WARMUP_SAMPLES + 1;
     model.add(std::log(ms / 1000.0));
   }
   CHECK_THAT(model.median(), WithinAbs(std::log(0.011), 1e-5));
-  CHECK_THAT(model.q90(), WithinAbs(std::log(0.019), 1e-5));
+  CHECK_THAT(model.q90(), WithinAbs(std::log(0.02596), 1e-3));
+}
+
+namespace
+{
+// The first 20 response times, in ms, of a lab connection whose detector never fired (hera, 12/4,
+// fz-turn-s5-dbg-r2): mostly about 20 ms, with two slow outliers.
+constexpr double WIDE_WARMUP_MS[] = {67, 294, 52, 16, 19, 11, 14, 6, 359, 17, 12, 47, 28, 25, 76, 11, 19, 4, 23, 88};
+// What the same connection answered once it turned sick: a queue building up behind slow responses.
+constexpr double SICK_RAMP_MS[] = {334,  689,  663,  1433, 2120, 1911, 2904, 3626, 4166, 3922,
+                                   4682, 4451, 4274, 4269, 4061, 4324, 4077, 4080, 4061, 4572};
+} // namespace
+
+TEST_CASE("Http2OriginLatency is not widened by two slow warm-up responses", "[http2][origin_latency]")
+{
+  Http2OriginLatency model;
+  for (double const ms : WIDE_WARMUP_MS) {
+    model.add(std::log(ms / 1000.0));
+  }
+  REQUIRE(model.ready());
+  CHECK_THAT(model.median(), WithinAbs(std::log(0.023), 1e-5));
+  // Seeding the 90th percentile from the second-largest of 20 set this at about 9 s.
+  CHECK(std::exp(model.threshold(3, std::log(0.5))) < 1.0);
+}
+
+TEST_CASE("Http2OriginLatency catches a session that turns slow after a wide warm-up", "[http2][origin_latency]")
+{
+  // The same steps as Http2ConnectionState::note_outbound_response: a response over the threshold
+  // is not learned, and the session is retired once its last 5 responses average over it.
+  Http2OriginLatency model;
+  for (double const ms : WIDE_WARMUP_MS) {
+    model.add(std::log(ms / 1000.0));
+  }
+  for (int i = 0; i < 27; ++i) {
+    model.add(std::log(0.025));
+  }
+  double   recent[5] = {};
+  int      caught_at = -1;
+  int      i         = 0;
+  unsigned seen      = 0;
+  for (double const ms : SICK_RAMP_MS) {
+    double const x         = std::log(ms / 1000.0);
+    double const threshold = model.threshold(3, std::log(0.5));
+    if (x <= threshold) {
+      model.add(x);
+    }
+    recent[seen++ % 5] = x;
+    if (seen >= 5 && (recent[0] + recent[1] + recent[2] + recent[3] + recent[4]) / 5 > threshold) {
+      caught_at = i;
+      break;
+    }
+    ++i;
+  }
+  // The lab connection was never caught; it should be within its first 10 slow responses.
+  CHECK(caught_at >= 0);
+  CHECK(caught_at < 10);
 }
 
 TEST_CASE("Http2OriginLatency threshold", "[http2][origin_latency]")
