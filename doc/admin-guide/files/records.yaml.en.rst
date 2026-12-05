@@ -6187,9 +6187,13 @@ HTTP/2 Configuration
    so a remap rule can set it with :doc:`../plugins/conf_remap.en` for its
    requests, whichever rule opened the session they share. A request whose
    value is ``0`` or less is left out of the check: it is not learned from,
-   not judged and not counted as waiting. Set it to ``0`` on the rules for
+   not judged and not counted as waiting, and its response does not show
+   that the session can still answer. Where rules with different values
+   share a session, it learns only from responses within the limit of the
+   smallest value its requests have had. Set it to ``0`` on the rules for
    requests an origin holds open on purpose, such as long polls. A change
-   applies to requests sent after it, on sessions already open too.
+   applies to transactions that start after it, on sessions already open
+   too.
 
 .. ts:cv:: CONFIG proxy.config.http2.slow_session_floor_out INT 500
    :reloadable:

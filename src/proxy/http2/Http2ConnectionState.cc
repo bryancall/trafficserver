@@ -3076,16 +3076,22 @@ slow_session_checked(float spreads)
 {
   return std::isfinite(spreads) && spreads > 0;
 }
+
+/// proxy.config.http2.slow_session_floor_out in log seconds, or no floor.
+double
+slow_session_floor()
+{
+  return Http2::slow_session_floor_out > 0 ? std::log(Http2::slow_session_floor_out / 1000.0) : -HUGE_VAL;
+}
 } // end anonymous namespace
 
 bool
-Http2ConnectionState::_slow_session_threshold(float spreads, double &threshold) const
+Http2ConnectionState::_slow_session_threshold(float spreads, double floor, double &threshold) const
 {
   if (!this->session->is_outbound() || !slow_session_checked(spreads) || !this->_latency.ready()) {
     return false;
   }
-  double const floor = Http2::slow_session_floor_out > 0 ? std::log(Http2::slow_session_floor_out / 1000.0) : -HUGE_VAL;
-  threshold          = this->_latency.threshold(spreads, floor);
+  threshold = this->_latency.threshold(spreads, floor);
   return true;
 }
 
@@ -3099,12 +3105,21 @@ Http2ConnectionState::note_outbound_response(Http2Stream const &stream)
   ink_hrtime const sent_at = stream.request_sent_at();
   // Clamp at 1 ms so a response that beats the clock's resolution has a finite log.
   double const log_seconds = std::log(std::max<double>(now - sent_at, HRTIME_MSECOND) / HRTIME_SECOND);
+  double const floor       = slow_session_floor();
   double       threshold;
-  bool const   judged = this->_slow_session_threshold(stream.slow_session_spreads(), threshold);
+  bool const   judged = this->_slow_session_threshold(stream.slow_session_spreads(), floor, threshold);
+  // Whether the session learns from a response is judged by the strictest spreads its requests have
+  // had, so a rule that allows more cannot stretch the normal that another rule's requests are
+  // judged by.
+  if (this->_strictest_spreads == 0 || stream.slow_session_spreads() < this->_strictest_spreads) {
+    this->_strictest_spreads = stream.slow_session_spreads();
+  }
+  double     learn_limit;
+  bool const learn_judged = this->_slow_session_threshold(this->_strictest_spreads, floor, learn_limit);
   // A response over the limit is not learned from. Otherwise a session that turns slow teaches its
   // own normal to be slow, and can outrun the check before enough slow responses arrive to trip it.
   // One it learns from also shows the session can answer: the guards below rely on that.
-  if (!judged || log_seconds <= threshold) {
+  if (!learn_judged || log_seconds <= learn_limit) {
     this->_latency.add(log_seconds);
     this->_last_fast_response_at = now;
   }
@@ -3150,6 +3165,7 @@ Http2ConnectionState::_check_waiting_streams()
   }
   uint32_t const   samples = std::clamp<uint32_t>(Http2::slow_session_samples_out, 1, this->_recent_response_times.size());
   ink_hrtime const now     = ink_get_hrtime();
+  double const     floor   = slow_session_floor();
   uint32_t         waiting = 0;
   for (Http2Stream *s = stream_list.head; s; s = static_cast<Http2Stream *>(s->link.next)) {
     // Only a stream whose whole request went out and that the origin has neither answered nor
@@ -3161,12 +3177,12 @@ Http2ConnectionState::_check_waiting_streams()
       continue;
     }
     double threshold;
-    if (!this->_slow_session_threshold(s->slow_session_spreads(), threshold)) {
+    if (!this->_slow_session_threshold(s->slow_session_spreads(), floor, threshold)) {
       continue;
     }
     if (now - s->request_sent_at() > static_cast<ink_hrtime>(std::exp(threshold) * HRTIME_SECOND)) {
       if (++waiting >= samples) {
-        Http2ConDebug(session, "%u streams have waited over this session's limit, the last %.3f s", waiting, std::exp(threshold));
+        Http2ConDebug(session, "%u streams have waited over their limits, the last one's %.3f s", waiting, std::exp(threshold));
         this->_retire_slow_session("several of its streams have waited far longer than its normal");
         return;
       }

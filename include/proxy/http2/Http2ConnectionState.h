@@ -529,7 +529,10 @@ private:
   /// Outbound only: what this session's responses normally take, learned from its own streams.
   Http2OriginLatency _latency;
 
-  bool _slow_session_threshold(float spreads, double &threshold) const;
+  /// Outbound only: the smallest spreads above 0 this session's requests have had, or 0 for none yet.
+  float _strictest_spreads = 0;
+
+  bool _slow_session_threshold(float spreads, double floor, double &threshold) const;
   void _check_waiting_streams();
   void _retire_slow_session(const char *reason);
 };

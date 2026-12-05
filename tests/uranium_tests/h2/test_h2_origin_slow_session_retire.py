@@ -463,8 +463,9 @@ def test_h2_origin_session_kept_when_check_is_turned_off_on_reload(ats_factory: 
     for arguments in (("config", "set", record, "0"), ("config", "reload")):
         result = ats.traffic_ctl(*arguments)
         assert result.returncode == 0, result.output
-    # HttpConfig applies a change one second after it, on a scheduled event.
-    time.sleep(3)
+    # HttpConfig applies a change one second after it, on a scheduled event, and logs nothing when
+    # it does. A late one fails the test, with the session retired, rather than passing it.
+    time.sleep(5)
 
     output = late_then_after(ats, origin)
     assert re.search(r"^conn 1 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
