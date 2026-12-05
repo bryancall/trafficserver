@@ -3077,6 +3077,13 @@ slow_session_checked(float spreads)
   return std::isfinite(spreads) && spreads > 0;
 }
 
+/// proxy.config.http2.slow_session_samples_out, kept within what its record allows.
+uint32_t
+slow_session_samples()
+{
+  return std::clamp<uint32_t>(Http2::slow_session_samples_out, 1, Http2ConnectionState::SLOW_SESSION_MAX_SAMPLES);
+}
+
 /// proxy.config.http2.slow_session_floor_out in log seconds, or no floor.
 double
 slow_session_floor()
@@ -3108,53 +3115,40 @@ Http2ConnectionState::note_outbound_response(Http2Stream const &stream)
   double const floor       = slow_session_floor();
   double       threshold;
   bool const   judged = this->_slow_session_threshold(stream.slow_session_spreads(), floor, threshold);
-  // Whether the session learns from a response is judged by the strictest spreads its requests have
-  // had, so a rule that allows more cannot stretch the normal that another rule's requests are
-  // judged by.
-  if (this->_strictest_spreads == 0 || stream.slow_session_spreads() < this->_strictest_spreads) {
-    this->_strictest_spreads = stream.slow_session_spreads();
-  }
-  double     learn_limit;
-  bool const learn_judged = this->_slow_session_threshold(this->_strictest_spreads, floor, learn_limit);
-  // A response over the limit is not learned from. Otherwise a session that turns slow teaches its
-  // own normal to be slow, and can outrun the check before enough slow responses arrive to trip it.
-  // One it learns from also shows the session can answer: the guards below rely on that.
-  if (!learn_judged || log_seconds <= learn_limit) {
+  // The session learns by one fixed limit, whichever rule each request came through, so its normal
+  // does not depend on which rules have used it or in what order. It does not learn from a response
+  // over that limit: otherwise a session that turns slow teaches its own normal to be slow, and can
+  // outrun the check before enough slow responses arrive to trip it.
+  double learn_limit;
+  if (!this->_slow_session_threshold(SLOW_SESSION_LEARN_SPREADS, floor, learn_limit) || log_seconds <= learn_limit) {
     this->_latency.add(log_seconds);
-    this->_last_fast_response_at = now;
   }
 
-  this->_recent_response_times[this->_recent_response_next]  = static_cast<float>(log_seconds);
-  this->_recent_request_sent_at[this->_recent_response_next] = sent_at;
-  this->_recent_response_next  = (this->_recent_response_next + 1) % this->_recent_response_times.size();
-  this->_recent_response_count = std::min<uint8_t>(this->_recent_response_count + 1, this->_recent_response_times.size());
-
-  uint32_t const samples = std::clamp<uint32_t>(Http2::slow_session_samples_out, 1, this->_recent_response_times.size());
-  if (this->_recent_response_count < samples || !judged) {
+  if (!judged || log_seconds <= threshold) {
+    // Within its own limit, or during the warm-up: the session can still answer. The responses
+    // counted so far all went out before this one came, so they no longer count.
+    this->_last_fast_response_at = now;
+    this->_slow_responses        = 0;
     return;
   }
-  // The mean of the last few, in log seconds, so one slow response among fast ones is not enough.
-  double     sum           = 0;
-  ink_hrtime first_sent_at = now;
-  for (uint32_t i = 1; i <= samples; ++i) {
-    size_t const pos =
-      (this->_recent_response_next + this->_recent_response_times.size() - i) % this->_recent_response_times.size();
-    sum           += this->_recent_response_times[pos];
-    first_sent_at  = std::min(first_sent_at, this->_recent_request_sent_at[pos]);
+  if (sent_at <= this->_last_fast_response_at) {
+    // The session answered within a limit while this one was out, so it could still answer: the
+    // origin took long on this one alone, as it does for a long poll. It neither counts nor resets
+    // the count, so such responses cannot hide the ones sent after the session turned slow.
+    Http2ConDebug(session, "A response took %.3f s, over its limit of %.3f s, but a faster one came meanwhile",
+                  std::exp(log_seconds), std::exp(threshold));
+  } else {
+    this->_slow_responses  = std::min<uint8_t>(this->_slow_responses + 1, SLOW_SESSION_MAX_SAMPLES);
+    uint32_t const samples = slow_session_samples();
+    Http2ConDebug(session, "%u of %u responses sent since the last fast one took over their limits, the last %.3f s against %.3f s",
+                  this->_slow_responses, samples, std::exp(log_seconds), std::exp(threshold));
+    if (this->_slow_responses >= samples) {
+      this->_retire_slow_session("its responses are far slower than its normal");
+      return;
+    }
   }
-  double const mean = sum / samples;
-  if (mean > threshold && this->_last_fast_response_at >= first_sent_at) {
-    // The session learned from a response that came while these were out, so it can still answer:
-    // the origin is taking long on these alone, as it does for long polls. This also keeps a session
-    // whose origin is slow only for some requests.
-    Http2ConDebug(session,
-                  "Last %u responses averaged %.3f s, over this session's limit of %.3f s, but a faster one came meanwhile",
-                  samples, std::exp(mean), std::exp(threshold));
-  } else if (mean > threshold) {
-    Http2ConDebug(session, "Last %u responses averaged %.3f s, over this session's limit of %.3f s", samples, std::exp(mean),
-                  std::exp(threshold));
-    this->_retire_slow_session("its responses are far slower than its normal");
-  }
+  // No request may go out on a session that is full, so look at its waiting streams now too.
+  this->_check_waiting_streams();
 }
 
 void
@@ -3163,10 +3157,14 @@ Http2ConnectionState::_check_waiting_streams()
   if (!this->session->is_outbound() || this->session->get_half_close_local_flag() || !this->_latency.ready()) {
     return;
   }
-  uint32_t const   samples = std::clamp<uint32_t>(Http2::slow_session_samples_out, 1, this->_recent_response_times.size());
+  uint32_t const   samples = slow_session_samples();
   ink_hrtime const now     = ink_get_hrtime();
   double const     floor   = slow_session_floor();
   uint32_t         waiting = 0;
+  // Most streams on a session share one value, so work out its limit once. NaN matches no stream,
+  // so the first one checked, and any left out of the check, never take a limit not worked out for it.
+  float      limit_spreads = NAN;
+  ink_hrtime limit         = 0;
   for (Http2Stream *s = stream_list.head; s; s = static_cast<Http2Stream *>(s->link.next)) {
     // Only a stream whose whole request went out and that the origin has neither answered nor
     // reset is waiting on the origin. One sent before the session's last fast response does not
@@ -3176,16 +3174,19 @@ Http2ConnectionState::_check_waiting_streams()
         s->request_sent_at() <= this->_last_fast_response_at || s->received_header()) {
       continue;
     }
-    double threshold;
-    if (!this->_slow_session_threshold(s->slow_session_spreads(), floor, threshold)) {
-      continue;
-    }
-    if (now - s->request_sent_at() > static_cast<ink_hrtime>(std::exp(threshold) * HRTIME_SECOND)) {
-      if (++waiting >= samples) {
-        Http2ConDebug(session, "%u streams have waited over their limits, the last one's %.3f s", waiting, std::exp(threshold));
-        this->_retire_slow_session("several of its streams have waited far longer than its normal");
-        return;
+    if (s->slow_session_spreads() != limit_spreads) {
+      double threshold;
+      if (!this->_slow_session_threshold(s->slow_session_spreads(), floor, threshold)) {
+        continue;
       }
+      limit_spreads = s->slow_session_spreads();
+      limit         = static_cast<ink_hrtime>(std::exp(threshold) * HRTIME_SECOND);
+    }
+    if (now - s->request_sent_at() > limit && ++waiting >= samples) {
+      Http2ConDebug(session, "%u streams have waited over their limits, the last one's %.3f s", waiting,
+                    static_cast<double>(limit) / HRTIME_SECOND);
+      this->_retire_slow_session("several of its streams have waited far longer than its normal");
+      return;
     }
   }
 }

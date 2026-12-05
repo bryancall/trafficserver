@@ -81,7 +81,7 @@ TEST_CASE("Http2OriginLatency is not widened by two slow warm-up responses", "[h
 TEST_CASE("Http2OriginLatency catches a session that turns slow after a wide warm-up", "[http2][origin_latency]")
 {
   // The same steps as Http2ConnectionState::note_outbound_response: a response over the threshold
-  // is not learned, and the session is retired once its last 5 responses average over it.
+  // is not learned, and the session is retired once 5 responses over it follow the last one within it.
   Http2OriginLatency model;
   for (double const ms : WIDE_WARMUP_MS) {
     model.add(std::log(ms / 1000.0));
@@ -89,18 +89,16 @@ TEST_CASE("Http2OriginLatency catches a session that turns slow after a wide war
   for (int i = 0; i < 27; ++i) {
     model.add(std::log(0.025));
   }
-  double   recent[5] = {};
   int      caught_at = -1;
   int      i         = 0;
-  unsigned seen      = 0;
+  unsigned over      = 0;
   for (double const ms : SICK_RAMP_MS) {
     double const x         = std::log(ms / 1000.0);
     double const threshold = model.threshold(3, std::log(0.5));
     if (x <= threshold) {
       model.add(x);
-    }
-    recent[seen++ % 5] = x;
-    if (seen >= 5 && (recent[0] + recent[1] + recent[2] + recent[3] + recent[4]) / 5 > threshold) {
+      over = 0;
+    } else if (++over >= 5) {
       caught_at = i;
       break;
     }

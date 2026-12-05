@@ -6164,15 +6164,18 @@ HTTP/2 Configuration
    teach itself that slow is normal. Sessions share nothing, so the check
    takes no lock.
 
-   A session is retired when the average of its last
-   :ts:cv:`proxy.config.http2.slow_session_samples_out` response times, or as
-   many of its streams still waiting for a response, sit more than this many
-   spreads above the median, and above
-   :ts:cv:`proxy.config.http2.slow_session_floor_out`, and the session has
-   learned from no response since those requests went out. So a session is
-   kept while any of its responses still come within the limit, as when an
-   origin holds some requests open on purpose, such as long polls, and also
-   when it is slow only for some of its requests. The spread is at least
+   A response or a waiting stream is over its limit when it has taken more
+   than this many spreads above the median, and more than
+   :ts:cv:`proxy.config.http2.slow_session_floor_out`. A session is retired
+   when :ts:cv:`proxy.config.http2.slow_session_samples_out` of its responses,
+   or as many of its streams still waiting for a response, are over their
+   limits, counting only requests that went out after the session's last
+   response within its limit. A response within its limit starts the count
+   again. So a session is kept while any of its responses still come within
+   the limit, as when an origin holds some requests open on purpose, such as
+   long polls, and also when it is slow only for some of its requests. A held
+   response that comes after the session turns slow is not counted, but does
+   not stop the slow ones from counting either. The spread is at least
    0.25, so with ``3`` a session must be at least about twice its normal. An
    origin that is slow on every connection is slow by each session's normal
    too, so its sessions are kept. A session that is slow from its first
@@ -6188,9 +6191,11 @@ HTTP/2 Configuration
    requests, whichever rule opened the session they share. A request whose
    value is ``0`` or less is left out of the check: it is not learned from,
    not judged and not counted as waiting, and its response does not show
-   that the session can still answer. Where rules with different values
-   share a session, it learns only from responses within the limit of the
-   smallest value its requests have had. Set it to ``0`` on the rules for
+   that the session can still answer. Each response is judged by its own
+   request's value, while the session learns only from responses within 3
+   spreads of its median, whatever their values, so a rule that allows more
+   cannot stretch the normal that another rule's requests are judged by. Set
+   it to ``0`` on the rules for
    requests an origin holds open on purpose, such as long polls. A change
    applies to transactions that start after it, on sessions already open
    too.
@@ -6207,9 +6212,9 @@ HTTP/2 Configuration
 .. ts:cv:: CONFIG proxy.config.http2.slow_session_samples_out INT 5
    :reloadable:
 
-   How many recent responses, or waiting streams, on one outbound HTTP/2
-   session :ts:cv:`proxy.config.http2.slow_session_spreads_out` judges it by,
-   from 1 to 8.
+   How many responses over their limits, or streams waiting past them, retire
+   an outbound HTTP/2 session under
+   :ts:cv:`proxy.config.http2.slow_session_spreads_out`, from 1 to 8.
 
 .. ts:cv:: CONFIG proxy.config.http2.max_priority_frames_per_minute INT 120
    :reloadable:

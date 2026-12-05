@@ -21,8 +21,8 @@ starting with /slow get their response header at once and their body one byte
 at a time, every TRICKLE_INTERVAL seconds, over --slow-delay seconds, so the
 stream stays busy without going idle. Paths starting with /split get their
 whole body in one DATA frame and END_STREAM in a second, empty one. Paths
-starting with /late get a whole short response after --late-delay seconds.
-Everything else is answered at once, or after --late-delay seconds too with
+starting with /late get a whole short response after --late-delay seconds,
+and paths starting with /after-MS- after MS milliseconds. Everything else is answered at once, or after --late-delay seconds too with
 --all-late.
 Every connection is numbered, and each line it prints starts with "conn N".
 """
@@ -109,6 +109,9 @@ def serve_connection(
                         event.stream_id, [(":status", "200"), ("content-length", str(pieces)), ("cache-control", "no-store")]
                     )
                     slow.append((time.monotonic() + TRICKLE_INTERVAL, event.stream_id, path, pieces))
+                    continue
+                if path.startswith("/after-"):
+                    late.append((time.monotonic() + int(path.split("-")[1]) / 1000, event.stream_id, path))
                     continue
                 if all_late or path.startswith("/late"):
                     late.append((time.monotonic() + late_delay, event.stream_id, path))

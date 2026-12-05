@@ -791,7 +791,7 @@ struct OverridableHttpConfigParams {
 
   MgmtFloat cache_heuristic_lm_factor = 0.10;
   MgmtFloat background_fill_threshold = 0.5;
-  // An HTTP/2 origin session takes this from the transaction that opened it.
+  // Each HTTP/2 origin request takes this from its own transaction when it goes out.
   MgmtFloat slow_session_spreads_out = 0;
 
   // Various strings, good place for them here ...

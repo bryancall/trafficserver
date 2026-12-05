@@ -142,9 +142,8 @@ def finish(services: ServiceFactory, ats: ATS, origin: ProcessService, stop: Pat
 def test_h2_origin_session_retired_after_slow_responses(ats_factory: ATSFactory, services: ServiceFactory) -> None:
     """Retire an origin session whose last few responses came far slower than the session's normal.
 
-    After a fast warm-up, responses that each take 1.5 s on the first connection retire it (the
-    check averages the last three in log seconds, so it can fire on the second), and the next
-    request opens a second connection.
+    After a fast warm-up, three responses that each take 1.5 s on the first connection retire it,
+    and the next request opens a second connection.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Runs the origin.
@@ -356,8 +355,8 @@ def test_h2_origin_session_kept_when_a_fast_response_comes_among_slow_ones(
 ) -> None:
     """Keep an origin session whose last responses were slow if a fast one came while they waited.
 
-    Three 3 s responses average over the 2 s limit, but a request sent after them was answered
-    fast before they were, so the session was not sick while they waited. The debug log shows the
+    Three 3 s responses are over the 2 s limit, but a request sent after them was answered fast
+    before they were, so the session was not sick while they waited. The debug log shows the
     check saw them over the limit, so the test is not passing on a wide limit.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
@@ -468,6 +467,132 @@ def test_h2_origin_session_kept_when_check_is_turned_off_on_reload(ats_factory: 
     time.sleep(5)
 
     output = late_then_after(ats, origin)
+    assert re.search(r"^conn 1 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
+    assert retired(ats) == 0
+
+    finish(services, ats, origin, stop)
+
+
+def test_h2_origin_session_retired_when_held_responses_come_among_slow_ones(
+    ats_factory: ATSFactory, services: ServiceFactory
+) -> None:
+    """Retire an origin session that turned slow, even while responses held from before keep coming.
+
+    Three requests go out and are held, then the session answers one fast and turns slow: the four
+    requests sent after it each take a second or more. The held responses land between the slow
+    ones. They were sent before the fast response, so they do not count, but they must not keep
+    the slow ones from counting either.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    """
+    ats, origin, stop = start_origin(ats_factory, services)
+    warm_up(ats, origin)
+
+    with ThreadPoolExecutor(max_workers=7) as pool:
+        held = [pool.submit(get, ats.http_port, f"/after-{ms}-held") for ms in (1400, 2400, 3400)]
+        for ms in (1400, 2400, 3400):
+            origin.wait_for_output(rf"^conn 1 request stream=\d+ path=/after-{ms}-held$")
+        assert get(ats.http_port, "/ok-mid") == 200
+        slow = [pool.submit(get, ats.http_port, f"/after-{ms}-slow") for ms in (1000, 2000, 3000, 4000)]
+        assert [future.result() for future in held + slow] == [200] * 7
+    output = origin.wait_for_output(r"^conn 1 answered stream=\d+ path=/after-\d+-(held|slow)$", count=7)
+    assert len(re.findall(r"^conn 1 request stream=\d+ path=/after-\d+-slow$", output, re.MULTILINE)) == 4, output
+    assert retired(ats) == 1
+
+    assert get(ats.http_port, "/ok-after") == 200
+    output = origin.wait_for_output(r"^conn \d+ request stream=\d+ path=/ok-after$")
+    assert re.search(r"^conn 2 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
+
+    finish(services, ats, origin, stop)
+
+
+def test_h2_origin_session_kept_when_a_looser_rule_answers_within_its_limit(
+    ats_factory: ATSFactory, services: ServiceFactory
+) -> None:
+    """Keep an origin session whose slow responses were within the limit of the rule they came through.
+
+    A /poll/ rule allows 50 spreads, so its two 1.5 s responses are within its limit. One 1.5 s
+    response through the catch-all rule, which allows 3, is over its own limit, but it is one, and
+    the poll responses must not count toward it.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    """
+    ats, origin, stop = start_origin(ats_factory, services, "--late-delay", "1.5", poll_spreads=50)
+    warm_up(ats, origin)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        polls = [pool.submit(get, ats.http_port, f"/poll/{i}") for i in range(2)]
+        assert [future.result() for future in polls] == [200, 200]
+    origin.wait_for_output(r"^conn 1 answered stream=\d+ path=/late-poll/\d$", count=2)
+    assert get(ats.http_port, "/late-0") == 200
+    assert retired(ats) == 0
+
+    assert get(ats.http_port, "/ok-after") == 200
+    output = origin.wait_for_output(r"^conn \d+ request stream=\d+ path=/ok-after$")
+    assert re.search(r"^conn 1 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
+    assert retired(ats) == 0
+
+    finish(services, ats, origin, stop)
+
+
+def test_h2_origin_session_retired_with_streams_waiting_when_a_slow_response_comes(
+    ats_factory: ATSFactory, services: ServiceFactory
+) -> None:
+    """Retire an origin session when a slow response comes while several of its streams wait.
+
+    Three streams the origin never answers and one it answers after a second go out together. When
+    that answer comes, the three have waited past the limit, so the session is retired then, with no
+    new request needed to look at them.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    """
+    ats, origin, stop = start_origin(ats_factory, services)
+    warm_up(ats, origin)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        stalled = [pool.submit(get, ats.http_port, f"/stall-{i}") for i in range(3)]
+        for i in range(3):
+            origin.wait_for_output(rf"^conn 1 request stream=\d+ path=/stall-{i}$")
+        assert get(ats.http_port, "/after-1000-slow") == 200
+        assert retired(ats) == 1
+        assert "streams have waited over their limits" in debug_log(ats)
+
+        assert [future.result() for future in stalled] == [504, 504, 504]
+    assert retired(ats) == 1
+
+    finish(services, ats, origin, stop)
+
+
+def test_h2_origin_session_kept_with_streams_waiting_through_a_rule_that_turns_check_off(
+    ats_factory: ATSFactory, services: ServiceFactory
+) -> None:
+    """Keep an origin session whose waiting streams came through a rule that turns the check off.
+
+    Three /poll/ requests, through a rule that sets proxy.config.http2.slow_session_spreads_out to
+    0, wait past the limit, and a request through the catch-all rule then looks at them. They are
+    left out of the check, so they do not count as waiting.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    """
+    ats, origin, stop = start_origin(ats_factory, services, "--late-delay", "2.0", poll_spreads=0)
+    warm_up(ats, origin)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        polls = [pool.submit(get, ats.http_port, f"/poll/{i}") for i in range(3)]
+        for i in range(3):
+            origin.wait_for_output(rf"^conn 1 request stream=\d+ path=/late-poll/{i}$")
+        # Past the 200 ms floor, and far past the warm-up's few milliseconds.
+        time.sleep(0.5)
+        assert get(ats.http_port, "/ok-trigger") == 200
+        assert retired(ats) == 0
+        assert [future.result() for future in polls] == [200, 200, 200]
+
+    assert get(ats.http_port, "/ok-after") == 200
+    output = origin.wait_for_output(r"^conn \d+ request stream=\d+ path=/ok-after$")
     assert re.search(r"^conn 1 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
     assert retired(ats) == 0
 

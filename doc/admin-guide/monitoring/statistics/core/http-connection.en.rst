@@ -430,5 +430,5 @@ HTTP/2
    :type: counter
 
    The number of outbound HTTP/2 sessions retired because their responses came
-   far slower than their origin's normal. See
+   far slower than each session's own normal. See
    :ts:cv:`proxy.config.http2.slow_session_spreads_out`.

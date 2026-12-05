@@ -1,6 +1,6 @@
 /** @file
 
-  What an origin's HTTP/2 responses normally take, learned from the streams sent to it.
+  What one HTTP/2 origin session's responses normally take, learned from its own streams.
 
   @par License
 
