@@ -80,8 +80,10 @@ TEST_CASE("Http2OriginLatency is not widened by two slow warm-up responses", "[h
 
 TEST_CASE("Http2OriginLatency catches a session that turns slow after a wide warm-up", "[http2][origin_latency]")
 {
-  // The same steps as Http2ConnectionState::note_outbound_response: a response over the threshold
-  // is not learned, and the session is retired once 5 responses over it follow the last one within it.
+  // The same steps as Http2ConnectionState::note_outbound_response with every request through one
+  // rule at Http2OriginLatency::LEARN_SPREADS: a response over the threshold is not learned, and the
+  // session is retired once 5 responses over it follow the last fast one. Requests go out one at a
+  // time, each when the one before it is answered.
   Http2OriginLatency model;
   for (double const ms : WIDE_WARMUP_MS) {
     model.add(std::log(ms / 1000.0));
@@ -89,16 +91,20 @@ TEST_CASE("Http2OriginLatency catches a session that turns slow after a wide war
   for (int i = 0; i < 27; ++i) {
     model.add(std::log(0.025));
   }
-  int      caught_at = -1;
-  int      i         = 0;
-  unsigned over      = 0;
+  Http2SlowResponses slow;
+  int                caught_at = -1;
+  int                i         = 0;
+  int64_t            clock_ms  = 1;
   for (double const ms : SICK_RAMP_MS) {
     double const x         = std::log(ms / 1000.0);
     double const threshold = model.threshold(Http2OriginLatency::LEARN_SPREADS, std::log(0.5));
     if (x <= threshold) {
       model.add(x);
-      over = 0;
-    } else if (++over >= 5) {
+    }
+    int64_t const sent_at  = clock_ms;
+    clock_ms              += static_cast<int64_t>(ms);
+    slow.note(true, x, threshold, threshold, Http2OriginLatency::LEARN_SPREADS, sent_at, clock_ms);
+    if (slow.count() >= 5) {
       caught_at = i;
       break;
     }
@@ -107,6 +113,116 @@ TEST_CASE("Http2OriginLatency catches a session that turns slow after a wide war
   // The lab connection was never caught; it should be within its first 10 slow responses.
   CHECK(caught_at >= 0);
   CHECK(caught_at < 10);
+}
+
+namespace
+{
+// Limits for the counter tests, in log seconds: a rule at 1 spread, the session's normal at
+// LEARN_SPREADS, and looser rules at 5 and 50 spreads.
+double const T1     = std::log(0.1);
+double const NORMAL = std::log(0.3);
+double const T5     = std::log(1.0);
+double const T50    = std::log(60.0);
+
+using Verdict = Http2SlowResponses::Verdict;
+
+/// One response through a rule with @a spreads and limit @a threshold, sent at @a sent_at, taking @a seconds.
+Verdict
+respond(Http2SlowResponses &slow, float spreads, double threshold, double seconds, int64_t sent_at, int64_t now)
+{
+  double const normal = spreads > Http2OriginLatency::LEARN_SPREADS ? NORMAL : std::max(threshold, NORMAL);
+  return slow.note(true, std::log(seconds), threshold, normal, spreads, sent_at, now);
+}
+} // namespace
+
+TEST_CASE("Http2SlowResponses counts slow responses sent since the last fast one", "[http2][origin_latency]")
+{
+  Http2SlowResponses slow;
+
+  SECTION("a response during the warm-up is fast")
+  {
+    CHECK(slow.note(false, std::log(30.0), 0, 0, 3, 1, 2) == Verdict::FAST);
+    CHECK(slow.last_fast_at() == 2);
+    CHECK(slow.count() == 0);
+  }
+
+  SECTION("a fast response restarts the count")
+  {
+    CHECK(respond(slow, 3, NORMAL, 1.0, 10, 20) == Verdict::COUNTED);
+    CHECK(respond(slow, 3, NORMAL, 1.0, 11, 21) == Verdict::COUNTED);
+    CHECK(slow.count() == 2);
+    CHECK(respond(slow, 3, NORMAL, 0.05, 22, 23) == Verdict::FAST);
+    CHECK(slow.count() == 0);
+    CHECK(slow.last_fast_at() == 23);
+    CHECK(respond(slow, 3, NORMAL, 1.0, 24, 30) == Verdict::COUNTED);
+    CHECK(slow.count() == 1);
+  }
+
+  SECTION("a slow response sent before the last fast one is held, not counted")
+  {
+    CHECK(respond(slow, 3, NORMAL, 0.05, 10, 11) == Verdict::FAST);
+    CHECK(respond(slow, 3, NORMAL, 1.0, 12, 20) == Verdict::COUNTED);
+    CHECK(respond(slow, 3, NORMAL, 5.0, 5, 21) == Verdict::HELD);
+    CHECK(slow.count() == 1);
+    // One sent on the same tick as the fast one came is held too.
+    CHECK(respond(slow, 3, NORMAL, 5.0, 11, 22) == Verdict::HELD);
+    CHECK(slow.count() == 1);
+  }
+
+  SECTION("the count stops at MAX_SAMPLES")
+  {
+    for (int i = 0; i < 20; ++i) {
+      respond(slow, 3, NORMAL, 1.0, 10 + i, 100 + i);
+    }
+    CHECK(slow.count() == Http2SlowResponses::MAX_SAMPLES);
+  }
+
+  SECTION("a rule stricter than the session's normal counts by its own limit")
+  {
+    // 200 ms is within the session's normal but over a 1-spread rule's 100 ms limit.
+    CHECK(respond(slow, 1, T1, 0.2, 10, 20) == Verdict::COUNTED);
+    CHECK(slow.count() == 1);
+    CHECK(slow.last_fast_at() == 0);
+  }
+
+  SECTION("a looser rule's response within its limit neither restarts a stricter rule's count nor counts")
+  {
+    CHECK(respond(slow, 3, NORMAL, 1.0, 10, 20) == Verdict::COUNTED);
+    CHECK(respond(slow, 50, T50, 30.0, 11, 21) == Verdict::NEUTRAL);
+    CHECK(slow.count() == 1);
+    CHECK(slow.last_fast_at() == 0);
+    CHECK(respond(slow, 3, NORMAL, 1.0, 12, 22) == Verdict::COUNTED);
+    CHECK(slow.count() == 2);
+  }
+
+  SECTION("a response within its own rule's limit restarts that rule's count, though over the session's normal")
+  {
+    // One rule at 5 spreads: 600 ms is within its 1 s limit, over the 300 ms normal.
+    CHECK(respond(slow, 5, T5, 2.0, 10, 20) == Verdict::COUNTED);
+    CHECK(respond(slow, 5, T5, 2.0, 11, 21) == Verdict::COUNTED);
+    CHECK(respond(slow, 5, T5, 0.6, 22, 23) == Verdict::NEUTRAL);
+    CHECK(slow.count() == 0);
+    // It does not show the session answers within its normal, so a slow response sent before it still counts.
+    CHECK(slow.last_fast_at() == 0);
+    CHECK(respond(slow, 5, T5, 2.0, 12, 24) == Verdict::COUNTED);
+    CHECK(slow.count() == 1);
+  }
+
+  SECTION("a response within its rule's limit restarts the count only if every counted one was judged as loosely")
+  {
+    CHECK(respond(slow, 50, T50, 90.0, 10, 100) == Verdict::COUNTED);
+    CHECK(respond(slow, 5, T5, 2.0, 11, 101) == Verdict::COUNTED);
+    // A 50-spread response within its limit cannot speak for the 5-spread one counted.
+    CHECK(respond(slow, 50, T50, 30.0, 12, 102) == Verdict::NEUTRAL);
+    CHECK(slow.count() == 2);
+    // A 5-spread one can: it is within both rules' limits.
+    CHECK(respond(slow, 5, T5, 0.6, 13, 103) == Verdict::NEUTRAL);
+    CHECK(slow.count() == 0);
+    // The count starts over, so a 50-spread response within its limit restarts the 50-spread count.
+    CHECK(respond(slow, 50, T50, 90.0, 14, 200) == Verdict::COUNTED);
+    CHECK(respond(slow, 50, T50, 30.0, 15, 201) == Verdict::NEUTRAL);
+    CHECK(slow.count() == 0);
+  }
 }
 
 TEST_CASE("Http2OriginLatency threshold", "[http2][origin_latency]")

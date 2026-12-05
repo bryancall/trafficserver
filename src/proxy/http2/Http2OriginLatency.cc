@@ -58,3 +58,30 @@ Http2OriginLatency::threshold(double spreads, double floor_log_seconds) const
   double const spread = std::max((_q90 - _q50) / Z90, MIN_SPREAD);
   return std::min(MAX_THRESHOLD, std::max(floor_log_seconds, _q50 + spreads * spread));
 }
+
+Http2SlowResponses::Verdict
+Http2SlowResponses::note(bool judged, double log_seconds, double threshold, double normal, float spreads, int64_t sent_at,
+                         int64_t now)
+{
+  if (!judged || log_seconds <= std::min(threshold, normal)) {
+    _last_fast_at = now;
+    _count        = 0;
+    return Verdict::FAST;
+  }
+  if (log_seconds <= threshold) {
+    // Within its own limit, so the slow ones counted restart if every one was judged by a rule at
+    // least as loose: this response is within their limits too. One from a looser rule cannot
+    // speak for a stricter rule's slow ones. Being over the session's normal, it does not show the
+    // session answers quickly, so it leaves the time of the last fast response alone.
+    if (spreads <= _counted_spreads) {
+      _count = 0;
+    }
+    return Verdict::NEUTRAL;
+  }
+  if (sent_at <= _last_fast_at) {
+    return Verdict::HELD;
+  }
+  _counted_spreads = _count == 0 ? spreads : std::min(_counted_spreads, spreads);
+  _count           = std::min<uint8_t>(_count + 1, MAX_SAMPLES);
+  return Verdict::COUNTED;
+}

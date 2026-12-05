@@ -201,16 +201,13 @@ public:
   /** Outbound only: an origin stream received its final response header.
    *
    * Teaches this session's latency model and retires the session when enough responses over their
-   * limits, or streams waiting past them, follow its last response within its limit. A stream whose spreads
+   * limits, or streams waiting past them, follow its last fast response: one within both its own limit
+   * and the session's normal (Http2SlowResponses). A stream whose spreads
    * (Http2Stream::slow_session_spreads) are 0 or less is left out: not learned from, not judged and not counted.
    *
    * @param[in] stream The stream, whose whole request went out and whose response header just came.
    */
   void note_outbound_response(Http2Stream const &stream);
-
-  /// Outbound only: the most responses, or waiting streams, the slow session check counts to
-  /// (proxy.config.http2.slow_session_samples_out allows 1 to 8).
-  static constexpr uint8_t SLOW_SESSION_MAX_SAMPLES = 8;
 
   bool is_state_closed() const;
   bool is_recursing() const;
@@ -517,12 +514,9 @@ private:
   int32_t configured_max_empty_frames_per_minute        = 0;
 
   uint32_t _header_field_max_size = 32768;
-  /// Outbound only: responses over their limits whose requests went out after _last_fast_response_at.
-  uint8_t _slow_responses = 0;
 
-  /// Outbound only: when this session last received a response header within both its own limit and
-  /// the session's normal (Http2OriginLatency::LEARN_SPREADS), or one during the warm-up.
-  ink_hrtime _last_fast_response_at = 0;
+  /// Outbound only: the responses over their limits since this session last answered fast.
+  Http2SlowResponses _slow_responses;
 
   /// Outbound only: what this session's responses normally take, learned from its own streams.
   Http2OriginLatency _latency;

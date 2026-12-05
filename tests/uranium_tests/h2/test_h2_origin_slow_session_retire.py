@@ -479,8 +479,8 @@ def test_h2_origin_session_retired_when_held_responses_come_among_slow_ones(
     """Retire an origin session that turned slow, even while responses held from before keep coming.
 
     Three requests go out and are held, then the session answers one fast and turns slow: three
-    requests sent one after another after it each take a second. The held responses land between
-    the slow ones. They were sent before the fast response, so they do not count, but they must not
+    requests sent one after another after it each take a second. Two of the held responses land
+    between the slow ones, and the third after the session is retired. They were sent before the fast response, so they do not count, but they must not
     keep the slow ones from counting either. Only one slow request is out at a time, so the
     waiting-streams rule cannot retire the session instead, and the 700 ms floor leaves time to
     send the fast request before the held ones pass the limit.
@@ -601,6 +601,39 @@ def test_h2_origin_session_retired_with_streams_waiting_when_a_slow_response_com
         origin.wait_for_output(r"^conn 1 request stream=\d+ path=/after-1000-slow$")
         assert retired(ats) == 0
         assert slow.result() == 200
+        assert retired(ats) == 1
+        assert "streams have waited over their limits" in debug_log(ats)
+
+        assert [future.result() for future in stalled] == [504, 504, 504]
+    assert retired(ats) == 1
+
+    finish(services, ats, origin, stop)
+
+
+def test_h2_origin_session_retired_with_streams_waiting_when_a_looser_rule_answers(
+    ats_factory: ATSFactory, services: ServiceFactory
+) -> None:
+    """Retire an origin session when a looser rule's slow response comes while several streams wait.
+
+    Three catch-all streams the origin never answers and one /poll/ stream it answers after a
+    second go out together. That answer is within the 50 spreads the /poll/ rule allows, so it is
+    not counted, but when it comes the three catch-all streams have waited past their limit, so the
+    session is retired then, with no new request needed to look at them.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    """
+    ats, origin, stop = start_origin(ats_factory, services, "--late-delay", "1.0", poll_spreads=50, floor_ms=700)
+    warm_up(ats, origin)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        stalled = [pool.submit(get, ats.http_port, f"/stall-{i}") for i in range(3)]
+        for i in range(3):
+            origin.wait_for_output(rf"^conn 1 request stream=\d+ path=/stall-{i}$")
+        poll = pool.submit(get, ats.http_port, "/poll/0")
+        origin.wait_for_output(r"^conn 1 request stream=\d+ path=/late-poll/0$")
+        assert retired(ats) == 0
+        assert poll.result() == 200
         assert retired(ats) == 1
         assert "streams have waited over their limits" in debug_log(ats)
 

@@ -3081,7 +3081,7 @@ slow_session_checked(float spreads)
 uint32_t
 slow_session_samples()
 {
-  return std::clamp<uint32_t>(Http2::slow_session_samples_out, 1, Http2ConnectionState::SLOW_SESSION_MAX_SAMPLES);
+  return std::clamp<uint32_t>(Http2::slow_session_samples_out, 1, Http2SlowResponses::MAX_SAMPLES);
 }
 
 /// proxy.config.http2.slow_session_floor_out in log seconds, or no floor.
@@ -3113,48 +3113,41 @@ Http2ConnectionState::note_outbound_response(Http2Stream const &stream)
   // Clamp at 1 ms so a response that beats the clock's resolution has a finite log.
   double const log_seconds = std::log(std::max<double>(now - sent_at, HRTIME_MSECOND) / HRTIME_SECOND);
   double const floor       = slow_session_floor();
-  double       threshold;
-  bool const   judged = this->_slow_session_threshold(stream.slow_session_spreads(), floor, threshold);
+  double       threshold   = 0;
+  bool const   judged      = this->_slow_session_threshold(stream.slow_session_spreads(), floor, threshold);
   // The session learns from responses within Http2OriginLatency::LEARN_SPREADS of its median, or
   // under the floor, whichever rule each request came through, so its normal does not depend on
   // which rules have used it or in what order. It does not learn from one over that: otherwise a
   // session that turns slow teaches its own normal to be slow, and can outrun the check before
-  // enough slow responses arrive to trip it.
-  double     learn_limit;
+  // enough slow responses arrive to trip it. A rule stricter than that both learns from and counts
+  // a response between its own limit and that.
+  double     learn_limit  = 0;
   bool const learn_judged = this->_slow_session_threshold(Http2OriginLatency::LEARN_SPREADS, floor, learn_limit);
   if (!learn_judged || log_seconds <= learn_limit) {
     this->_latency.add(log_seconds);
   }
 
-  if (!judged || log_seconds <= std::min(threshold, learn_limit)) {
-    // Within its own limit and the session's normal, or during the warm-up: the session can still
-    // answer. The responses counted so far all went out before this one came, so they no longer
-    // count.
-    this->_last_fast_response_at = now;
-    this->_slow_responses        = 0;
+  switch (this->_slow_responses.note(judged, log_seconds, threshold, learn_limit, stream.slow_session_spreads(), sent_at, now)) {
+  case Http2SlowResponses::Verdict::FAST:
+    // The responses counted so far all went out before this one came, so no stream can be waiting
+    // past its limit since.
     return;
-  }
-  if (log_seconds <= threshold) {
-    // Within the limit of its own rule but far over the session's normal: it does not count, and it
-    // does not show the session can still answer either, so a looser rule's responses cannot hide a
-    // stricter rule's slow ones.
-    return;
-  }
-  if (sent_at <= this->_last_fast_response_at) {
-    // The session answered within a limit while this one was out, so it could still answer: the
-    // origin took long on this one alone, as it does for a long poll. It neither counts nor resets
-    // the count, so such responses cannot hide the ones sent after the session turned slow.
+  case Http2SlowResponses::Verdict::NEUTRAL:
+    break;
+  case Http2SlowResponses::Verdict::HELD:
     Http2ConDebug(session, "A response took %.3f s, over its limit of %.3f s, but a faster one came meanwhile",
                   std::exp(log_seconds), std::exp(threshold));
-  } else {
-    this->_slow_responses  = std::min<uint8_t>(this->_slow_responses + 1, SLOW_SESSION_MAX_SAMPLES);
+    break;
+  case Http2SlowResponses::Verdict::COUNTED: {
     uint32_t const samples = slow_session_samples();
     Http2ConDebug(session, "%u of %u responses sent since the last fast one took over their limits, the last %.3f s against %.3f s",
-                  this->_slow_responses, samples, std::exp(log_seconds), std::exp(threshold));
-    if (this->_slow_responses >= samples) {
+                  static_cast<unsigned>(this->_slow_responses.count()), samples, std::exp(log_seconds), std::exp(threshold));
+    if (this->_slow_responses.count() >= samples) {
       this->_retire_slow_session("its responses are far slower than its normal");
       return;
     }
+    break;
+  }
   }
   // No request may go out on a session that is full, so look at its waiting streams now too.
   this->_check_waiting_streams();
@@ -3180,7 +3173,7 @@ Http2ConnectionState::_check_waiting_streams()
     // count: the session answered quickly since, so it can still answer, and the origin is taking
     // long on that stream alone, as it does for a long poll.
     if (s->get_state() != Http2StreamState::HTTP2_STREAM_STATE_HALF_CLOSED_LOCAL || s->request_sent_at() == 0 ||
-        s->request_sent_at() <= this->_last_fast_response_at || s->received_header()) {
+        s->request_sent_at() <= this->_slow_responses.last_fast_at() || s->received_header()) {
       continue;
     }
     if (s->slow_session_spreads() != limit_spreads) {

@@ -62,9 +62,10 @@ public:
    *
    * Http2ConnectionState uses it whatever each request's own
    * proxy.config.http2.slow_session_spreads_out, so a session's normal does not depend on which
-   * rules have used it.
+   * rules have used it. It is also the most a response may take and still count as fast
+   * (Http2SlowResponses), so a looser rule cannot hide a stricter one's slow responses.
    */
-  static constexpr double LEARN_SPREADS = 3;
+  static constexpr float LEARN_SPREADS = 3;
   /// The highest threshold, in log seconds (an hour), so it always converts to a time.
   static constexpr double MAX_THRESHOLD = 8.1887;
 
@@ -110,4 +111,57 @@ private:
   std::array<float, WARMUP_SAMPLES> _warmup{};
   double                            _q50 = 0;
   double                            _q90 = 0;
+};
+
+/** The responses over their limits since an origin session last answered fast.
+ *
+ * Http2ConnectionState retires a session once this reaches
+ * proxy.config.http2.slow_session_samples_out. Each response is judged by the rule its own request
+ * came through (its proxy.config.http2.slow_session_spreads_out), against the session's
+ * Http2OriginLatency. Times are on one monotonic clock, in any unit.
+ */
+class Http2SlowResponses
+{
+public:
+  /// The most this counts to; proxy.config.http2.slow_session_samples_out allows 1 to this.
+  static constexpr uint8_t MAX_SAMPLES = 8;
+
+  /// What one response did to the count.
+  enum class Verdict : uint8_t {
+    FAST,    ///< Within its own limit and the session's normal, or in the warm-up: the count restarts.
+    NEUTRAL, ///< Within its own limit, but over the session's normal.
+    HELD,    ///< Over its limit, but a fast response came while it was out.
+    COUNTED, ///< Over its limit, and sent after the last fast response: counted.
+  };
+
+  /** Judge one response.
+   *
+   * @param[in] judged Whether the session's model is ready; if not, the response is fast.
+   * @param[in] log_seconds The response time, as the natural log of seconds.
+   * @param[in] threshold The limit of the response's own rule, in log seconds.
+   * @param[in] normal The session's normal, its limit at Http2OriginLatency::LEARN_SPREADS, in log seconds.
+   * @param[in] spreads The spreads of the response's own rule.
+   * @param[in] sent_at When its request went out.
+   * @param[in] now When its response came.
+   */
+  Verdict note(bool judged, double log_seconds, double threshold, double normal, float spreads, int64_t sent_at, int64_t now);
+
+  /// The responses counted since the last fast one, at most MAX_SAMPLES.
+  uint8_t
+  count() const
+  {
+    return _count;
+  }
+
+  /// When the last fast response came, or 0 if none has.
+  int64_t
+  last_fast_at() const
+  {
+    return _last_fast_at;
+  }
+
+private:
+  int64_t _last_fast_at    = 0;
+  float   _counted_spreads = 0; ///< The strictest rule among the responses counted; only meaningful while _count is not 0.
+  uint8_t _count           = 0;
 };
