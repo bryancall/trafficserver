@@ -3115,20 +3115,29 @@ Http2ConnectionState::note_outbound_response(Http2Stream const &stream)
   double const floor       = slow_session_floor();
   double       threshold;
   bool const   judged = this->_slow_session_threshold(stream.slow_session_spreads(), floor, threshold);
-  // The session learns by one fixed limit, whichever rule each request came through, so its normal
-  // does not depend on which rules have used it or in what order. It does not learn from a response
-  // over that limit: otherwise a session that turns slow teaches its own normal to be slow, and can
-  // outrun the check before enough slow responses arrive to trip it.
-  double learn_limit;
-  if (!this->_slow_session_threshold(SLOW_SESSION_LEARN_SPREADS, floor, learn_limit) || log_seconds <= learn_limit) {
+  // The session learns from responses within Http2OriginLatency::LEARN_SPREADS of its median, or
+  // under the floor, whichever rule each request came through, so its normal does not depend on
+  // which rules have used it or in what order. It does not learn from one over that: otherwise a
+  // session that turns slow teaches its own normal to be slow, and can outrun the check before
+  // enough slow responses arrive to trip it.
+  double     learn_limit;
+  bool const learn_judged = this->_slow_session_threshold(Http2OriginLatency::LEARN_SPREADS, floor, learn_limit);
+  if (!learn_judged || log_seconds <= learn_limit) {
     this->_latency.add(log_seconds);
   }
 
-  if (!judged || log_seconds <= threshold) {
-    // Within its own limit, or during the warm-up: the session can still answer. The responses
-    // counted so far all went out before this one came, so they no longer count.
+  if (!judged || log_seconds <= std::min(threshold, learn_limit)) {
+    // Within its own limit and the session's normal, or during the warm-up: the session can still
+    // answer. The responses counted so far all went out before this one came, so they no longer
+    // count.
     this->_last_fast_response_at = now;
     this->_slow_responses        = 0;
+    return;
+  }
+  if (log_seconds <= threshold) {
+    // Within the limit of its own rule but far over the session's normal: it does not count, and it
+    // does not show the session can still answer either, so a looser rule's responses cannot hide a
+    // stricter rule's slow ones.
     return;
   }
   if (sent_at <= this->_last_fast_response_at) {

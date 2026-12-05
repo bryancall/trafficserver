@@ -58,6 +58,13 @@ public:
    * the median.
    */
   static constexpr double MIN_SPREAD = 0.25;
+  /** How many spreads above the median a response may be for a session to learn from it.
+   *
+   * Http2ConnectionState uses it whatever each request's own
+   * proxy.config.http2.slow_session_spreads_out, so a session's normal does not depend on which
+   * rules have used it.
+   */
+  static constexpr double LEARN_SPREADS = 3;
   /// The highest threshold, in log seconds (an hour), so it always converts to a time.
   static constexpr double MAX_THRESHOLD = 8.1887;
 

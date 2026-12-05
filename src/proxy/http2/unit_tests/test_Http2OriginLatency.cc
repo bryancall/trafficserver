@@ -94,7 +94,7 @@ TEST_CASE("Http2OriginLatency catches a session that turns slow after a wide war
   unsigned over      = 0;
   for (double const ms : SICK_RAMP_MS) {
     double const x         = std::log(ms / 1000.0);
-    double const threshold = model.threshold(3, std::log(0.5));
+    double const threshold = model.threshold(Http2OriginLatency::LEARN_SPREADS, std::log(0.5));
     if (x <= threshold) {
       model.add(x);
       over = 0;

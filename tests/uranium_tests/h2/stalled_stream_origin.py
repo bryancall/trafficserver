@@ -22,8 +22,8 @@ at a time, every TRICKLE_INTERVAL seconds, over --slow-delay seconds, so the
 stream stays busy without going idle. Paths starting with /split get their
 whole body in one DATA frame and END_STREAM in a second, empty one. Paths
 starting with /late get a whole short response after --late-delay seconds,
-and paths starting with /after-MS- after MS milliseconds. Everything else is answered at once, or after --late-delay seconds too with
---all-late.
+and paths starting with /after-MS- after MS milliseconds. Everything else is
+answered at once, or after --late-delay seconds too with --all-late.
 Every connection is numbered, and each line it prints starts with "conn N".
 """
 

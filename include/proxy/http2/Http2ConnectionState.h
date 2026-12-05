@@ -211,9 +211,6 @@ public:
   /// Outbound only: the most responses, or waiting streams, the slow session check counts to
   /// (proxy.config.http2.slow_session_samples_out allows 1 to 8).
   static constexpr uint8_t SLOW_SESSION_MAX_SAMPLES = 8;
-  /// Outbound only: how many spreads above its median a response may be for the session to learn
-  /// from it, whatever the request's own proxy.config.http2.slow_session_spreads_out.
-  static constexpr float SLOW_SESSION_LEARN_SPREADS = 3;
 
   bool is_state_closed() const;
   bool is_recursing() const;
@@ -520,12 +517,12 @@ private:
   int32_t configured_max_empty_frames_per_minute        = 0;
 
   uint32_t _header_field_max_size = 32768;
-
-  /// Outbound only: when this session last received a response header within its limit, or one
-  /// during the warm-up.
-  ink_hrtime _last_fast_response_at = 0;
   /// Outbound only: responses over their limits whose requests went out after _last_fast_response_at.
   uint8_t _slow_responses = 0;
+
+  /// Outbound only: when this session last received a response header within both its own limit and
+  /// the session's normal (Http2OriginLatency::LEARN_SPREADS), or one during the warm-up.
+  ink_hrtime _last_fast_response_at = 0;
 
   /// Outbound only: what this session's responses normally take, learned from its own streams.
   Http2OriginLatency _latency;

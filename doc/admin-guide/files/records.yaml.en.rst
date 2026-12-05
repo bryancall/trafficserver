@@ -6160,27 +6160,28 @@ HTTP/2 Configuration
    Each session learns its usual time from sending the whole request to
    receiving the response header, as a median and a spread measured in log
    seconds, from its first 20 responses and then from every later response
-   that was not already over its limit, so a session that turns slow cannot
-   teach itself that slow is normal. Sessions share nothing, so the check
-   takes no lock.
+   within 3 spreads of the median, or under
+   :ts:cv:`proxy.config.http2.slow_session_floor_out`, so a session that turns
+   slow cannot teach itself that slow is normal. Sessions share nothing, so
+   the check takes no lock.
 
    A response or a waiting stream is over its limit when it has taken more
    than this many spreads above the median, and more than
    :ts:cv:`proxy.config.http2.slow_session_floor_out`. A session is retired
-   when :ts:cv:`proxy.config.http2.slow_session_samples_out` of its responses,
-   or as many of its streams still waiting for a response, are over their
-   limits, counting only requests that went out after the session's last
-   response within its limit. A response within its limit starts the count
-   again. So a session is kept while any of its responses still come within
-   the limit, as when an origin holds some requests open on purpose, such as
-   long polls, and also when it is slow only for some of its requests. A held
-   response that comes after the session turns slow is not counted, but does
-   not stop the slow ones from counting either. The spread is at least
-   0.25, so with ``3`` a session must be at least about twice its normal. An
-   origin that is slow on every connection is slow by each session's normal
-   too, so its sessions are kept. A session that is slow from its first
-   response has no fast normal to be judged against, and is not retired by
-   this check.
+   when :ts:cv:`proxy.config.http2.slow_session_samples_out` of its
+   responses, or as many of its streams still waiting for a response, are
+   over their limits, counting only requests that went out after the
+   session's last fast response: one within both its own limit and 3 spreads
+   of the median, or under the floor. A fast response starts the count again.
+   So a session is kept while any of its responses still come fast, as when
+   an origin holds some requests open on purpose, such as long polls, and
+   also when it is slow only for some of its requests. A held response that
+   comes after the session turns slow is not counted, but does not stop the
+   slow ones from counting either. The spread is at least 0.25, so with ``3``
+   a session must be at least about twice its normal. An origin that is slow
+   on every connection is slow by each session's normal too, so its sessions
+   are kept. A session that is slow from its first response has no fast
+   normal to be judged against, and is not retired by this check.
 
    A retired session takes no new streams. The streams already on it finish,
    and it closes once it has none, without sending a GOAWAY.
@@ -6190,15 +6191,15 @@ HTTP/2 Configuration
    so a remap rule can set it with :doc:`../plugins/conf_remap.en` for its
    requests, whichever rule opened the session they share. A request whose
    value is ``0`` or less is left out of the check: it is not learned from,
-   not judged and not counted as waiting, and its response does not show
-   that the session can still answer. Each response is judged by its own
-   request's value, while the session learns only from responses within 3
-   spreads of its median, whatever their values, so a rule that allows more
-   cannot stretch the normal that another rule's requests are judged by. Set
-   it to ``0`` on the rules for
-   requests an origin holds open on purpose, such as long polls. A change
-   applies to transactions that start after it, on sessions already open
-   too.
+   not judged and not counted as waiting, and its response does not show that
+   the session can still answer. Each response is judged by its own request's
+   value, while what counts as fast is the same for every value, so a rule
+   that allows more neither stretches the normal that another rule's requests
+   are judged by nor hides their slow responses: a response within its own
+   rule's limit but over 3 spreads neither counts nor starts the count again.
+   Set it to ``0`` on the rules for requests an origin holds open on purpose,
+   such as long polls. A change applies to transactions that start after it,
+   on sessions already open too.
 
 .. ts:cv:: CONFIG proxy.config.http2.slow_session_floor_out INT 500
    :reloadable:
