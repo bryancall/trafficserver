@@ -518,7 +518,6 @@ int32_t  Http2::max_settings_per_minute            = 32;
 int32_t  Http2::max_settings_frames_per_minute     = 14;
 int32_t  Http2::max_ping_frames_per_minute         = 60;
 int32_t  Http2::max_ping_frames_per_minute_out     = 300;
-float    Http2::slow_session_spreads_out           = 0;
 uint32_t Http2::slow_session_floor_out             = 500;
 uint32_t Http2::slow_session_samples_out           = 5;
 int32_t  Http2::max_priority_frames_per_minute     = 120;
@@ -568,7 +567,6 @@ Http2::init()
   RecEstablishStaticConfigInt32(max_settings_frames_per_minute, "proxy.config.http2.max_settings_frames_per_minute");
   RecEstablishStaticConfigInt32(max_ping_frames_per_minute, "proxy.config.http2.max_ping_frames_per_minute");
   RecEstablishStaticConfigInt32(max_ping_frames_per_minute_out, "proxy.config.http2.max_ping_frames_per_minute_out");
-  RecEstablishStaticConfigFloat(slow_session_spreads_out, "proxy.config.http2.slow_session_spreads_out");
   RecEstablishStaticConfigUInt32(slow_session_floor_out, "proxy.config.http2.slow_session_floor_out");
   RecEstablishStaticConfigUInt32(slow_session_samples_out, "proxy.config.http2.slow_session_samples_out");
   RecEstablishStaticConfigInt32(max_priority_frames_per_minute, "proxy.config.http2.max_priority_frames_per_minute");

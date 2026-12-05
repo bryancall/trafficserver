@@ -21,6 +21,8 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import pytest
 from tools.uranium.services import ATS, ATSFactory, ServiceFactory, ProcessService
 from .origin_test_helpers import configure_h2_origin, finish_origin
 
@@ -51,14 +53,22 @@ def retired(ats: ATS) -> int:
 
 
 def start_origin(
-    ats_factory: ATSFactory, services: ServiceFactory, *origin_args: str, spreads: float = 3.0
+    ats_factory: ATSFactory, services: ServiceFactory, *origin_args: str, spreads: float = 3.0, remap_spreads: float | None = None
 ) -> tuple[ATS, ProcessService, Path]:
-    """Start ATS, judging origin sessions by their response times, in front of the test origin."""
+    """Start ATS, judging origin sessions by their response times, in front of the test origin.
+
+    :param spreads: The global proxy.config.http2.slow_session_spreads_out.
+    :param remap_spreads: If set, the remap rule overrides it with this value through conf_remap.
+    """
     port = services.allocate_port()
+    remap_options = ""
+    if remap_spreads is not None:
+        remap_options = f"@plugin=conf_remap.so @pparam=proxy.config.http2.slow_session_spreads_out={remap_spreads}"
     ats = configure_h2_origin(
         ats_factory,
         port,
         disable_log_checks=True,
+        remap_options=remap_options,
         **{
             "proxy.config.http2.slow_session_spreads_out": spreads,
             "proxy.config.http2.slow_session_floor_out": 200,
@@ -83,6 +93,8 @@ def start_origin(
         ],
         ready_port=port,
     )
+    if remap_spreads is not None and not ats.plugin_exists("conf_remap.so"):
+        pytest.skip("conf_remap.so is required")
     origin.start()
     ats.start()
     return ats, origin, stop
@@ -233,5 +245,50 @@ def test_h2_origin_session_kept_when_check_is_off(ats_factory: ATSFactory, servi
     output = origin.wait_for_output(r"^conn \d+ request stream=\d+ path=/ok-after$")
     assert re.search(r"^conn 1 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
     assert retired(ats) == 0
+
+    finish(services, ats, origin, stop)
+
+
+def late_then_after(ats: ATS, origin: ProcessService) -> str:
+    """Send three slow requests and then a fast one, and return the origin's output."""
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        late = [pool.submit(get, ats.http_port, f"/late-{i}") for i in range(3)]
+        assert [future.result() for future in late] == [200, 200, 200]
+    origin.wait_for_output(r"^conn 1 answered stream=\d+ path=/late-\d$", count=3)
+    assert get(ats.http_port, "/ok-after") == 200
+    return origin.wait_for_output(r"^conn \d+ request stream=\d+ path=/ok-after$")
+
+
+def test_h2_origin_session_kept_when_remap_turns_check_off(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Keep an origin session with slow responses when its remap rule turns the check off.
+
+    The check is on globally, and conf_remap sets proxy.config.http2.slow_session_spreads_out to 0
+    for the one rule, as for an origin that holds requests open on purpose.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    """
+    ats, origin, stop = start_origin(ats_factory, services, "--late-delay", "1.5", remap_spreads=0)
+    warm_up(ats, origin)
+
+    output = late_then_after(ats, origin)
+    assert re.search(r"^conn 1 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
+    assert retired(ats) == 0
+
+    finish(services, ats, origin, stop)
+
+
+def test_h2_origin_session_retired_when_remap_turns_check_on(ats_factory: ATSFactory, services: ServiceFactory) -> None:
+    """Retire an origin session when the check is off globally but its remap rule turns it on.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Runs the origin.
+    """
+    ats, origin, stop = start_origin(ats_factory, services, "--late-delay", "1.5", spreads=0, remap_spreads=3)
+    warm_up(ats, origin)
+
+    output = late_then_after(ats, origin)
+    assert re.search(r"^conn 2 request stream=\d+ path=/ok-after$", output, re.MULTILINE), output
+    assert retired(ats) == 1
 
     finish(services, ats, origin, stop)

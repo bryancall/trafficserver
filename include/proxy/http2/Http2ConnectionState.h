@@ -201,11 +201,25 @@ public:
   /** Outbound only: an origin stream received its final response header.
    *
    * Teaches this session's latency model and retires the session when its recent responses sit far
-   * above its own normal. Does nothing while proxy.config.http2.slow_session_spreads_out is 0.
+   * above its own normal. Does nothing while this session's spreads (set_slow_session_spreads) are 0.
    *
    * @param[in] elapsed Time from sending the request header to receiving the response header.
    */
   void note_outbound_response(ink_hrtime elapsed);
+
+  /** Outbound only: how many spreads above its normal this session's responses may sit.
+   *
+   * Taken from proxy.config.http2.slow_session_spreads_out as the transaction that opened the
+   * session sees it, so a remap rule can turn the check off, or on, for its origin. 0, a negative
+   * value, NaN and infinity turn it off.
+   *
+   * @param[in] spreads The value to judge this session by.
+   */
+  void
+  set_slow_session_spreads(float spreads)
+  {
+    _slow_session_spreads = spreads;
+  }
 
   bool is_state_closed() const;
   bool is_recursing() const;
@@ -520,6 +534,8 @@ private:
 
   /// Outbound only: what this session's responses normally take, learned from its own streams.
   Http2OriginLatency _latency;
+  /// Outbound only: see set_slow_session_spreads().
+  float _slow_session_spreads = 0;
 
   bool _slow_session_enabled() const;
   bool _slow_session_threshold(double &threshold);

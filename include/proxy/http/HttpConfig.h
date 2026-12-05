@@ -791,6 +791,8 @@ struct OverridableHttpConfigParams {
 
   MgmtFloat cache_heuristic_lm_factor = 0.10;
   MgmtFloat background_fill_threshold = 0.5;
+  // An HTTP/2 origin session takes this from the transaction that opened it.
+  MgmtFloat slow_session_spreads_out = 0;
 
   // Various strings, good place for them here ...
   char  *ssl_client_cert_filename            = nullptr;

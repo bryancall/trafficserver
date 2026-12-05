@@ -6151,6 +6151,7 @@ HTTP/2 Configuration
 
 .. ts:cv:: CONFIG proxy.config.http2.slow_session_spreads_out FLOAT 0
    :reloadable:
+   :overridable:
 
    Retires an outbound HTTP/2 session whose responses turn far slower than
    that session's own normal, so new requests go to another connection
@@ -6176,6 +6177,14 @@ HTTP/2 Configuration
    A retired session takes no new streams. The streams already on it finish,
    and it closes once it has none, without sending a GOAWAY.
    :ts:stat:`proxy.process.http2.slow_sessions_retired_out` counts them.
+
+   A session takes this value from the transaction that opened it, so a
+   remap rule can set it with :doc:`../plugins/conf_remap.en` for its
+   origin. Set it to ``0`` for an origin that holds some requests open on
+   purpose, such as long polls: such a session has slow responses and
+   several streams waiting as part of its normal work, and would otherwise
+   be retired over and over. A change to the global value, or to a rule,
+   applies to sessions opened after it.
 
 .. ts:cv:: CONFIG proxy.config.http2.slow_session_floor_out INT 500
    :reloadable:

@@ -23,12 +23,15 @@ from tools.uranium.services import ATS, ATSFactory, ServiceFactory, ProcessServi
 DIRECTORY = Path(__file__).parent
 
 
-def configure_h2_origin(ats_factory: ATSFactory, port: int, *, disable_log_checks: bool = False, **records: object) -> ATS:
+def configure_h2_origin(
+    ats_factory: ATSFactory, port: int, *, disable_log_checks: bool = False, remap_options: str = "", **records: object
+) -> ATS:
     """Configure one isolated proxy with a reusable HTTP/2 origin connection.
 
     :param ats_factory: Factory owning proxy cleanup.
     :param port: TLS origin listener port.
     :param disable_log_checks: Replace default error checks with explicit assertions for deliberate protocol errors.
+    :param remap_options: Text appended to the remap rule, such as a conf_remap plugin and its parameters.
     :param records: Additional record values overriding the shared defaults.
     """
     ats = ats_factory.create("ts", enable_tls=True, enable_cache=False, disable_log_checks=disable_log_checks)
@@ -46,7 +49,7 @@ def configure_h2_origin(ats_factory: ATSFactory, port: int, *, disable_log_check
             **records,
         }
     )
-    ats.remap_config.add_line(f"map / https://127.0.0.1:{port}")
+    ats.remap_config.add_line(f"map / https://127.0.0.1:{port} {remap_options}".rstrip())
     return ats
 
 

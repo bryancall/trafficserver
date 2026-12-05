@@ -446,7 +446,6 @@ public:
   static int32_t  max_settings_frames_per_minute;
   static int32_t  max_ping_frames_per_minute;
   static int32_t  max_ping_frames_per_minute_out;
-  static float    slow_session_spreads_out;
   static uint32_t slow_session_floor_out;
   static uint32_t slow_session_samples_out;
   static int32_t  max_priority_frames_per_minute;

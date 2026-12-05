@@ -1878,6 +1878,11 @@ HttpSM::create_server_session(NetVConnection &netvc, MIOBuffer *netvc_read_buffe
   retval->sharing_match = static_cast<TSServerSessionSharingMatchMask>(t_state.txn_conf->server_session_sharing_match);
   retval->attach_hostname(t_state.current.server->name);
   retval->new_connection(&netvc, netvc_read_buffer, netvc_reader);
+  if (proto_index == TS_ALPN_PROTOCOL_INDEX_HTTP_2_0) {
+    // The session judges its own response times by the spreads of the transaction that opened it.
+    static_cast<Http2ServerSession *>(retval)->connection_state.set_slow_session_spreads(
+      t_state.txn_conf->slow_session_spreads_out);
+  }
 
   ATS_PROBE1(new_origin_server_connection, t_state.current.server->name);
   retval->set_active();

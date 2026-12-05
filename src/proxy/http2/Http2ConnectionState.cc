@@ -3071,7 +3071,7 @@ bool
 Http2ConnectionState::_slow_session_enabled() const
 {
   // A NaN or infinite value turns the check off rather than retiring everything.
-  return this->session->is_outbound() && std::isfinite(Http2::slow_session_spreads_out) && Http2::slow_session_spreads_out > 0;
+  return this->session->is_outbound() && std::isfinite(this->_slow_session_spreads) && this->_slow_session_spreads > 0;
 }
 
 bool
@@ -3084,7 +3084,7 @@ Http2ConnectionState::_slow_session_threshold(double &threshold)
     return false;
   }
   double const floor = Http2::slow_session_floor_out > 0 ? std::log(Http2::slow_session_floor_out / 1000.0) : -HUGE_VAL;
-  threshold          = this->_latency.threshold(Http2::slow_session_spreads_out, floor);
+  threshold          = this->_latency.threshold(this->_slow_session_spreads, floor);
   return true;
 }
 

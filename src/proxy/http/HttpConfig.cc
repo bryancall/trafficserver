@@ -1056,6 +1056,7 @@ HttpConfig::startup()
 
   HttpEstablishStaticConfigLongLong(c.oride.background_fill_active_timeout, "proxy.config.http.background_fill_active_timeout");
   HttpEstablishStaticConfigFloat(c.oride.background_fill_threshold, "proxy.config.http.background_fill_completed_threshold");
+  HttpEstablishStaticConfigFloat(c.oride.slow_session_spreads_out, "proxy.config.http2.slow_session_spreads_out");
 
   HttpEstablishStaticConfigLongLong(c.oride.connect_attempts_max_retries, "proxy.config.http.connect_attempts_max_retries");
   HttpEstablishStaticConfigLongLong(c.oride.connect_attempts_max_retries_suspect_server,
@@ -1365,6 +1366,7 @@ HttpConfig::reconfigure()
   params->accept_no_activity_timeout                = m_master.accept_no_activity_timeout;
   params->oride.background_fill_active_timeout      = m_master.oride.background_fill_active_timeout;
   params->oride.background_fill_threshold           = m_master.oride.background_fill_threshold;
+  params->oride.slow_session_spreads_out            = m_master.oride.slow_session_spreads_out;
 
   params->oride.connect_attempts_max_retries                = m_master.oride.connect_attempts_max_retries;
   params->oride.connect_attempts_max_retries_suspect_server = m_master.oride.connect_attempts_max_retries_suspect_server;
