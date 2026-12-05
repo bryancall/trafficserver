@@ -16,7 +16,7 @@
 
 import pytest
 
-from tools.uranium.services import ATS, ATSFactory
+from tools.uranium.services import ATS, ATSFactory, Curl
 
 
 def configure_ats(ats_factory: ATSFactory) -> ATS:
@@ -49,3 +49,44 @@ def test_conf_remap_float(ats_factory: ATSFactory) -> None:
     _ats.start()
     result = _ats.traffic_ctl("config", "describe", "proxy.config.http.background_fill_completed_threshold")
     assert result.returncode == 0, result.output
+
+
+SHOW_THRESHOLD_LUA = """\
+function do_remap()
+  local value = ts.http.config_float_get(TS_LUA_CONFIG_HTTP_BACKGROUND_FILL_COMPLETED_THRESHOLD)
+  ts.http.set_resp(200, string.format("threshold=%.2f", value))
+  return 0
+end
+"""
+
+
+@pytest.mark.parametrize(
+    "conf_remap_args",
+    [
+        pytest.param(lambda ats: "@pparam=proxy.config.http.background_fill_completed_threshold=0.25", id="inline"),
+        pytest.param(lambda ats: f"@pparam={ats.config_directory}/threshold.yaml", id="yaml"),
+    ],
+)
+def test_conf_remap_float_reaches_the_transaction(ats_factory: ATSFactory, curl: Curl, conf_remap_args) -> None:
+    """A float set by conf_remap is the value the transaction reads, not its bits read as an integer.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param curl: Transport-aware curl command runner.
+    :param conf_remap_args: The conf_remap parameters for the rule, given the ATS instance.
+    """
+    ats = ats_factory.create("ts")
+    for plugin in ("conf_remap.so", "tslua.so"):
+        if not ats.plugin_exists(plugin):
+            pytest.skip(f"{plugin} is required")
+    ats.write_config_file("threshold.yaml", "records:\n  http:\n    background_fill_completed_threshold: !!float '0.25'\n")
+    ats.write_config_file("show_threshold.lua", SHOW_THRESHOLD_LUA)
+    ats.remap_config.add_line(
+        "map http://cdn.example.com/ http://127.0.0.1:1/ "
+        f"@plugin=conf_remap.so {conf_remap_args(ats)} "
+        f"@plugin=tslua.so @pparam={ats.config_directory}/show_threshold.lua"
+    )
+
+    ats.start()
+    response = curl.get(ats, "/", headers={"Host": "cdn.example.com"})
+    assert response.returncode == 0, response.output
+    assert "threshold=0.25" in response.stdout, response.output
