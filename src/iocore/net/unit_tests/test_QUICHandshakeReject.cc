@@ -1,7 +1,7 @@
 /** @file
 
   Catch based unit test for how an OpenSSL QUIC connection reports a plugin's
-  TLS handshake reject.
+  ClientHello hook reject.
 
   @section license License
 
@@ -25,6 +25,7 @@
 #include "../P_QUICNetVConnection.h"
 #include "iocore/net/SSLAPIHooks.h"
 #include "ts/InkAPIPrivateIOCore.h"
+#include "tsutil/PostScript.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -37,20 +38,26 @@ park_in_client_hello_hook(TSCont, TSEvent, void *)
 {
   return 0;
 }
-
-using HookState = TLSEventSupport::SSLHandshakeHookState;
 } // namespace
 
 TEST_CASE("OpenSSL QUIC connection reports a ClientHello hook reject")
 {
+  // No other test_net case registers SSL hooks, so this test owns the global hook lists and
+  // clears them on the way out, even when a check below fails.
   auto *hook = new INKContInternal(park_in_client_hello_hook, nullptr);
+  auto *vc   = new QUICNetVConnection();
   SSLAPIHooks::instance()->append(TSSslHookInternalID(TS_SSL_CLIENT_HELLO_HOOK), hook);
+  ts::PostScript cleanup([&]() -> void {
+    delete vc;
+    SSLAPIHooks::instance()->clear();
+    delete hook;
+  });
 
-  auto *vc = new QUICNetVConnection();
   CHECK_FALSE(vc->is_handshake_rejected());
 
-  vc->callHooks(TS_EVENT_SSL_CLIENT_HELLO);
-  REQUIRE(vc->get_handshake_hook_state() == HookState::HANDSHAKE_HOOKS_CLIENT_HELLO_INVOKE);
+  // callHooks() returns false when the hook it called has not reenabled the connection yet.
+  REQUIRE_FALSE(vc->callHooks(TS_EVENT_SSL_CLIENT_HELLO));
+  REQUIRE_FALSE(vc->finished_client_hello_hooks());
 
   SECTION("a reject is reported")
   {
@@ -63,8 +70,4 @@ TEST_CASE("OpenSSL QUIC connection reports a ClientHello hook reject")
     vc->reenable(TS_EVENT_CONTINUE);
     CHECK_FALSE(vc->is_handshake_rejected());
   }
-
-  delete vc;
-  SSLAPIHooks::instance()->clear();
-  delete hook;
 }
