@@ -228,10 +228,12 @@ protected:
   _is_handshake_rejected() const override
   {
 #if TS_HAS_OPENSSL_QUIC
-    // Set by a ClientHello hook reject (see reenable()).
+    // Set when a ClientHello hook reenables with TS_EVENT_ERROR (see reenable()). The cert hooks
+    // do not run on OpenSSL QUIC.
     return this->_client_hello_rejected;
 #else
-    // quiche records no plugin reject, so a reject at the ClientHello or cert hook is ignored.
+    // quiche records no plugin reject, so a ClientHello or cert hook reject is ignored and the
+    // handshake continues.
     return false;
 #endif
   }
