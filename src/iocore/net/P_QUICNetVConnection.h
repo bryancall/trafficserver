@@ -227,8 +227,13 @@ protected:
   bool
   _is_handshake_rejected() const override
   {
-    // FIXME Not supported
+#if TS_HAS_OPENSSL_QUIC
+    // Set by a ClientHello hook reject (see reenable()).
+    return this->_client_hello_rejected;
+#else
+    // quiche records no plugin reject, so a reject at the ClientHello or cert hook is ignored.
     return false;
+#endif
   }
 
 private:
