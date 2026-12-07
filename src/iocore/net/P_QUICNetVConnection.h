@@ -232,8 +232,7 @@ protected:
     // do not run on OpenSSL QUIC.
     return this->_client_hello_rejected;
 #else
-    // quiche records no plugin reject, so a ClientHello or cert hook reject is ignored and the
-    // handshake continues.
+    // quiche records no plugin reject, so a ClientHello or cert hook reject is ignored.
     return false;
 #endif
   }

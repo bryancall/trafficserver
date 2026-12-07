@@ -520,11 +520,11 @@ SSLNetVConnection::net_read_io(NetHandler *nh)
   // TS_EVENT_ERROR. getSSLHandShakeComplete() is true in this state, so without
   // this check a rejection before or between SSL_accept calls would skip the
   // handshake and leave the connection open with nothing left to close it.
-  // Only inbound connections are checked here, which leaves the outbound
-  // handshake path as it was. A verify hook reject on either side never leaves
-  // this state set (see _verify_certificate()). A rejecting plugin's reenable
-  // still hands the connection to any later plugin on the hook, so wait for
-  // that plugin's reenable rather than freeing the VC it holds.
+  // Only inbound connections are checked here. A verify hook reject made from
+  // within the hook never leaves this state set (see _verify_certificate()).
+  // A rejecting plugin's reenable still hands the connection to any later
+  // plugin on the hook, so wait for that plugin's reenable rather than freeing
+  // the VC it holds.
   if (get_context() == NET_VCONNECTION_IN && is_handshake_rejected()) {
     if (this->is_invoked_state()) {
       return;
