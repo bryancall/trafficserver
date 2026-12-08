@@ -1861,17 +1861,21 @@ SSLNetVConnection::getMutexForTLSEvents()
 int
 SSLNetVConnection::populate(Connection &con, Continuation *c, void *arg)
 {
-  int retval = super::populate(con, c, arg);
+  std::unique_ptr<MigratedTLS> migrated{static_cast<MigratedTLS *>(arg)};
+  int                          retval = super::populate(con, c, arg);
   if (retval != EVENT_DONE) {
-    // arg is the migrated SSL this VC would adopt below; release it since we won't.
-    if (arg != nullptr) {
-      SSL_free(static_cast<SSL *>(arg));
+    // arg holds the migrated SSL this VC would adopt below; release it since we won't.
+    if (migrated != nullptr) {
+      SSL_free(migrated->ssl);
     }
     return retval;
   }
-  // Add in the SSL data
-  this->ssl = static_cast<SSL *>(arg);
-  // Maybe bring over the stats?
+  // Add in the SSL data. The resumption state belongs to the TLS session, so it
+  // comes along; without it a resumed origin session logs as a full handshake.
+  if (migrated != nullptr) {
+    this->ssl = migrated->ssl;
+    this->_setResumptionState(migrated->resumption);
+  }
 
   sslHandshakeStatus = SSLHandshakeStatus::SSL_HANDSHAKE_DONE;
   this->_bindSSLObject();
@@ -2181,12 +2185,12 @@ SSLNetVConnection::set_ca_cert_file(std::string_view file, std::string_view dir)
 void *
 SSLNetVConnection::_prepareForMigration()
 {
-  SSL *save_ssl = this->ssl;
+  auto *migrated = new MigratedTLS{this->ssl, this->_getResumptionState()};
 
   this->_unbindSSLObject();
   this->ssl = nullptr;
 
-  return save_ssl;
+  return migrated;
 }
 
 NetProcessor *

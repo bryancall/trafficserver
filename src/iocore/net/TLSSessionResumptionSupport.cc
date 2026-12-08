@@ -285,6 +285,21 @@ TLSSessionResumptionSupport::getOriginSession(const std::string &lookup_key)
   return shared_sess;
 }
 
+TLSSessionResumptionSupport::ResumptionState
+TLSSessionResumptionSupport::_getResumptionState() const
+{
+  return {this->_resumptionType, this->_isResumedOriginSession, this->_sslCurveNID, this->_sslGroupName};
+}
+
+void
+TLSSessionResumptionSupport::_setResumptionState(ResumptionState const &state)
+{
+  this->_resumptionType         = state.type;
+  this->_isResumedOriginSession = state.is_origin;
+  this->_sslCurveNID            = state.curve_nid;
+  this->_sslGroupName           = state.group_name;
+}
+
 void
 TLSSessionResumptionSupport::clear()
 {

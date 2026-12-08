@@ -122,6 +122,19 @@ private:
   int            _sslCurveNID            = NID_undef;
   std::string    _sslGroupName;
 
+protected:
+  /** The resumption state, copied out of a connection whose TLS session moves to a new
+      connection object on another thread, and into that new object.
+   */
+  struct ResumptionState {
+    ResumptionType type      = ResumptionType::NOT_RESUMED;
+    bool           is_origin = false;
+    int            curve_nid = NID_undef;
+    std::string    group_name;
+  };
+  ResumptionState _getResumptionState() const;
+  void            _setResumptionState(ResumptionState const &state);
+
 private:
 #ifdef HAVE_SSL_CTX_SET_TLSEXT_TICKET_KEY_EVP_CB
   int _setSessionInformation(ssl_ticket_key_block *keyblock, unsigned char *keyname, unsigned char *iv, EVP_CIPHER_CTX *cipher_ctx,

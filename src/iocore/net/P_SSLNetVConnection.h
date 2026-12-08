@@ -388,6 +388,12 @@ private:
   NetProcessor    *_getNetProcessor() override;
   void            *_prepareForMigration() override;
 
+  /// What _prepareForMigration() hands to populate() on the connection that takes over.
+  struct MigratedTLS {
+    SSL            *ssl = nullptr;
+    ResumptionState resumption;
+  };
+
   bool _trackFirstHandshake();
   int  _sslStartHandShake(int event, int &err);
 

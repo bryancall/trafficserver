@@ -16,6 +16,8 @@
 
 import re
 
+import pytest
+
 from tools.uranium.services import ATS, ATSFactory, Curl, OriginServer, ServiceFactory, wait_for_file_lines
 
 
@@ -102,6 +104,57 @@ def configure_proxy(ats_factory: ATSFactory, *, _ts_a: ATS, _ts_b: ATS) -> ATS:
     return ats
 
 
+def configure_pooled_proxy(ats_factory: ATSFactory, *, _ts_a: ATS) -> ATS:
+    """Create an ATS instance that shares one resumed origin session across threads.
+
+    With a global pool and several net threads, a transaction on one thread
+    can take a pooled origin session that another thread opened, and the
+    session moves to the new thread's connection object.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param _ts_a: TLS endpoint behind both paths.
+    """
+
+    ats = ats_factory.create("pooled_proxy", enable_tls=True)
+    ats.add_default_ssl_files()
+    ats.records.update(
+        {
+            "proxy.config.http.cache.http": 0,
+            "proxy.config.exec_thread.autoconfig.enabled": 0,
+            "proxy.config.exec_thread.limit": 4,
+            # One accept thread hands new client connections to the net
+            # threads in turn, so the pooled session gets taken across threads.
+            "proxy.config.accept_threads": 1,
+            "proxy.config.http.server_session_sharing.pool": "global",
+            "proxy.config.ssl.client.verify.server.policy": "PERMISSIVE",
+            "proxy.config.diags.debug.enabled": 1,
+            "proxy.config.diags.debug.tags": "http_ss",
+        }
+    )
+    ats.remap_config.add_lines(
+        (
+            # Closes its origin connection, so it only fills the session cache.
+            f"map /warm https://127.0.0.1:{_ts_a.https_port} "
+            "@plugin=conf_remap.so @pparam=proxy.config.http.keep_alive_enabled_out=0",
+            f"map /a https://127.0.0.1:{_ts_a.https_port}",
+        )
+    )
+    ats.set_logging_yaml(
+        {
+            "logging": {
+                "formats": [
+                    {
+                        "name": "reuse",
+                        "format": "%<cquup> pqssr=%<pqssr>",
+                    }
+                ],
+                "logs": [{"filename": "reuse", "format": "reuse"}],
+            }
+        }
+    )
+    return ats
+
+
 def request(ats: ATS, path: str, *, _curl: Curl) -> None:
     """Send one request through the proxy on a new client connection.
 
@@ -155,3 +208,42 @@ def test_tls_origin_session_reuse_log(ats_factory: ATSFactory, services: Service
     assert metric(_proxy, "proxy.process.ssl.ssl_origin_session_cache_hit") == 2, log
     assert metric(_proxy, "proxy.process.ssl.origin_session_reused") == 1, log
     assert entries == [("/a", "0"), ("/a", "1"), ("/b", "0")], log
+
+
+def test_tls_origin_session_reuse_log_across_threads(ats_factory: ATSFactory, services: ServiceFactory, curl: Curl) -> None:
+    """pqssr stays 1 when a resumed origin session moves to another thread.
+
+    :param ats_factory: Factory for isolated Traffic Server instances.
+    :param services: Factory owning support services and their cleanup.
+    :param curl: Transport-aware curl command runner.
+    """
+    _origin = configure_origin(services)
+    _ts_a = configure_tls_origin(ats_factory, "ts_a", _origin)
+    _proxy = configure_pooled_proxy(ats_factory, _ts_a=_ts_a)
+    if not _proxy.plugin_exists("conf_remap.so"):
+        pytest.skip("conf_remap.so is required")
+
+    _origin.start()
+    for ats in (_ts_a, _proxy):
+        ats.start()
+
+    # /warm does a full handshake and caches its session. The first /a request
+    # resumes it on a new origin connection, and every later /a request reuses
+    # that pooled connection, each from a new client connection that any of
+    # the four net threads may serve.
+    paths = ["/warm"] + ["/a"] * 8
+    for path in paths:
+        request(_proxy, path, _curl=curl)
+
+    log = wait_for_file_lines(_proxy.log_directory / "reuse.log", r"^\S+ pqssr=\d$", len(paths))
+    entries = re.findall(r"^(\S+) pqssr=(\d)$", log, re.MULTILINE)
+    migrations = _proxy.traffic_out.read_text(errors="replace").count("migrating session from another thread")
+
+    assert metric(_proxy, "proxy.process.ssl.total_success_handshake_count_out") == 2, log
+    assert metric(_proxy, "proxy.process.ssl.ssl_origin_session_cache_hit") == 1, log
+    assert metric(_proxy, "proxy.process.ssl.origin_session_reused") == 1, log
+    # A failed move closes the session, and the next connection also resumes.
+    assert metric(_proxy, "proxy.process.http.origin_shutdown.migration_failure") == 0, log
+    # Without a move between threads this test would not cover the bug.
+    assert migrations >= 1, f"no session moved between threads\n{log}"
+    assert entries == [("/warm", "0")] + [("/a", "1")] * 8, f"{migrations} migrations\n{log}"
