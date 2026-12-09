@@ -99,10 +99,11 @@ Http3HeaderVIOAdaptor::event_handler(int event, Event * /* data ATS_UNUSED */)
   switch (event) {
   case QPACK_EVENT_DECODE_COMPLETE: {
     Dbg(dbg_ctl_v_http3, "%s (%d)", "QPACK_EVENT_DECODE_COMPLETE", event);
-    // A field section that arrives after the header was delivered is a trailer section. Trailers are not supported:
-    // the section fails the checks below and is dropped, and the request goes on without it.
-    bool const is_header_section = !this->_is_complete;
-    if (this->_on_qpack_decode_complete() < 0 && is_header_section) {
+    // Only a request's header section is refused. A field section reported after the request header was delivered is
+    // a trailer section, which is not supported but must not cost the request. Responses are left as they were: only
+    // traffic_quic reads them, and _is_complete is not set for them.
+    bool const is_request_header = !this->_is_complete && http_hdr_type_get(this->_header.m_http) == HTTPType::REQUEST;
+    if (this->_on_qpack_decode_complete() < 0 && is_request_header) {
       // The header section decoded but does not form a valid message, which RFC 9114 Section 4.1.2 calls malformed.
       // Refuse it as a failed decode is refused: nothing else answers the request, so it would wait for a timeout.
       this->_on_qpack_decode_failed(Http3ErrorCode::H3_MESSAGE_ERROR);
