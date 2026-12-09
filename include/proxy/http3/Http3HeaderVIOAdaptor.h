@@ -51,6 +51,7 @@ private:
   HTTPHdr          _header; ///< HTTP header buffer for decoding
   VersionConverter _hvc;
 
+  /// @return -1 if the field section is malformed, 0 for a response, 1 once a request header is delivered to the sink.
   int  _on_qpack_decode_complete();
   void _on_qpack_decode_failed(Http3ErrorCode error_code);
 };

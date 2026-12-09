@@ -97,14 +97,18 @@ int
 Http3HeaderVIOAdaptor::event_handler(int event, Event * /* data ATS_UNUSED */)
 {
   switch (event) {
-  case QPACK_EVENT_DECODE_COMPLETE:
+  case QPACK_EVENT_DECODE_COMPLETE: {
     Dbg(dbg_ctl_v_http3, "%s (%d)", "QPACK_EVENT_DECODE_COMPLETE", event);
-    if (this->_on_qpack_decode_complete() < 0) {
-      // The field section decoded but does not form a valid message, which RFC 9114 Section 4.1.2 calls malformed.
+    // A field section that arrives after the header was delivered is a trailer section. Trailers are not supported:
+    // the section fails the checks below and is dropped, and the request goes on without it.
+    bool const is_header_section = !this->_is_complete;
+    if (this->_on_qpack_decode_complete() < 0 && is_header_section) {
+      // The header section decoded but does not form a valid message, which RFC 9114 Section 4.1.2 calls malformed.
       // Refuse it as a failed decode is refused: nothing else answers the request, so it would wait for a timeout.
       this->_on_qpack_decode_failed(Http3ErrorCode::H3_MESSAGE_ERROR);
     }
     break;
+  }
   case QPACK_EVENT_DECODE_FAILED:
     Dbg(dbg_ctl_v_http3, "%s (%d)", "QPACK_EVENT_DECODE_FAILED", event);
     this->_on_qpack_decode_failed(Http3ErrorCode::QPACK_DECOMPRESSION_FAILED);
@@ -122,7 +126,10 @@ Http3HeaderVIOAdaptor::event_handler(int event, Event * /* data ATS_UNUSED */)
 void
 Http3HeaderVIOAdaptor::_on_qpack_decode_failed(Http3ErrorCode error_code)
 {
-  if (auto *transaction = dynamic_cast<Http3Transaction *>(this->_txn); transaction != nullptr) {
+  // Only Http3Transaction creates this adaptor, and it passes itself.
+  auto *transaction = dynamic_cast<Http3Transaction *>(this->_txn);
+  ink_assert(transaction != nullptr);
+  if (transaction != nullptr) {
     transaction->on_header_decode_failed(error_code);
   }
 }

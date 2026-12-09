@@ -149,7 +149,8 @@ public:
   void do_io_close(int lerrno = -1) override;
   void on_header_decode_complete();
 
-  /** Report that the header block on this stream could not be decoded, or decoded to a malformed message.
+  /** Report that the header section on this stream was refused: it could not be decoded, was too large, or decoded to
+   * a malformed message.
    *
    * @param[in] error_code The HTTP/3 or QPACK error the connection is closed with.
    */
@@ -176,7 +177,7 @@ private:
   Http3HeaderVIOAdaptor     _header_handler;
   Http3StreamDataVIOAdaptor _data_handler;
 
-  // Set once a header decode failure has closed the connection. A decoder that has already failed returns the failure
+  // Set once a refused header section has closed the connection. A decoder that has already failed returns the failure
   // from decode() and also reports it asynchronously, and only the first report should act.
   bool _header_decode_failed = false;
 };

@@ -27,11 +27,14 @@ H3_PY_CLIENT = Path(__file__).parent / "py_h3_client" / "h3_client.py"
 
 H3_PYTHON_CLIENT__replay = "replays/h3_server_for_python_client.replay.yaml"
 
-# The cases in h3_client.py's malformed_request_cases().
-MALFORMED_CASES = 5
+# The cases in h3_client.py's malformed_request_cases(): HeaderValidator refuses all but one, which
+# VersionConverter refuses.
+MALFORMED_CASES = 8
+VALIDATOR_CASES = 7
+CONVERTER_CASES = 1
 
 # What diags.log says once for each refused request.
-REFUSED_LINE = r"HTTP/3 connection error code=0x10e .* request header section could not be decoded or is malformed"
+REFUSED_LINE = r"HTTP/3 connection error code=0x10e .* header section was refused"
 
 
 def configure_ats(ats_factory: ATSFactory, *, _server: VerifierServer) -> ATS:
@@ -66,7 +69,7 @@ def configure_ats(ats_factory: ATSFactory, *, _server: VerifierServer) -> ATS:
 
 
 def test_h3_malformed_request(ats_factory: ATSFactory, services: ServiceFactory) -> None:
-    """Each malformed request ends its connection with H3_MESSAGE_ERROR, and a valid request still works.
+    """Each malformed request ends its connection with H3_MESSAGE_ERROR, and valid requests, one with trailers, still work.
 
     :param ats_factory: Factory for isolated Traffic Server instances.
     :param services: Factory owning support services and their cleanup.
@@ -99,6 +102,8 @@ def test_h3_malformed_request(ats_factory: ATSFactory, services: ServiceFactory)
     assert result.returncode == 0, result.output
     assert result.stdout.count("error=0x10e") == MALFORMED_CASES, result.output
     assert "ok py-get-small" in result.stdout, result.output
+    assert "ok py-post-small" in result.stdout, result.output
     assert "completed malformed-request" in result.stdout, result.output
-    wait_for_file_lines(ats.traffic_out, r"Header is invalid", MALFORMED_CASES)
+    wait_for_file_lines(ats.traffic_out, r"Header is invalid", VALIDATOR_CASES)
+    wait_for_file_lines(ats.traffic_out, r"ParseResult::ERROR", CONVERTER_CASES)
     wait_for_file_lines(ats.diags_log, REFUSED_LINE, MALFORMED_CASES)
