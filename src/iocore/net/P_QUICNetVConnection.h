@@ -232,7 +232,7 @@ protected:
   }
 
 private:
-  SSL *_ssl;
+  SSL *_ssl = nullptr;
 
   QUICConnectionId _peer_quic_connection_id     = QUICConnectionId::ZERO(); // dst cid in local
   QUICConnectionId _peer_old_quic_connection_id = QUICConnectionId::ZERO(); // dst previous cid in local
@@ -323,4 +323,7 @@ private:
   bool _is_cert_verified  = false;
 };
 
-extern ClassAllocator<QUICNetVConnection, false> quicNetVCAllocator;
+// Destruct on free: the next connection is constructed over this memory, so what free_thread()
+// leaves behind (the SNI name, _context, strings, hash table buckets) is released only by the
+// destructor.
+extern ClassAllocator<QUICNetVConnection> quicNetVCAllocator;
