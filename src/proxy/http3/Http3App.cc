@@ -78,6 +78,7 @@ Http3App::Http3App(NetVConnection *client_vc, QUICConnection *qc, IpAllow::ACL &
 Http3App::~Http3App()
 {
   delete this->_ssn;
+  delete this->_protocol_enforcer;
   delete this->_settings_handler;
   delete this->_settings_framer;
 }
