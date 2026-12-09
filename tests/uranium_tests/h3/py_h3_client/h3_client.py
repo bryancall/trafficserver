@@ -38,6 +38,7 @@ LARGE_BODY_SIZE = 300000
 SEND_BUFFER_BODY_SIZE = 1048576
 UNACKNOWLEDGED_BODY_SIZE = 524288
 H3_REQUEST_CANCELLED = 0x10C
+H3_MESSAGE_ERROR = 0x10E
 LARGE_BODY_SUFFIX = b"000927b "
 REUSED_HEADER_VALUE = b"stable-python-qpack-value"
 
@@ -267,6 +268,12 @@ class H3ClientProtocol(QuicConnectionProtocol):
         self._quic.send_stream_data(stream_id, encode_frame(FrameType.DATA, b"bad"), end_stream=True)
         self.transmit()
 
+    def send_request_headers(self, headers: list[tuple[bytes, bytes]]) -> None:
+        """Send a complete request made of exactly these fields, valid or not."""
+        stream_id = self._quic.get_next_available_stream_id()
+        self._http.send_headers(stream_id, headers, end_stream=True)
+        self.transmit()
+
 
 def generated_body(size: int) -> bytes:
     """Generate deterministic content matching Proxy Verifier size bodies."""
@@ -383,6 +390,54 @@ async def run_edge_cases(host: str, port: int, authority: str, server_name: str)
     await expect_connection_error(
         host, port, server_name, "py-data-before-headers-rejected", lambda client: client.send_data_before_headers()
     )
+
+
+def malformed_request_cases(authority: str) -> dict[str, list[tuple[bytes, bytes]]]:
+    """Requests whose fields QPACK decodes but RFC 9114 Section 4.1.2 makes malformed."""
+
+    def request(path: bytes, *extra: tuple[bytes, bytes]) -> list[tuple[bytes, bytes]]:
+        return [
+            (b":method", b"GET"),
+            (b":scheme", b"https"),
+            (b":authority", authority.encode()),
+            (b":path", path),
+            *extra,
+        ]
+
+    return {
+        "py-malformed-connection-header": request(b"/py-malformed-connection-header", (b"connection", b"keep-alive")),
+        "py-malformed-transfer-encoding": request(b"/py-malformed-transfer-encoding", (b"transfer-encoding", b"chunked")),
+        "py-malformed-te-gzip": request(b"/py-malformed-te-gzip", (b"te", b"gzip")),
+        "py-malformed-empty-path": request(b""),
+        "py-malformed-pseudo-after-regular": [
+            (b":method", b"GET"),
+            (b":scheme", b"https"),
+            (b":authority", authority.encode()),
+            (b"user-agent", b"ats-h3-aioquic-uranium"),
+            (b":path", b"/py-malformed-pseudo-after-regular"),
+        ],
+    }
+
+
+async def run_malformed_requests(host: str, port: int, authority: str, server_name: str) -> None:
+    """Require ATS to refuse each malformed request at once with H3_MESSAGE_ERROR, then still serve a valid one."""
+    for name, headers in malformed_request_cases(authority).items():
+        async with await connect_h3(host, port, server_name) as client:
+            client.send_request_headers(headers)
+            try:
+                terminated = await client.wait_for_termination()
+            except TimeoutError as e:
+                raise AssertionError(f"{name}: ATS neither answered nor closed the connection") from e
+            if terminated.error_code != H3_MESSAGE_ERROR:
+                raise AssertionError(
+                    f"{name}: expected H3_MESSAGE_ERROR (0x{H3_MESSAGE_ERROR:x}), got 0x{terminated.error_code:x} "
+                    f"{terminated.reason_phrase}"
+                )
+            print(f"ok {name} error=0x{terminated.error_code:x}")
+
+    # The origin replay answers /py-get-small.
+    request_case = RequestCase("py-get-small", b"GET", "/py-get-small", response_size=100)
+    await run_requests(host, port, authority, server_name, [request_case])
 
 
 async def run_send_buffer_windows(host: str, port: int, authority: str, server_name: str, windows: list[int]) -> None:
@@ -578,6 +633,7 @@ async def async_main() -> None:
             "send-buffer-stream-limit",
             "send-buffer-shared",
             "send-buffer-reset-share",
+            "malformed-request",
         ),
         default="interop",
         help="Which checks to run",
@@ -644,6 +700,10 @@ async def async_main() -> None:
     if args.scenario == "send-buffer-reset-share":
         await run_send_buffer_reset_share(host, port, args.authority, args.server_name, args.streams, args.wait)
         print("completed send-buffer-reset-share")
+        return
+    if args.scenario == "malformed-request":
+        await run_malformed_requests(host, port, args.authority, args.server_name)
+        print("completed malformed-request")
         return
     if args.scenario == "send-buffer-shared":
         await run_send_buffer_shared(host, port, args.authority, args.server_name, args.streams, args.credit, args.interval)

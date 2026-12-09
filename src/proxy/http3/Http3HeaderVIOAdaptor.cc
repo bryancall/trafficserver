@@ -99,8 +99,10 @@ Http3HeaderVIOAdaptor::event_handler(int event, Event * /* data ATS_UNUSED */)
   switch (event) {
   case QPACK_EVENT_DECODE_COMPLETE:
     Dbg(dbg_ctl_v_http3, "%s (%d)", "QPACK_EVENT_DECODE_COMPLETE", event);
-    if (this->_on_qpack_decode_complete()) {
-      // If READ_READY event is scheduled, should it be canceled?
+    if (this->_on_qpack_decode_complete() < 0) {
+      // The field section decoded but does not form a valid message, which RFC 9114 Section 4.1.2 calls malformed.
+      // Refuse it as a failed decode is refused: nothing else answers the request, so it would wait for a timeout.
+      this->_on_qpack_decode_failed(Http3ErrorCode::H3_MESSAGE_ERROR);
     }
     break;
   case QPACK_EVENT_DECODE_FAILED:

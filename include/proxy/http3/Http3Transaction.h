@@ -149,7 +149,7 @@ public:
   void do_io_close(int lerrno = -1) override;
   void on_header_decode_complete();
 
-  /** Report that the header block on this stream could not be decoded.
+  /** Report that the header block on this stream could not be decoded, or decoded to a malformed message.
    *
    * @param[in] error_code The HTTP/3 or QPACK error the connection is closed with.
    */

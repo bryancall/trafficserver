@@ -685,7 +685,7 @@ Http3Transaction::on_header_decode_failed(Http3ErrorCode error_code)
   Http3TransDebug("Header decoding failed: error code 0x%x", static_cast<unsigned>(error_code));
   ip_port_text_buffer ipb;
   Error("HTTP/3 connection error code=0x%x client_ip=%s session_id=%" PRId64 " stream_id=%" PRIu64
-        " request header section could not be decoded",
+        " request header section could not be decoded or is malformed",
         static_cast<unsigned>(error_code), ats_ip_ntop(this->_proxy_ssn->get_remote_addr(), ipb, sizeof(ipb)),
         this->_proxy_ssn->connection_id(), this->get_quic_stream_id());
   // The QUIC layer cannot reset a single stream, so the request is refused by closing the connection (RFC 9114,
