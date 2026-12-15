@@ -786,25 +786,35 @@ XScanRequestHeaders(TSCont /* contp */, TSEvent event, void *edata)
         auto &auxData = AuxDataMgr::data(txn);
 
         // prefix request headers and postfix response headers
-        BodyBuilder *data = new BodyBuilder();
-        data->probe_type  = is_probe_full_json ? ProbeType::PROBE_FULL_JSON : ProbeType::PROBE_STANDARD;
-        if (is_probe_full_json) {
-          data->body_encoding = requested_encoding;
+        //
+        // A request may name a probe more than once, so the builder and its hooks are made once per transaction.
+        // Replacing the builder would destroy continuations that are already hooked, and a destroyed continuation
+        // that is still hooked drops every event, which stalls the response.
+        BodyBuilder *data = auxData.body_builder.get();
+        if (data == nullptr) {
+          data = new BodyBuilder();
+          auxData.body_builder.reset(data);
+
+          TSVConn connp = TSTransformCreate(body_transform, txn);
+          data->transform_connp.reset(connp);
+          TSContDataSet(connp, txn);
+          TSHttpTxnHookAdd(txn, TS_HTTP_RESPONSE_TRANSFORM_HOOK, connp);
         }
-        auxData.body_builder.reset(data);
 
-        TSVConn connp = TSTransformCreate(body_transform, txn);
-        data->transform_connp.reset(connp);
-        TSContDataSet(connp, txn);
-        TSHttpTxnHookAdd(txn, TS_HTTP_RESPONSE_TRANSFORM_HOOK, connp);
+        // Full JSON wins whatever order the values arrive in, which keeps the body consistent with the Content-Type
+        // that XInjectResponseHeaders picks when both are requested. The first probe-full-json value sets the encoding.
+        if (is_probe_full_json && data->probe_type != ProbeType::PROBE_FULL_JSON) {
+          data->probe_type    = ProbeType::PROBE_FULL_JSON;
+          data->body_encoding = requested_encoding;
 
-        // Add hook to resolve encoding before body transformation (unless
-        // explicitly set via =hex, etc.).
-        if (is_probe_full_json && data->body_encoding == BodyEncoding_t::AUTO) {
-          TSVConn encoding_connp = TSTransformCreate(XResolveEncoding, txn);
-          data->resolve_encoding_connp.reset(encoding_connp);
-          TSContDataSet(encoding_connp, txn);
-          TSHttpTxnHookAdd(txn, TS_HTTP_READ_RESPONSE_HDR_HOOK, encoding_connp);
+          // Add hook to resolve encoding before body transformation (unless
+          // explicitly set via =hex, etc.).
+          if (data->body_encoding == BodyEncoding_t::AUTO) {
+            TSVConn encoding_connp = TSTransformCreate(XResolveEncoding, txn);
+            data->resolve_encoding_connp.reset(encoding_connp);
+            TSContDataSet(encoding_connp, txn);
+            TSHttpTxnHookAdd(txn, TS_HTTP_READ_RESPONSE_HDR_HOOK, encoding_connp);
+          }
         }
 
         // disable writing to cache because we are injecting data into the body.
