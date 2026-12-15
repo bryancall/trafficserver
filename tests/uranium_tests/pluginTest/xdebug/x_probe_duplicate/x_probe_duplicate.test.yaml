@@ -1,0 +1,204 @@
+urtest:
+  description: "Verify xdebug answers a request that names more than one probe value"
+  requires:
+    plugins: [xdebug.so]
+    programs: [curl, jq]
+  server: {name: "x-probe-duplicate-origin"}
+  client: {name: "x-probe-duplicate-client"}
+  ats:
+    name: "x-probe-duplicate-ts"
+    process_config: {enable_cache: false}
+    records_config:
+      proxy.config.diags.debug.enabled: 1
+      proxy.config.diags.debug.tags: "xdebug"
+    plugin_config: ["xdebug.so --enable=probe,probe-full-json"]
+    remap_config:
+      - "map / http://127.0.0.1:{SERVER_HTTP_PORT}"
+    post_client_commands:
+      # Full JSON wins over the legacy probe, so the whole body must parse as JSON.
+      - >-
+        curl -fsS -m 10 -H 'uuid: 3' -H 'Host: example.com' -H 'X-Debug: probe, probe-full-json'
+        'http://127.0.0.1:{ATS_HTTP_PORT}/mixed' |
+        jq -e '."server-body" == "Original server body"'
+
+#  Licensed to the Apache Software Foundation (ASF) under one
+#  or more contributor license agreements.  See the NOTICE file
+#  distributed with this work for additional information
+#  regarding copyright ownership.  The ASF licenses this file
+#  to you under the Apache License, Version 2.0 (the
+#  "License"); you may not use this file except in compliance
+#  with the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Each case runs in its own session so that one stalled response does not
+# hide the result of the cases after it.
+
+sessions:
+
+# Two probe values in one X-Debug field.
+- transactions:
+  - client-request:
+      method: GET
+      url: /values
+      version: '1.1'
+      headers:
+        fields:
+        - [ uuid, '1' ]
+        - [ Host, example.com ]
+        - [ X-Debug, "probe, probe" ]
+
+    server-response:
+      status: 200
+      headers:
+        fields:
+        - [ Content-Type, "text/html" ]
+        - [ Content-Length, "20" ]
+      content:
+        encoding: plain
+        data: "Original server body"
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ Content-Type, { value: "text/plain", as: equal } ]
+        - [ X-Original-Content-Type, { value: "text/html", as: equal } ]
+      content:
+        data: "ATS xDebug Probe Injection Boundary ---\r\n\r\nOriginal server body"
+        verify: { as: contains }
+
+# The same probe value on two X-Debug field lines.
+- transactions:
+  - client-request:
+      method: GET
+      url: /lines
+      version: '1.1'
+      headers:
+        fields:
+        - [ uuid, '2' ]
+        - [ Host, example.com ]
+        - [ X-Debug, probe ]
+        - [ X-Debug, probe ]
+
+    server-response:
+      status: 200
+      headers:
+        fields:
+        - [ Content-Type, "text/html" ]
+        - [ Content-Length, "20" ]
+      content:
+        encoding: plain
+        data: "Original server body"
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ Content-Type, { value: "text/plain", as: equal } ]
+        - [ X-Original-Content-Type, { value: "text/html", as: equal } ]
+      content:
+        data: "ATS xDebug Probe Injection Boundary ---\r\n\r\nOriginal server body"
+        verify: { as: contains }
+
+# A legacy probe followed by probe-full-json: full JSON takes precedence.
+- transactions:
+  - client-request:
+      method: GET
+      url: /mixed
+      version: '1.1'
+      headers:
+        fields:
+        - [ uuid, '3' ]
+        - [ Host, example.com ]
+        - [ X-Debug, "probe, probe-full-json" ]
+
+    server-response:
+      status: 200
+      headers:
+        fields:
+        - [ Content-Type, "text/html" ]
+        - [ Content-Length, "20" ]
+      content:
+        encoding: plain
+        data: "Original server body"
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ Content-Type, { value: "application/json", as: equal } ]
+        - [ X-Original-Content-Type, { value: "text/html", as: equal } ]
+      content:
+        data: '"server-body": "Original server body"'
+        verify: { as: contains }
+
+# probe-full-json followed by a legacy probe: full JSON still takes precedence.
+- transactions:
+  - client-request:
+      method: GET
+      url: /mixed-reversed
+      version: '1.1'
+      headers:
+        fields:
+        - [ uuid, '4' ]
+        - [ Host, example.com ]
+        - [ X-Debug, "probe-full-json, probe" ]
+
+    server-response:
+      status: 200
+      headers:
+        fields:
+        - [ Content-Type, "text/html" ]
+        - [ Content-Length, "20" ]
+      content:
+        encoding: plain
+        data: "Original server body"
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ Content-Type, { value: "application/json", as: equal } ]
+        - [ X-Original-Content-Type, { value: "text/html", as: equal } ]
+      content:
+        data: '"server-body": "Original server body"'
+        verify: { as: contains }
+
+# Two probe-full-json values, which also share the encoding hook.
+- transactions:
+  - client-request:
+      method: GET
+      url: /full-json-twice
+      version: '1.1'
+      headers:
+        fields:
+        - [ uuid, '5' ]
+        - [ Host, example.com ]
+        - [ X-Debug, "probe-full-json, probe-full-json" ]
+
+    server-response:
+      status: 200
+      headers:
+        fields:
+        - [ Content-Type, "text/html" ]
+        - [ Content-Length, "20" ]
+      content:
+        encoding: plain
+        data: "Original server body"
+
+    proxy-response:
+      status: 200
+      headers:
+        fields:
+        - [ Content-Type, { value: "application/json", as: equal } ]
+        - [ X-Original-Content-Type, { value: "text/html", as: equal } ]
+      content:
+        data: '"server-body": "Original server body"'
+        verify: { as: contains }
